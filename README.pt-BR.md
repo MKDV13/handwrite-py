@@ -1,4 +1,4 @@
-# HandwritePy v1.0
+# HandwritePy v1.0.0
 
 [English](README.md) | **Português (PT-BR)** | [Español](README.es.md) | [Русский](README.ru.md)
 
@@ -6,12 +6,18 @@ O **HandwritePy** é uma aplicação desktop que transforma texto digitado e exp
 
 ## Visão Geral
 
-- **Caligrafia real por folha-guia:** Extraia múltiplas variações por caractere a partir de folhas-guia A4 escaneadas (*Texto PT-BR* e *Matemática & Física*) para evitar repetição mecânica.
+- **Caligrafia real por folha-guia:** Extraia múltiplas variações por caractere a partir de folhas-guia A4 escaneadas (*Português (PT-BR)*, *Inglês (EN)*, *Espanhol (ES)*, *Russo (RU)* e *Matemática & Física*) para evitar repetição mecânica.
+- **Detecção automática de folha-guia (OMR):** As novas folhas-guia trazem um marcador OMR no topo que identifica automaticamente o tipo/idioma e a ordem das páginas (mesmo escaneadas fora de ordem), dispensando a seleção manual de `layout*.json` (a seleção manual continua disponível como fallback para folhas antigas ou scans de baixa qualidade).
 - **Suporte a LaTeX:** Renderize frações (`\frac`), raízes (`\sqrt`), integrais (`\int`, `\iint`, `\iiint`, `\oint`), vetores (`\vec`), símbolos matemáticos/gregos e blocos de equação `$$...$$` centralizados.
-- **Pautas em mm e folha personalizada:** Use presets de pauta (`6 mm`, `7 mm`, `8 mm`, `10 mm` ou `Sem pauta`) ou importe uma folha própria em PDF/imagem com detecção automática das linhas.
-- **Ritmo humano e modo folha escaneada:** Adicione variação natural de alinhamento e espaçamento, alterne cores de caneta (`Preta`, `Azul`, `Vermelha`), limpe formatação de texto de IA e aplique acabamento de folha escaneada.
-- **Inspetor visual de glifos:** Acompanhe a cobertura (*Texto PT-BR* e *Matemática*), ajuste a linha de base de cada caractere, exclua variações indesejadas e gerencie múltiplos perfis.
-- **Projetos e idiomas:** Salve e reabra projetos `.hwpy`, alterne entre `PT-BR` e `EN` e escolha o tema (`Sistema`, `Claro` ou `Escuro`).
+- **Pautas em mm e folha personalizada:** Use presets de pauta (`6 mm`, `7 mm`, `8 mm`, `10 mm` ou `Sem pauta`) ou importe uma folha própria em PDF/imagem (`Folha personalizada (PDF/Img)`) com detecção automática das linhas e grade.
+- **Ritmo humano e modo folha escaneada:** Adicione variação natural de alinhamento e espaçamento, alterne cores de caneta (`Preta`, `Azul`, `Vermelha`), limpe formatação de texto de IA (`Limpar texto de IA`) e aplique acabamento de folha escaneada.
+- **Inspetor visual de glifos:** Acompanhe em **Minha Caligrafia** a cobertura de caracteres (`PT-BR`, `EN`, `ES`, `RU` e `Matemática`), ajuste a linha de base de cada caractere, exclua variações indesejadas e gerencie múltiplos perfis.
+- **Usabilidade e interface desktop:**
+  - **Drag-and-drop:** Arraste e solte arquivos de projeto `.hwpy` em qualquer aba, PDFs/imagens/`layout*.json` na aba **Folha-Guia & Scan** e folha de fundo personalizada (PDF/imagem) na aba **Escrever**.
+  - **Divisória arrastável:** Redimensione os painéis do editor e da prévia (duplo clique restaura 50%; a largura escolhida é salva automaticamente).
+  - **Verificador de atualizações:** Checagem automática e manual de novas versões via GitHub Releases (`MKDV13/handwrite-py`).
+  - **Atalho na Área de Trabalho (Windows) e persistência segura:** Botão nas **Configurações** para criar o atalho `HandwritePy.lnk` na Área de Trabalho, além de persistência segura em `%LOCALAPPDATA%\HandwritePy` no modo executável.
+- **Projetos e idiomas:** Salve e reabra projetos `.hwpy`, alterne o idioma da interface entre `PT-BR`, `EN`, `ES` e `RU`, e escolha o tema (`Sistema`, `Claro` ou `Escuro`).
 
 ## Como Testar na Hora com o Perfil `Demo`
 
@@ -33,10 +39,10 @@ python main.py
 
 ## Fluxo Rápido de Uso
 
-1. **Gerar folha-guia:** Na aba **Folha-Guia & Scan**, escolha *Texto PT-BR* ou *Matemática & Física*, defina as variações por caractere e gere o PDF A4 (junto com o arquivo `layout.json`).
+1. **Gerar folha-guia:** Na aba **Folha-Guia & Scan**, escolha o tipo de folha (*Português (PT-BR)*, *Inglês (EN)*, *Espanhol (ES)*, *Russo (RU)* ou *Matemática & Física*), defina as variações por caractere e gere o PDF A4 (com o marcador OMR no topo; um arquivo `layout*.json` de fallback também é salvo junto).
 2. **Preencher e escanear:** Imprima a folha-guia, preencha as células com caneta escura e escaneie ou fotografe as páginas.
-3. **Importar:** Selecione o PDF ou imagens escaneadas e o `layout.json` correspondente, escolha o perfil de destino e clique em **Extrair Glifos**.
-4. **Escrever e exportar PDF:** Na aba **Escrever**, selecione seu perfil e pauta, visualize a prévia e clique em **Exportar PDF**.
+3. **Importar e extrair:** Selecione ou arraste o PDF ou as imagens escaneadas (mesmo fora de ordem) — o **marcador OMR** no topo identifica automaticamente o tipo/idioma da folha e a ordem das páginas, sem precisar selecionar `layout*.json` manualmente. Escolha o perfil de destino e clique em **Extrair Glifos** (a seleção manual de `layout*.json` continua disponível como fallback para folhas antigas ou scans de baixa qualidade).
+4. **Escrever e exportar PDF:** Na aba **Escrever**, selecione seu perfil e pauta (ou arraste uma folha de fundo personalizada), ajuste a divisória entre editor e prévia se desejar, visualize as páginas e clique em **Exportar PDF**.
 
 ## Como Preencher as Folhas-Guia sem Erro
 
@@ -46,8 +52,8 @@ Seguir alguns cuidados simples ao imprimir, preencher e escanear as folhas-guia 
 
 - **Caneta e papel:** Use caneta esferográfica ou hidrográfica escura (**preta** ou **azul-escura**) sobre papel branco liso para garantir bom contraste. Evite lápis, canetas claras ou papel texturizado/colorido.
 - **Limites da caixa e linha de base:** Escreva cada caractere **dentro da caixa sem encostar nas bordas internas**, respeitando a **linha de base tracejada** de cada célula (letras com descendente como `g`, `j`, `p`, `q`, `y` e a `,` descem um pouco abaixo da linha tracejada).
-- **Preserve os marcadores de canto (fiduciais):** Não rasure, dobre, recorte nem cubra os **4 marcadores quadrados pretos nos cantos da folha (fiduciais)** — o alinhamento automático depende dos quatro pontos para endireitar a página e localizar cada célula com precisão.
-- **Escaneamento e arquivo `layout*.json`:** Escaneie em **300 DPI** (ou tire uma foto bem iluminada, reta, de cima para baixo e sem sombras). Ao importar, **envie cada PDF (ou conjunto de imagens) sempre acompanhado do seu respectivo arquivo `layout*.json`** gerado junto com aquela folha — nunca misture folhas de layouts diferentes no mesmo envio.
+- **Preserve os marcadores fiduciais e OMR:** Não rasure, dobre, recorte nem cubra os **4 marcadores quadrados pretos nos cantos da folha (fiduciais)** nem o **marcador OMR no topo** — o alinhamento automático e a identificação da folha e das páginas dependem deles para endireitar a página, detectar o tipo de folha e localizar cada célula com precisão.
+- **Escaneamento e detecção automática (fallback `layout*.json`):** Escaneie em **300 DPI** (ou tire uma foto bem iluminada, reta, de cima para baixo e sem sombras). Nas novas folhas-guia com OMR, não é necessário selecionar `layout*.json` manualmente e as páginas podem ser escaneadas em qualquer ordem (evite apenas misturar tipos de folha diferentes no mesmo envio). Para folhas antigas (sem marcador OMR) ou scans de baixa qualidade, selecione manualmente o arquivo `layout*.json` correspondente como fallback.
 
 ### Guia de Caracteres que Costumam Confundir
 
@@ -61,7 +67,17 @@ Seguir alguns cuidados simples ao imprimir, preencher e escanear as folhas-guia 
 
 > **Nota sobre Russo (RU) vs. alfabeto latino:** O HandwritePy identifica cada glifo pelo seu código Unicode distinto (`U+XXXX`). Por isso, caracteres visualmente parecidos entre o alfabeto latino e o cirílico — como `A`/`А`, `B`/`В`, `C`/`С`, `E`/`Е`, `H`/`Н`, `K`/`К`, `M`/`М`, `O`/`О`, `P`/`Р`, `T`/`Т`, `X`/`Х`, `a`/`а`, `e`/`е`, `o`/`о`, `p`/`р`, `c`/`с`, `y`/`у` e `x`/`х` — **não** são compartilhados e ocupam posições próprias se você gerar a folha-guia em Russo. Preencha todas as células da folha em Russo mesmo quando parecerem idênticas às do alfabeto latino.
 
-## Gerando o Executável `.exe`
+## Limitações e Dicas
+
+O HandwritePy trabalha com glifos individuais, entregando resultados mais realistas com **letra de forma (bastão) ou semi-cursiva**, e não com caligrafia cursiva totalmente conectada.
+
+## Download e Executável Windows (`.exe`)
+
+Baixe o executável portátil `HandwritePy.exe` em [GitHub Releases](https://github.com/MKDV13/handwrite-py/releases/latest). No modo executável, os perfis e configurações têm persistência segura em `%LOCALAPPDATA%\HandwritePy`, é possível criar um atalho na Área de Trabalho (`HandwritePy.lnk`) pelas **Configurações**, e o aplicativo verifica atualizações de forma automática ou manual via GitHub Releases (`MKDV13/handwrite-py`).
+
+> **Aviso do Windows SmartScreen:** O `HandwritePy.exe` portátil não possui certificado pago de assinatura de código; portanto, na primeira execução o Windows SmartScreen pode exibir *"O Windows protegeu o computador"*. Clique em **Mais informações → Executar assim mesmo** para abrir o aplicativo.
+
+### Gerando o Executável Localmente
 
 Com `pyinstaller` e `pywebview` instalados no `.venv`, execute:
 

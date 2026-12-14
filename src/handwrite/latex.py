@@ -156,8 +156,8 @@ class TallOpToken:
 
     char: str
     rgb: tuple[int, int, int]
-    sub: tuple[RenderToken, ...] = ()
-    sup: tuple[RenderToken, ...] = ()
+    sub: tuple[RenderItem, ...] = ()
+    sup: tuple[RenderItem, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -168,6 +168,7 @@ class SqrtToken:
     rgb: tuple[int, int, int]
     modo: str = "normal"  # "normal" | "sup" | "sub"
     bloco: bool = False
+    indice: tuple[RenderItem, ...] = ()
 
 
 RenderItem = RenderToken | FractionToken | TallOpToken | SqrtToken
@@ -217,6 +218,31 @@ _LATEX_CMDS_NAO_OPERANDO = frozenset(
 )
 
 
+_LATEX_COMANDOS_CONHECIDOS = (
+    frozenset(_LATEX_SIMBOLOS_NIVEL1)
+    | frozenset(_LATEX_UNWRAP_CMDS)
+    | frozenset(_LATEX_TEXTO_FUNCOES)
+    | frozenset(
+        {
+            "quad",
+            "qquad",
+            "left",
+            "right",
+            "dots",
+            "ldots",
+            "cdots",
+            "frac",
+            "dfrac",
+            "tfrac",
+            "sqrt",
+            "vec",
+            "overrightarrow",
+            "mathbb",
+        }
+    )
+)
+
+
 def _pular_espaco_apos_partial(
     itens: list[tuple[str, tuple[int, int, int]]],
     pos: int,
@@ -240,6 +266,43 @@ def _pular_espaco_apos_partial(
     return pos
 
 
+def _ler_colchetes_opcional(
+    itens: list[tuple[str, tuple[int, int, int]]],
+    pos: int,
+) -> tuple[list[tuple[str, tuple[int, int, int]]] | None, int]:
+    """Le um argumento opcional [...] balanceado a partir de pos."""
+    n = len(itens)
+    k = pos
+    while k < n and itens[k][0] == " ":
+        k += 1
+    if k >= n or itens[k][0] != "[":
+        return None, pos
+
+    depth_br = 1
+    depth_cb = 0
+    start = k + 1
+    i = start
+    while i < n and depth_br > 0:
+        ch = itens[i][0]
+        if ch == "\\" and i + 1 < n and itens[i + 1][0] in ("\\", "[", "]", "{", "}"):
+            i += 2
+            continue
+        if ch == "{":
+            depth_cb += 1
+        elif ch == "}":
+            if depth_cb > 0:
+                depth_cb -= 1
+        elif depth_cb == 0:
+            if ch == "[":
+                depth_br += 1
+            elif ch == "]":
+                depth_br -= 1
+                if depth_br == 0:
+                    return itens[start:i], i + 1
+        i += 1
+    return None, pos
+
+
 def _ler_grupo_ou_atomo(
     itens: list[tuple[str, tuple[int, int, int]]],
     pos: int,
@@ -257,7 +320,7 @@ def _ler_grupo_ou_atomo(
         i = start
         while i < n and depth > 0:
             ch = itens[i][0]
-            if ch == "\\" and i + 1 < n and itens[i + 1][0] in ("{", "}"):
+            if ch == "\\" and i + 1 < n and itens[i + 1][0] in ("\\", "{", "}"):
                 i += 2
                 continue
             if ch == "{":
@@ -277,7 +340,13 @@ def _ler_grupo_ou_atomo(
             if i < n and itens[i][0] == "*":
                 i += 1
             cmd_nome = "".join(ch for ch, _ in itens[pos + 1 : i]).rstrip("*")
-            if cmd_nome in _LATEX_UNWRAP_CMDS or cmd_nome in ("mathbb", "vec", "overrightarrow", "sqrt"):
+            if cmd_nome == "sqrt":
+                _, after_opt = _ler_colchetes_opcional(itens, i)
+                sub, next_pos = _ler_grupo_ou_atomo(itens, after_opt)
+                if sub:
+                    return itens[pos:next_pos], next_pos
+                return itens[pos:after_opt], after_opt
+            if cmd_nome in _LATEX_UNWRAP_CMDS or cmd_nome in ("mathbb", "vec", "overrightarrow"):
                 sub, next_pos = _ler_grupo_ou_atomo(itens, i)
                 if sub:
                     return itens[pos:next_pos], next_pos
@@ -448,30 +517,123 @@ def _ler_limites_operador(
     return sub, sup, k
 
 
+def _encontrar_fechamento_dolar_simples(
+    itens: list[tuple[str, tuple[int, int, int]]],
+    pos: int,
+) -> int | None:
+    """Encontra o '$' de fechamento de um trecho $...$ (regra estilo Pandoc)."""
+    n = len(itens)
+    if pos + 1 >= n or itens[pos][0] != "$" or _eh_escapado_stream(itens, pos):
+        return None
+    if itens[pos + 1][0] in ("$", " ", "\t", "\n"):
+        return None
+
+    j = pos + 1
+    while j < n:
+        if itens[j][0] == "$" and not _eh_escapado_stream(itens, j):
+            if j + 1 < n and itens[j + 1][0] == "$":
+                j += 2
+                continue
+            if itens[j - 1][0] not in (" ", "\t", "\n") and not (
+                j + 1 < n and itens[j + 1][0].isdigit()
+            ):
+                return j
+        j += 1
+    return None
+
+
+def _encontrar_fechamento_delimitador(
+    itens: list[tuple[str, tuple[int, int, int]]],
+    start: int,
+    par: tuple[str, str],
+) -> int | None:
+    """Localiza fechamento de delimitador de 2 caracteres ($$, \\) ou \\])."""
+    n = len(itens)
+    c0, c1 = par
+    j = start
+    while j + 1 < n:
+        if (
+            itens[j][0] == c0
+            and itens[j + 1][0] == c1
+            and not _eh_escapado_stream(itens, j)
+        ):
+            return j
+        j += 1
+    return None
+
+
 def tokenizar_latex_paragrafo(
     itens: list[tuple[str, tuple[int, int, int]]],
     modo: str = "normal",
     vetor: bool = False,
     bloco: bool = False,
+    em_matematica: bool | None = None,
 ) -> list[RenderItem]:
     """Converte um paragrafo colorido com sintaxe LaTeX Niveis 1 e 2 em RenderItems."""
     out: list[RenderItem] = []
     n = len(itens)
     i = 0
+    in_math = bloco if em_matematica is None else em_matematica
+    apos_cmd_latex = False
 
     while i < n:
         ch, rgb = itens[i]
 
         # Delimitadores $ e $$
         if ch == "$":
+            if not in_math:
+                if i + 1 < n and itens[i + 1][0] == "$":
+                    close_pos = _encontrar_fechamento_delimitador(
+                        itens, i + 2, ("$", "$")
+                    )
+                    if close_pos is not None:
+                        out.extend(
+                            tokenizar_latex_paragrafo(
+                                itens[i + 2 : close_pos],
+                                modo=modo,
+                                vetor=vetor,
+                                bloco=bloco,
+                                em_matematica=True,
+                            )
+                        )
+                        i = close_pos + 2
+                        apos_cmd_latex = True
+                        continue
+                    out.append(RenderToken("$", rgb, modo=modo, vetor=vetor))
+                    i += 1
+                    apos_cmd_latex = False
+                    continue
+
+                close_pos = _encontrar_fechamento_dolar_simples(itens, i)
+                if close_pos is not None:
+                    out.extend(
+                        tokenizar_latex_paragrafo(
+                            itens[i + 1 : close_pos],
+                            modo=modo,
+                            vetor=vetor,
+                            bloco=bloco,
+                            em_matematica=True,
+                        )
+                    )
+                    i = close_pos + 1
+                    apos_cmd_latex = True
+                    continue
+                out.append(RenderToken("$", rgb, modo=modo, vetor=vetor))
+                i += 1
+                apos_cmd_latex = False
+                continue
+
             if i + 1 < n and itens[i + 1][0] == "$":
                 i += 2
             else:
                 i += 1
             continue
 
-        # Chaves de agrupamento soltas
+        # Chaves de agrupamento em modo matematico; literais em prosa
         if ch in ("{", "}"):
+            if not in_math:
+                out.append(RenderToken(ch, rgb, modo=modo, vetor=vetor))
+                apos_cmd_latex = False
             i += 1
             continue
 
@@ -479,29 +641,22 @@ def tokenizar_latex_paragrafo(
         if bloco and modo == "normal" and ch in _OPERADORES_ALTOS:
             sub_itens, sup_itens, next_pos = _ler_limites_operador(itens, i + 1)
             sub_toks = (
-                [
-                    t
-                    for t in tokenizar_latex_paragrafo(
-                        sub_itens, modo="sub", vetor=False, bloco=False
-                    )
-                    if isinstance(t, RenderToken)
-                ]
+                tokenizar_latex_paragrafo(
+                    sub_itens, modo="sub", vetor=False, bloco=False, em_matematica=True
+                )
                 if sub_itens
                 else []
             )
             sup_toks = (
-                [
-                    t
-                    for t in tokenizar_latex_paragrafo(
-                        sup_itens, modo="sup", vetor=False, bloco=False
-                    )
-                    if isinstance(t, RenderToken)
-                ]
+                tokenizar_latex_paragrafo(
+                    sup_itens, modo="sup", vetor=False, bloco=False, em_matematica=True
+                )
                 if sup_itens
                 else []
             )
             out.append(TallOpToken(ch, rgb, sub=tuple(sub_toks), sup=tuple(sup_toks)))
             i = next_pos
+            apos_cmd_latex = True
             continue
 
         # Sobrescrito
@@ -510,49 +665,113 @@ def tokenizar_latex_paragrafo(
             if is_deg:
                 out.append(RenderToken("°", rgb, modo=modo, vetor=vetor))
                 i = next_pos
+                apos_cmd_latex = True
                 continue
-            j = i + 1
-            while j < n and itens[j][0] == " ":
-                j += 1
-            if j < n:
-                arg, next_pos = _ler_grupo_ou_atomo(itens, j)
-                if arg:
-                    out.extend(
-                        tokenizar_latex_paragrafo(arg, modo="sup", vetor=vetor, bloco=False)
-                    )
-                    i = next_pos
-                    continue
+            if in_math or apos_cmd_latex:
+                j = i + 1
+                while j < n and itens[j][0] == " ":
+                    j += 1
+                if j < n:
+                    arg, next_pos = _ler_grupo_ou_atomo(itens, j)
+                    if arg:
+                        out.extend(
+                            tokenizar_latex_paragrafo(
+                                arg,
+                                modo="sup",
+                                vetor=vetor,
+                                bloco=False,
+                                em_matematica=True,
+                            )
+                        )
+                        i = next_pos
+                        apos_cmd_latex = True
+                        continue
             out.append(RenderToken("^", rgb, modo=modo, vetor=vetor))
             i += 1
+            apos_cmd_latex = False
             continue
 
         # Subscrito
         if ch == "_":
-            j = i + 1
-            while j < n and itens[j][0] == " ":
-                j += 1
-            if j < n:
-                arg, next_pos = _ler_grupo_ou_atomo(itens, j)
-                if arg:
-                    out.extend(
-                        tokenizar_latex_paragrafo(arg, modo="sub", vetor=vetor, bloco=False)
-                    )
-                    i = next_pos
-                    continue
+            if in_math or apos_cmd_latex:
+                j = i + 1
+                while j < n and itens[j][0] == " ":
+                    j += 1
+                if j < n:
+                    arg, next_pos = _ler_grupo_ou_atomo(itens, j)
+                    if arg:
+                        out.extend(
+                            tokenizar_latex_paragrafo(
+                                arg,
+                                modo="sub",
+                                vetor=vetor,
+                                bloco=False,
+                                em_matematica=True,
+                            )
+                        )
+                        i = next_pos
+                        apos_cmd_latex = True
+                        continue
             out.append(RenderToken("_", rgb, modo=modo, vetor=vetor))
             i += 1
+            apos_cmd_latex = False
             continue
 
         # Comandos iniciados por barra invertida
         if ch == "\\":
             if i + 1 >= n:
+                if not in_math:
+                    out.append(RenderToken("\\", rgb, modo=modo, vetor=vetor))
                 i += 1
+                apos_cmd_latex = False
                 continue
 
             nxt = itens[i + 1][0]
+
+            # Quebra de linha / separador explicitamente tratado (\\)
+            if nxt == "\\":
+                k = i + 2
+                if in_math:
+                    if k < n and itens[k][0] == "*":
+                        k += 1
+                    _, k = _ler_colchetes_opcional(itens, k)
+                while k < n and itens[k][0] == " ":
+                    k += 1
+                prev_is_space = bool(
+                    out and isinstance(out[-1], RenderToken) and out[-1].char == " "
+                )
+                if out and not prev_is_space and k < n:
+                    out.append(RenderToken(" ", rgb, modo=modo, vetor=False))
+                i = k
+                apos_cmd_latex = False
+                continue
+
             # Delimitadores \( \), \[ \]
             if nxt in ("(", ")", "[", "]"):
+                if not in_math and nxt in ("(", "["):
+                    close_par = ("\\", ")") if nxt == "(" else ("\\", "]")
+                    close_pos = _encontrar_fechamento_delimitador(
+                        itens, i + 2, close_par
+                    )
+                    if close_pos is not None:
+                        out.extend(
+                            tokenizar_latex_paragrafo(
+                                itens[i + 2 : close_pos],
+                                modo=modo,
+                                vetor=vetor,
+                                bloco=bloco,
+                                em_matematica=True,
+                            )
+                        )
+                        i = close_pos + 2
+                        apos_cmd_latex = True
+                        continue
+                    out.append(RenderToken("\\", rgb, modo=modo, vetor=vetor))
+                    i += 1
+                    apos_cmd_latex = False
+                    continue
                 i += 2
+                apos_cmd_latex = in_math
                 continue
 
             # Espacos finos / negativos
@@ -570,6 +789,7 @@ def tokenizar_latex_paragrafo(
                     i = k
                 else:
                     i += 2
+                apos_cmd_latex = True
                 continue
 
             # Pontuacao escapada
@@ -578,6 +798,7 @@ def tokenizar_latex_paragrafo(
                     RenderToken(_LATEX_ESCAPED_CHARS[nxt], rgb, modo=modo, vetor=vetor)
                 )
                 i += 2
+                apos_cmd_latex = True
                 continue
 
             if nxt.isalpha():
@@ -587,6 +808,12 @@ def tokenizar_latex_paragrafo(
                 cmd = "".join(c for c, _ in itens[i + 1 : j])
                 if cmd == "operatorname" and j < n and itens[j][0] == "*":
                     j += 1
+
+                if not in_math and cmd not in _LATEX_COMANDOS_CONHECIDOS:
+                    out.append(RenderToken("\\", rgb, modo=modo, vetor=vetor))
+                    i += 1
+                    apos_cmd_latex = False
+                    continue
 
                 if cmd in ("quad", "qquad"):
                     prev_is_space = bool(
@@ -599,6 +826,7 @@ def tokenizar_latex_paragrafo(
                     elif out and k < n and itens[k][0] != " ":
                         out.append(RenderToken(" ", rgb, modo=modo, vetor=False))
                     i = k
+                    apos_cmd_latex = True
                     continue
 
                 if cmd in ("left", "right"):
@@ -625,6 +853,7 @@ def tokenizar_latex_paragrafo(
                                     )
                                 )
                         i = next_pos
+                        apos_cmd_latex = True
                         continue
                     k = j
                     while k < n and itens[k][0] == " ":
@@ -632,12 +861,14 @@ def tokenizar_latex_paragrafo(
                     if k < n and itens[k][0] == ".":
                         k += 1
                     i = k
+                    apos_cmd_latex = True
                     continue
 
                 if cmd in ("dots", "ldots", "cdots"):
                     for _ in range(3):
                         out.append(RenderToken(".", rgb, modo=modo, vetor=vetor))
                     i = j
+                    apos_cmd_latex = True
                     continue
 
                 if cmd in ("frac", "dfrac", "tfrac"):
@@ -652,46 +883,79 @@ def tokenizar_latex_paragrafo(
                         and not _contem_comando_frac(den)
                     ):
                         num_toks = tokenizar_latex_paragrafo(
-                            num, modo="normal", vetor=False, bloco=False
+                            num,
+                            modo="normal",
+                            vetor=False,
+                            bloco=False,
+                            em_matematica=True,
                         )
                         den_toks = tokenizar_latex_paragrafo(
-                            den, modo="normal", vetor=False, bloco=False
+                            den,
+                            modo="normal",
+                            vetor=False,
+                            bloco=False,
+                            em_matematica=True,
                         )
                         if num_toks and den_toks:
                             out.append(
                                 FractionToken(tuple(num_toks), tuple(den_toks), rgb)
                             )
                             i = pos_b
+                            apos_cmd_latex = True
                             continue
                     out.append(RenderToken("(", rgb, modo=modo, vetor=False))
                     if num:
                         out.extend(
                             tokenizar_latex_paragrafo(
-                                num, modo=modo, vetor=False, bloco=False
+                                num,
+                                modo=modo,
+                                vetor=False,
+                                bloco=False,
+                                em_matematica=True,
                             )
                         )
                     if den:
                         out.append(RenderToken("/", rgb, modo=modo, vetor=False))
                         out.extend(
                             tokenizar_latex_paragrafo(
-                                den, modo=modo, vetor=False, bloco=False
+                                den,
+                                modo=modo,
+                                vetor=False,
+                                bloco=False,
+                                em_matematica=True,
                             )
                         )
                     out.append(RenderToken(")", rgb, modo=modo, vetor=False))
                     i = pos_b
+                    apos_cmd_latex = True
                     continue
 
                 if cmd == "sqrt":
-                    k = j
+                    opt_idx, k = _ler_colchetes_opcional(itens, j)
                     while k < n and itens[k][0] == " ":
                         k += 1
-                    if k < n and itens[k][0] == "{":
+                    if k < n and (itens[k][0] == "{" or opt_idx is not None):
                         arg, next_pos = _ler_grupo_ou_atomo(itens, k)
                         inner_toks = (
                             tokenizar_latex_paragrafo(
-                                arg, modo=modo, vetor=False, bloco=bloco
+                                arg,
+                                modo="normal",
+                                vetor=False,
+                                bloco=bloco,
+                                em_matematica=True,
                             )
                             if arg
+                            else []
+                        )
+                        indice_toks = (
+                            tokenizar_latex_paragrafo(
+                                opt_idx,
+                                modo="normal",
+                                vetor=False,
+                                bloco=False,
+                                em_matematica=True,
+                            )
+                            if opt_idx
                             else []
                         )
                         if inner_toks:
@@ -701,6 +965,7 @@ def tokenizar_latex_paragrafo(
                                     rgb,
                                     modo=modo,
                                     bloco=(bloco and modo == "normal"),
+                                    indice=tuple(indice_toks),
                                 )
                             )
                         else:
@@ -709,6 +974,7 @@ def tokenizar_latex_paragrafo(
                     else:
                         out.append(RenderToken("√", rgb, modo=modo, vetor=vetor))
                         i = j
+                    apos_cmd_latex = True
                     continue
 
                 if cmd in ("vec", "overrightarrow"):
@@ -716,12 +982,17 @@ def tokenizar_latex_paragrafo(
                     if arg:
                         out.extend(
                             tokenizar_latex_paragrafo(
-                                arg, modo=modo, vetor=True, bloco=False
+                                arg,
+                                modo=modo,
+                                vetor=True,
+                                bloco=False,
+                                em_matematica=True,
                             )
                         )
                         i = next_pos
                     else:
                         i = j
+                    apos_cmd_latex = True
                     continue
 
                 if cmd == "mathbb":
@@ -738,12 +1009,17 @@ def tokenizar_latex_paragrafo(
                         else:
                             out.extend(
                                 tokenizar_latex_paragrafo(
-                                    arg, modo=modo, vetor=vetor, bloco=False
+                                    arg,
+                                    modo=modo,
+                                    vetor=vetor,
+                                    bloco=False,
+                                    em_matematica=True,
                                 )
                             )
                         i = next_pos
                     else:
                         i = j
+                    apos_cmd_latex = True
                     continue
 
                 if cmd in _LATEX_UNWRAP_CMDS:
@@ -751,12 +1027,17 @@ def tokenizar_latex_paragrafo(
                     if arg:
                         out.extend(
                             tokenizar_latex_paragrafo(
-                                arg, modo=modo, vetor=vetor, bloco=bloco
+                                arg,
+                                modo=modo,
+                                vetor=vetor,
+                                bloco=bloco,
+                                em_matematica=True,
                             )
                         )
                         i = next_pos
                     else:
                         i = j
+                    apos_cmd_latex = True
                     continue
 
                 if cmd in _LATEX_SIMBOLOS_NIVEL1:
@@ -764,24 +1045,24 @@ def tokenizar_latex_paragrafo(
                     if bloco and modo == "normal" and simb in _OPERADORES_ALTOS:
                         sub_itens, sup_itens, next_pos = _ler_limites_operador(itens, j)
                         sub_toks = (
-                            [
-                                t
-                                for t in tokenizar_latex_paragrafo(
-                                    sub_itens, modo="sub", vetor=False, bloco=False
-                                )
-                                if isinstance(t, RenderToken)
-                            ]
+                            tokenizar_latex_paragrafo(
+                                sub_itens,
+                                modo="sub",
+                                vetor=False,
+                                bloco=False,
+                                em_matematica=True,
+                            )
                             if sub_itens
                             else []
                         )
                         sup_toks = (
-                            [
-                                t
-                                for t in tokenizar_latex_paragrafo(
-                                    sup_itens, modo="sup", vetor=False, bloco=False
-                                )
-                                if isinstance(t, RenderToken)
-                            ]
+                            tokenizar_latex_paragrafo(
+                                sup_itens,
+                                modo="sup",
+                                vetor=False,
+                                bloco=False,
+                                em_matematica=True,
+                            )
                             if sup_itens
                             else []
                         )
@@ -794,32 +1075,42 @@ def tokenizar_latex_paragrafo(
                             )
                         )
                         i = next_pos
+                        apos_cmd_latex = True
                         continue
                     out.append(RenderToken(simb, rgb, modo=modo, vetor=vetor))
                     if cmd == "partial":
                         j = _pular_espaco_apos_partial(itens, j)
                     i = j
+                    apos_cmd_latex = True
                     continue
 
                 if cmd in _LATEX_TEXTO_FUNCOES:
                     for c_fn, fn_rgb in itens[i + 1 : j]:
                         out.append(RenderToken(c_fn, fn_rgb, modo=modo, vetor=vetor))
                     i = j
+                    apos_cmd_latex = True
                     continue
 
-                # Comando desconhecido: emite nome sem a barra
+                # Comando desconhecido em modo matematico: emite nome sem a barra
                 for c_fn, fn_rgb in itens[i + 1 : j]:
                     out.append(RenderToken(c_fn, fn_rgb, modo=modo, vetor=vetor))
                 i = j
+                apos_cmd_latex = True
                 continue
 
             # Outro escape de 1 caractere
-            out.append(RenderToken(nxt, rgb, modo=modo, vetor=vetor))
-            i += 2
+            if in_math:
+                out.append(RenderToken(nxt, rgb, modo=modo, vetor=vetor))
+                i += 2
+            else:
+                out.append(RenderToken("\\", rgb, modo=modo, vetor=vetor))
+                i += 1
+            apos_cmd_latex = False
             continue
 
         out.append(RenderToken(ch, rgb, modo=modo, vetor=vetor))
         i += 1
+        apos_cmd_latex = False
 
     if bloco and modo == "normal":
         tem_elemento_alto = any(_contem_elemento_alto(t) for t in out)

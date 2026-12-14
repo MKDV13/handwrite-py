@@ -13,6 +13,9 @@ import { createSheets } from "./sheets.js";
 const STORAGE_LANG_KEY = "handwrite.language";
 const STORAGE_THEME_KEY = "handwrite.theme";
 const STORAGE_SEED_KEY = "handwrite.seed";
+const PREVIEW_MAX_PAGES = 10;
+
+let activeConfirmResolve = null;
 
 function getApi() {
   return window.pywebview?.api;
@@ -33,6 +36,10 @@ function showToast(message, kind = "info") {
 }
 
 function confirmAction(title, message) {
+  if (activeConfirmResolve) {
+    return Promise.resolve(false);
+  }
+
   const modal = document.getElementById("modal-confirm");
   const titleEl = document.getElementById("modal-confirm-title");
   const msgEl = document.getElementById("modal-confirm-message");
@@ -44,16 +51,26 @@ function confirmAction(title, message) {
   modal.classList.remove("is-hidden");
 
   return new Promise((resolve) => {
+    activeConfirmResolve = resolve;
     const cleanup = (answer) => {
       modal.classList.add("is-hidden");
       yesBtn.removeEventListener("click", onYes);
       noBtn.removeEventListener("click", onNo);
+      window.removeEventListener("keydown", onKeyDown);
+      activeConfirmResolve = null;
       resolve(answer);
     };
     const onYes = () => cleanup(true);
     const onNo = () => cleanup(false);
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cleanup(false);
+      }
+    };
     yesBtn.addEventListener("click", onYes);
     noBtn.addEventListener("click", onNo);
+    window.addEventListener("keydown", onKeyDown);
   });
 }
 
@@ -61,7 +78,13 @@ async function initApp() {
   const api = getApi();
   if (!api) return;
 
-  const initRes = await api.get_initial_state();
+  let initRes;
+  try {
+    initRes = await api.get_initial_state();
+  } catch (err) {
+    showToast(err?.message || "Falha ao inicializar.", "error");
+    return;
+  }
   if (!initRes?.ok) {
     showToast(initRes?.error || "Falha ao inicializar.", "error");
     return;
@@ -81,6 +104,8 @@ async function initApp() {
     contentLanguage: "pt",
     contentLanguageExplicit: false,
   };
+  let isSavingProject = false;
+  let previewRequestId = 0;
 
   // DOM References
   const topbarProfileSelect = document.getElementById("topbar-profile-select");
@@ -218,6 +243,7 @@ async function initApp() {
     inspector.setProfiles(state.profiles, state.activeProfile);
     inspector.refreshLabels();
     sheets.setProfiles(state.profiles, state.activeProfile);
+    sheets.refreshLabels();
   }
 
   function parseSeedValue(raw) {
@@ -260,21 +286,25 @@ async function initApp() {
     onInvalidHex: () => showToast(t("toast.invalidHex"), "warning"),
     onChange: () => markDirty(),
     onCleanAi: async (plainText) => {
-      const cleanLang = editorCleanLangSelect?.value || state.contentLanguage || "pt";
-      const res = await api.clean_ai_text(
-        plainText,
-        Boolean(chkLatex.checked),
-        cleanLang
-      );
-      if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
-        return;
-      }
-      if (res.changed) {
-        editor.replacePlainText(res.texto);
-        showToast(t("toast.cleanedAi"), "success");
-      } else {
-        showToast(t("toast.cleanedAiNoChange"), "info");
+      try {
+        const cleanLang = editorCleanLangSelect?.value || state.contentLanguage || "pt";
+        const res = await api.clean_ai_text(
+          plainText,
+          Boolean(chkLatex.checked),
+          cleanLang
+        );
+        if (!res?.ok) {
+          showToast(res?.error || t("common.error"), "error");
+          return;
+        }
+        if (res.changed) {
+          editor.replacePlainText(res.texto);
+          showToast(t("toast.cleanedAi"), "success");
+        } else {
+          showToast(t("toast.cleanedAiNoChange"), "info");
+        }
+      } catch (err) {
+        showToast(err?.message || t("common.error"), "error");
       }
     },
   });
@@ -405,17 +435,21 @@ async function initApp() {
   }
 
   async function refreshProfiles(preferredPath = null) {
-    const res = await api.list_profiles();
-    if (!res?.ok) return;
-    state.profiles = res.profiles || [];
-    if (preferredPath) {
-      state.activeProfile = resolveProfileMatch(preferredPath);
-    } else if (
-      !state.profiles.some((p) => p.caminho === state.activeProfile)
-    ) {
-      state.activeProfile = state.profiles[0]?.caminho || "";
+    try {
+      const res = await api.list_profiles();
+      if (!res?.ok) return;
+      state.profiles = res.profiles || [];
+      if (preferredPath) {
+        state.activeProfile = resolveProfileMatch(preferredPath);
+      } else if (
+        !state.profiles.some((p) => p.caminho === state.activeProfile)
+      ) {
+        state.activeProfile = state.profiles[0]?.caminho || "";
+      }
+      syncProfileSelectors();
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
     }
-    syncProfileSelectors();
   }
 
   function buildProjectState() {
@@ -445,21 +479,36 @@ async function initApp() {
   async function runPreview() {
     const text = editor.getPlainText();
     if (!text.trim()) {
+      previewRequestId += 1;
+      preview.setLoading(false);
       preview.clear(t("preview.noText"));
       return;
     }
 
+    const requestId = ++previewRequestId;
     preview.setLoading(true);
     try {
-      const payload = buildProjectState();
+      const payload = { ...buildProjectState(), max_paginas: PREVIEW_MAX_PAGES };
       const res = await api.render_preview(payload);
+      if (requestId !== previewRequestId) return;
       if (!res?.ok) {
         showToast(res?.error || t("common.error"), "error");
         return;
       }
       preview.setResult(res);
+      if (res.truncated) {
+        showToast(
+          t("preview.truncatedToast", { max: res.max_pages || PREVIEW_MAX_PAGES }),
+          "info"
+        );
+      }
+    } catch (err) {
+      if (requestId !== previewRequestId) return;
+      showToast(err?.message || t("common.error"), "error");
     } finally {
-      preview.setLoading(false);
+      if (requestId === previewRequestId) {
+        preview.setLoading(false);
+      }
     }
   }
 
@@ -520,63 +569,78 @@ async function initApp() {
   }
 
   async function handleOpenProject() {
-    const pick = await api.pick_project_file();
-    if (!pick?.ok) {
-      showToast(pick?.error || t("common.error"), "error");
-      return;
-    }
-    if (pick.cancelled || !pick.path) return;
+    try {
+      const pick = await api.pick_project_file();
+      if (!pick?.ok) {
+        showToast(pick?.error || t("common.error"), "error");
+        return;
+      }
+      if (pick.cancelled || !pick.path) return;
 
-    const loaded = await api.load_project(pick.path);
-    if (!loaded?.ok) {
-      showToast(loaded?.error || t("common.error"), "error");
-      return;
+      const loaded = await api.load_project(pick.path);
+      if (!loaded?.ok) {
+        showToast(loaded?.error || t("common.error"), "error");
+        return;
+      }
+      applyLoadedProject(loaded.state, loaded.path);
+      showToast(
+        t("toast.projectLoaded", {
+          name: loaded.path.split(/[\\/]/).pop(),
+        }),
+        "success"
+      );
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
     }
-    applyLoadedProject(loaded.state, loaded.path);
-    showToast(
-      t("toast.projectLoaded", {
-        name: loaded.path.split(/[\\/]/).pop(),
-      }),
-      "success"
-    );
   }
 
   async function handleSaveProject() {
-    let targetPath = state.currentProjectPath;
-    if (!targetPath) {
-      const dlg = await api.save_project_dialog("projeto.hwpy");
+    if (isSavingProject) return;
+    isSavingProject = true;
+    btnSaveProject.disabled = true;
+    try {
+      let targetPath = state.currentProjectPath;
+      if (!targetPath) {
+        const dlg = await api.save_project_dialog("projeto.hwpy");
+        if (!dlg?.ok) {
+          showToast(dlg?.error || t("common.error"), "error");
+          return;
+        }
+        if (dlg.cancelled || !dlg.path) return;
+        targetPath = dlg.path;
+      }
+
+      const res = await api.save_project(buildProjectState(), targetPath);
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      state.currentProjectPath = res.path;
+      state.dirty = false;
+      updateProjectBadge();
+      showToast(
+        t("toast.projectSaved", { name: res.path.split(/[\\/]/).pop() }),
+        "success"
+      );
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    } finally {
+      isSavingProject = false;
+      btnSaveProject.disabled = false;
+    }
+  }
+
+  async function handleExportPdf() {
+    if (btnExportPdf.disabled) return;
+    btnExportPdf.disabled = true;
+    try {
+      const dlg = await api.save_pdf_dialog("documento.pdf");
       if (!dlg?.ok) {
         showToast(dlg?.error || t("common.error"), "error");
         return;
       }
       if (dlg.cancelled || !dlg.path) return;
-      targetPath = dlg.path;
-    }
 
-    const res = await api.save_project(buildProjectState(), targetPath);
-    if (!res?.ok) {
-      showToast(res?.error || t("common.error"), "error");
-      return;
-    }
-    state.currentProjectPath = res.path;
-    state.dirty = false;
-    updateProjectBadge();
-    showToast(
-      t("toast.projectSaved", { name: res.path.split(/[\\/]/).pop() }),
-      "success"
-    );
-  }
-
-  async function handleExportPdf() {
-    const dlg = await api.save_pdf_dialog("documento.pdf");
-    if (!dlg?.ok) {
-      showToast(dlg?.error || t("common.error"), "error");
-      return;
-    }
-    if (dlg.cancelled || !dlg.path) return;
-
-    btnExportPdf.disabled = true;
-    try {
       const res = await api.export_pdf(buildProjectState(), dlg.path);
       if (!res?.ok) {
         if (!res?.cancelled) {
@@ -589,6 +653,8 @@ async function initApp() {
         "success"
       );
       await api.open_in_os(res.pdf);
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
     } finally {
       btnExportPdf.disabled = false;
     }
@@ -605,6 +671,8 @@ async function initApp() {
     });
     if (name === "profiles" && state.activeProfile) {
       inspector.loadGlyphs(state.activeProfile);
+    } else if (name === "write") {
+      requestAnimationFrame(() => preview.fitToViewport());
     }
   }
 
@@ -644,16 +712,20 @@ async function initApp() {
   selectPaperPreset.addEventListener("change", () => markDirty());
 
   btnPickPaper.addEventListener("click", async () => {
-    const res = await api.pick_paper_file();
-    if (!res?.ok) {
-      showToast(res?.error || t("common.error"), "error");
-      return;
-    }
-    if (!res.cancelled && res.path) {
-      state.customPaperPath = res.path;
-      selectPaperPreset.value = "Folha personalizada (PDF/Img)";
-      updateCustomPaperLabel();
-      markDirty();
+    try {
+      const res = await api.pick_paper_file();
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      if (!res.cancelled && res.path) {
+        state.customPaperPath = res.path;
+        selectPaperPreset.value = "Folha personalizada (PDF/Img)";
+        updateCustomPaperLabel();
+        markDirty();
+      }
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
     }
   });
 
@@ -692,13 +764,21 @@ async function initApp() {
 
   btnOpenAppDir.addEventListener("click", async () => {
     if (!state.baseDir) return;
-    const res = await api.open_in_os(state.baseDir);
-    if (!res?.ok) showToast(res?.error || t("common.error"), "error");
+    try {
+      const res = await api.open_in_os(state.baseDir);
+      if (!res?.ok) showToast(res?.error || t("common.error"), "error");
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    }
   });
 
   btnOpenProfilesDir.addEventListener("click", async () => {
-    const res = await api.open_profiles_folder();
-    if (!res?.ok) showToast(res?.error || t("common.error"), "error");
+    try {
+      const res = await api.open_profiles_folder();
+      if (!res?.ok) showToast(res?.error || t("common.error"), "error");
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    }
   });
 
   if (btnCreateDesktopShortcut) {
@@ -729,7 +809,12 @@ async function initApp() {
 
   // Global keyboard shortcuts (Ctrl+S save project)
   window.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s") {
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      !e.altKey &&
+      !e.shiftKey &&
+      (e.code === "KeyS" || e.key.toLowerCase() === "s")
+    ) {
       e.preventDefault();
       handleSaveProject();
     }

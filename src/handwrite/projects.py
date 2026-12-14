@@ -69,13 +69,78 @@ _AI_LATIN_FLATTEN_PT_DICT = {
     "Î": "I",
     "û": "u",
     "Û": "U",
-    "º": ".",
-    "ª": ".",
+    "№": "No.",
+}
+_AI_LATIN_FLATTEN_EN_DICT = {
+    **_AI_LATIN_FLATTEN_PT_DICT,
+    "á": "a",
+    "à": "a",
+    "â": "a",
+    "ã": "a",
+    "Á": "A",
+    "À": "A",
+    "Â": "A",
+    "Ã": "A",
+    "é": "e",
+    "ê": "e",
+    "É": "E",
+    "Ê": "E",
+    "í": "i",
+    "Í": "I",
+    "ó": "o",
+    "ô": "o",
+    "õ": "o",
+    "Ó": "O",
+    "Ô": "O",
+    "Õ": "O",
+    "ú": "u",
+    "Ú": "U",
+    "ç": "c",
+    "Ç": "C",
+    "ª": "a",
+    "º": "o",
 }
 _AI_LATIN_FLATTEN_ES_DICT = {
-    k: v
-    for k, v in _AI_LATIN_FLATTEN_PT_DICT.items()
-    if k not in {"ñ", "Ñ", "ü", "Ü"}
+    "à": "a",
+    "â": "a",
+    "ã": "a",
+    "ä": "a",
+    "À": "A",
+    "Â": "A",
+    "Ã": "A",
+    "Ä": "A",
+    "è": "e",
+    "ê": "e",
+    "ë": "e",
+    "È": "E",
+    "Ê": "E",
+    "Ë": "E",
+    "ì": "i",
+    "î": "i",
+    "ï": "i",
+    "Ì": "I",
+    "Î": "I",
+    "Ï": "I",
+    "ò": "o",
+    "ô": "o",
+    "õ": "o",
+    "ö": "o",
+    "Ò": "O",
+    "Ô": "O",
+    "Õ": "O",
+    "Ö": "O",
+    "ù": "u",
+    "û": "u",
+    "Ù": "U",
+    "Û": "U",
+    "ç": "c",
+    "Ç": "C",
+    "ÿ": "y",
+    "Ÿ": "Y",
+    "№": "No.",
+}
+_AI_FLATTEN_RU_DICT = {
+    "№": "#",
 }
 
 _AI_CHAR_MAP_LATEX_DICT = {
@@ -94,14 +159,18 @@ _AI_CHAR_MAP = str.maketrans(
 _AI_CHAR_MAPS_BY_LANG: dict[tuple[str, bool], dict[int, str]] = {
     ("pt", True): _AI_CHAR_MAP_LATEX,
     ("pt", False): _AI_CHAR_MAP,
-    ("en", True): _AI_CHAR_MAP_LATEX,
-    ("en", False): _AI_CHAR_MAP,
+    ("en", True): str.maketrans({**_AI_PUNCT_LATEX_DICT, **_AI_LATIN_FLATTEN_EN_DICT}),
+    ("en", False): str.maketrans(
+        {**_AI_PUNCT_LATEX_DICT, **_AI_LATIN_FLATTEN_EN_DICT, "×": "x", "·": "."}
+    ),
     ("es", True): str.maketrans({**_AI_PUNCT_LATEX_DICT, **_AI_LATIN_FLATTEN_ES_DICT}),
     ("es", False): str.maketrans(
         {**_AI_PUNCT_LATEX_DICT, **_AI_LATIN_FLATTEN_ES_DICT, "×": "x", "·": "."}
     ),
-    ("ru", True): str.maketrans(_AI_PUNCT_LATEX_DICT),
-    ("ru", False): str.maketrans({**_AI_PUNCT_LATEX_DICT, "×": "x", "·": "."}),
+    ("ru", True): str.maketrans({**_AI_PUNCT_LATEX_DICT, **_AI_FLATTEN_RU_DICT}),
+    ("ru", False): str.maketrans(
+        {**_AI_PUNCT_LATEX_DICT, **_AI_FLATTEN_RU_DICT, "×": "x", "·": "."}
+    ),
 }
 
 
@@ -115,6 +184,91 @@ def _normalizar_idioma_limpeza(idioma: str | None) -> str:
     if low.startswith("en"):
         return "en"
     return "pt"
+
+
+def _eh_escapado_texto(texto: str, idx: int) -> bool:
+    barras = 0
+    k = idx - 1
+    while k >= 0 and texto[k] == "\\":
+        barras += 1
+        k -= 1
+    return (barras % 2) == 1
+
+
+def _proteger_trechos_latex(texto: str) -> tuple[str, list[str]]:
+    """Substitui blocos e expressoes matematicas LaTeX por placeholders temporarios."""
+    placeholders: list[str] = []
+    out: list[str] = []
+    n = len(texto)
+    i = 0
+
+    def _push(trecho: str) -> None:
+        idx = len(placeholders)
+        placeholders.append(trecho)
+        out.append(f"\uE0F0M{idx}\uE0F1")
+
+    while i < n:
+        ch = texto[i]
+        if ch == "$" and not _eh_escapado_texto(texto, i):
+            if i + 1 < n and texto[i + 1] == "$":
+                j = i + 2
+                close_pos: int | None = None
+                while j + 1 < n:
+                    if (
+                        texto[j] == "$"
+                        and texto[j + 1] == "$"
+                        and not _eh_escapado_texto(texto, j)
+                    ):
+                        close_pos = j
+                        break
+                    j += 1
+                if close_pos is not None:
+                    _push(texto[i : close_pos + 2])
+                    i = close_pos + 2
+                    continue
+                out.append("$")
+                i += 1
+                continue
+
+            if i + 1 < n and texto[i + 1] not in ("$", " ", "\t", "\n"):
+                j = i + 1
+                close_pos = None
+                while j < n:
+                    if texto[j] == "$" and not _eh_escapado_texto(texto, j):
+                        if j + 1 < n and texto[j + 1] == "$":
+                            j += 2
+                            continue
+                        if texto[j - 1] not in (" ", "\t", "\n") and not (
+                            j + 1 < n and texto[j + 1].isdigit()
+                        ):
+                            close_pos = j
+                            break
+                    j += 1
+                if close_pos is not None:
+                    _push(texto[i : close_pos + 1])
+                    i = close_pos + 1
+                    continue
+
+        if ch == "\\" and i + 1 < n and not _eh_escapado_texto(texto, i):
+            nxt = texto[i + 1]
+            if nxt in ("(", "["):
+                close_seq = "\\)" if nxt == "(" else "\\]"
+                j = i + 2
+                close_pos = None
+                while j + 1 < n:
+                    if texto[j : j + 2] == close_seq and not _eh_escapado_texto(texto, j):
+                        close_pos = j
+                        break
+                    j += 1
+                if close_pos is not None:
+                    _push(texto[i : close_pos + 2])
+                    i = close_pos + 2
+                    continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out), placeholders
 
 
 def limpar_texto_ia(
@@ -131,8 +285,20 @@ def limpar_texto_ia(
     )
     texto = texto.replace("`", "")
 
+    latex_placeholders: list[str] = []
+    if preservar_latex:
+        texto, latex_placeholders = _proteger_trechos_latex(texto)
+
+    # Remove marcacoes de link Markdown antes de expandir \sqrt[n]{x} em sqrt[n](x)
+    texto = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", texto)
+
     if not preservar_latex:
-        # Limpa comandos LaTeX comuns mantendo o conteudo legivel
+        # Protege R$ e \$ antes de remover delimitadores matematicos
+        texto = re.sub(r"(?<![A-Za-z$])R\$", "\uE0F0BRL\uE0F1", texto)
+        texto = texto.replace(r"\$", "\uE0F0ESD\uE0F1")
+
+        # Limpa delimitadores e comandos LaTeX comuns mantendo o conteudo legivel
+        texto = re.sub(r"\\[\(\)\[\]]", "", texto)
         texto = re.sub(r"^([ \t]*)\$\$?[ \t]*", r"\1", texto, flags=re.MULTILINE)
         texto = re.sub(r"\$\$?", "", texto)
         texto = re.sub(r"\\(?:left|right)\s*\.", "", texto)
@@ -142,20 +308,31 @@ def limpar_texto_ia(
             texto = re.sub(r"\\(?:vec|overrightarrow)\{([^{}]*)\}", r"\1", texto)
             texto = re.sub(r"\\mathbb\{([^{}]*)\}", r"\1", texto)
             texto = re.sub(
-                r"\\(?:text|mathrm|mathbf|mathit|mathcal)\{([^{}]*)\}", r"\1", texto
+                r"\\(?:text|textrm|textit|textbf|mathrm|mathbf|mathit|mathcal|boldsymbol)\{([^{}]*)\}",
+                r"\1",
+                texto,
             )
-            texto = re.sub(r"\\frac\{([^{}]*)\}\{([^{}]*)\}", r"\1/\2", texto)
+            texto = re.sub(
+                r"\\(?:frac|dfrac|tfrac)\{([^{}]*)\}\{([^{}]*)\}", r"\1/\2", texto
+            )
+            texto = re.sub(
+                r"\\sqrt\[([^\[\]]*)\]\{([^{}]*)\}", r"sqrt[\1](\2)", texto
+            )
+            texto = re.sub(r"\\sqrt\{([^{}]*)\}", r"sqrt(\1)", texto)
         texto = re.sub(r"\\vec\s+([A-Za-z0-9])", r"\1", texto)
+        texto = re.sub(r"\\sqrt\b", "sqrt", texto)
         texto = re.sub(r"\\times\b", "x", texto)
         texto = re.sub(r"\\cdot\b", ".", texto)
         texto = re.sub(r"\\(?:dots|ldots|cdots)\b", "...", texto)
+        texto = re.sub(r"\\(?:quad|qquad)\b", " ", texto)
+        texto = re.sub(r"\\[,;: ]", " ", texto)
+        texto = texto.replace(r"\!", "")
 
     # Remove marcacoes Markdown preservando estrutura de listas e paragrafos
     texto = re.sub(r"^[ \t]*#{1,6}[ \t]*", "", texto, flags=re.MULTILINE)
     texto = re.sub(r"^[ \t]*>[ \t]?", "", texto, flags=re.MULTILINE)
     texto = re.sub(r"^[ \t]*(?:\*{3,}|_{3,}|-{3,})[ \t]*$", "", texto, flags=re.MULTILINE)
-    texto = re.sub(r"^[ \t]*[*+•◦▪‣–—-][ \t]+", "- ", texto, flags=re.MULTILINE)
-    texto = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", texto)
+    texto = re.sub(r"^([\t ]*)[*+•◦▪‣–—-][ \t]+", r"\1- ", texto, flags=re.MULTILINE)
     texto = (
         texto.replace("***", "")
         .replace("___", "")
@@ -169,6 +346,9 @@ def limpar_texto_ia(
     char_map = _AI_CHAR_MAPS_BY_LANG[(lang_key, bool(preservar_latex))]
     texto = texto.translate(char_map)
 
+    if not preservar_latex:
+        texto = texto.replace("\uE0F0BRL\uE0F1", "R$").replace("\uE0F0ESD\uE0F1", "$")
+
     # Colapsa espacos multiplos preservando recuo inicial e quebras de linha/paragrafo
     linhas_limpas: list[str] = []
     for linha in texto.split("\n"):
@@ -178,6 +358,11 @@ def limpar_texto_ia(
         linhas_limpas.append((recuo + corpo) if corpo else "")
     texto = "\n".join(linhas_limpas)
     texto = re.sub(r"\n{3,}", "\n\n", texto)
+
+    if latex_placeholders:
+        for idx, original in enumerate(latex_placeholders):
+            texto = texto.replace(f"\uE0F0M{idx}\uE0F1", original)
+
     return texto.strip("\n")
 
 

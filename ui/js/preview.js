@@ -158,6 +158,9 @@ export function createPreview({
     updateTransform();
   }
 
+  prevBtn.disabled = true;
+  nextBtn.disabled = true;
+
   // Controls
   prevBtn.addEventListener("click", () => {
     if (currentIndex > 0) {

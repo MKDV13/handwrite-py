@@ -1,5 +1,19 @@
 import { t } from "./i18n.js";
 
+const NATURAL_COLLATOR = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
+
+function sortScanFilesNaturally(files) {
+  return [...files].sort((a, b) => {
+    const nameA = String(a).split(/[\\/]/).pop() || String(a);
+    const nameB = String(b).split(/[\\/]/).pop() || String(b);
+    const cmp = NATURAL_COLLATOR.compare(nameA, nameB);
+    return cmp !== 0 ? cmp : NATURAL_COLLATOR.compare(String(a), String(b));
+  });
+}
+
 export function createSheets({
   elements,
   api,
@@ -12,6 +26,8 @@ export function createSheets({
   let baseOutSep = "/";
   let cleanBaseDir = "";
   let manualLayoutSelected = false;
+  let guideStatusState = { key: "sheets.guideReady", vars: {}, raw: null, kind: "normal" };
+  let scanStatusState = { key: "sheets.scanReady", vars: {}, raw: null, kind: "normal" };
 
   function defaultLayoutFilename(tipo) {
     if (tipo === "matematica" || tipo === "math") {
@@ -64,11 +80,55 @@ export function createSheets({
     }
   }
 
-  function setBoxStatus(boxEl, text, kind = "normal") {
+  function renderBoxStatus(boxEl, stateObj) {
+    const text = stateObj.key ? t(stateObj.key, stateObj.vars || {}) : stateObj.raw || "";
     boxEl.textContent = text;
     boxEl.classList.remove("is-success", "is-error");
-    if (kind === "success") boxEl.classList.add("is-success");
-    if (kind === "error") boxEl.classList.add("is-error");
+    if (stateObj.kind === "success") boxEl.classList.add("is-success");
+    if (stateObj.kind === "error") boxEl.classList.add("is-error");
+  }
+
+  function setGuideStatusKey(key, vars = {}, kind = "normal") {
+    guideStatusState = { key, vars, raw: null, kind };
+    renderBoxStatus(elements.guideStatusBox, guideStatusState);
+  }
+
+  function setGuideStatusRaw(raw, kind = "error") {
+    guideStatusState = { key: null, vars: {}, raw: String(raw || ""), kind };
+    renderBoxStatus(elements.guideStatusBox, guideStatusState);
+  }
+
+  function setScanStatusKey(key, vars = {}, kind = "normal") {
+    scanStatusState = { key, vars, raw: null, kind };
+    renderBoxStatus(elements.scanStatusBox, scanStatusState);
+  }
+
+  function setScanStatusRaw(raw, kind = "error") {
+    scanStatusState = { key: null, vars: {}, raw: String(raw || ""), kind };
+    renderBoxStatus(elements.scanStatusBox, scanStatusState);
+  }
+
+  function updateScanFilesDisplay() {
+    if (selectedScanFiles.length === 0) {
+      elements.scanFilesDisplay.value = "";
+      return;
+    }
+    const names = selectedScanFiles
+      .slice(0, 3)
+      .map((p) => p.split(/[\\/]/).pop())
+      .join(", ");
+    const suffix =
+      selectedScanFiles.length > 3 ? ` (+${selectedScanFiles.length - 3})` : "";
+    elements.scanFilesDisplay.value = t("sheets.filesSelected", {
+      count: selectedScanFiles.length,
+      names: `${names}${suffix}`,
+    });
+  }
+
+  function refreshLabels() {
+    renderBoxStatus(elements.guideStatusBox, guideStatusState);
+    renderBoxStatus(elements.scanStatusBox, scanStatusState);
+    updateScanFilesDisplay();
   }
 
   // Bloco 1: Gerar Folha-Guia
@@ -83,13 +143,17 @@ export function createSheets({
   });
 
   elements.pickGuideDirBtn.addEventListener("click", async () => {
-    const res = await api().pick_folder(elements.guideOutputDir.value || null);
-    if (!res?.ok) {
-      showToast(res?.error || t("common.error"), "error");
-      return;
-    }
-    if (!res.cancelled && res.path) {
-      elements.guideOutputDir.value = res.path;
+    try {
+      const res = await api().pick_folder(elements.guideOutputDir.value || null);
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      if (!res.cancelled && res.path) {
+        elements.guideOutputDir.value = res.path;
+      }
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
     }
   });
 
@@ -104,13 +168,14 @@ export function createSheets({
     const outputDir = elements.guideOutputDir.value.trim() || null;
 
     elements.generateGuideBtn.disabled = true;
-    setBoxStatus(elements.guideStatusBox, t("sheets.generating"));
+    setGuideStatusKey("sheets.generating");
 
     try {
       const res = await api().generate_guide(tipo, variacoes, outputDir);
       if (!res?.ok) {
-        setBoxStatus(elements.guideStatusBox, res?.error || t("common.error"), "error");
-        showToast(res?.error || t("common.error"), "error");
+        const msg = res?.error || t("common.error");
+        setGuideStatusRaw(msg, "error");
+        showToast(msg, "error");
         return;
       }
 
@@ -120,15 +185,19 @@ export function createSheets({
         elements.scanLayoutInput.value = res.layout_path;
         manualLayoutSelected = false;
       }
-      setBoxStatus(
-        elements.guideStatusBox,
-        t("sheets.guideDone", {
+      setGuideStatusKey(
+        "sheets.guideDone",
+        {
           pages: res.num_pages,
           cells: res.num_cells,
           path: res.pdf_path,
-        }),
+        },
         "success"
       );
+    } catch (err) {
+      const msg = err?.message || t("common.error");
+      setGuideStatusRaw(msg, "error");
+      showToast(msg, "error");
     } finally {
       elements.generateGuideBtn.disabled = false;
     }
@@ -136,45 +205,46 @@ export function createSheets({
 
   elements.openGuidePdfBtn.addEventListener("click", async () => {
     if (!lastGeneratedPdfPath) return;
-    const res = await api().open_in_os(lastGeneratedPdfPath);
-    if (!res?.ok) {
-      showToast(res?.error || t("common.error"), "error");
+    try {
+      const res = await api().open_in_os(lastGeneratedPdfPath);
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+      }
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
     }
   });
 
   // Bloco 2: Importar Scan
   elements.pickScanFilesBtn.addEventListener("click", async () => {
-    const res = await api().pick_scan_files(true);
-    if (!res?.ok) {
-      showToast(res?.error || t("common.error"), "error");
-      return;
-    }
-    if (!res.cancelled && Array.isArray(res.files) && res.files.length > 0) {
-      selectedScanFiles = res.files;
-      const names = selectedScanFiles
-        .slice(0, 3)
-        .map((p) => p.split(/[\\/]/).pop())
-        .join(", ");
-      const suffix =
-        selectedScanFiles.length > 3
-          ? ` (+${selectedScanFiles.length - 3})`
-          : "";
-      elements.scanFilesDisplay.value = t("sheets.filesSelected", {
-        count: selectedScanFiles.length,
-        names: `${names}${suffix}`,
-      });
+    try {
+      const res = await api().pick_scan_files(true);
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      if (!res.cancelled && Array.isArray(res.files) && res.files.length > 0) {
+        selectedScanFiles = sortScanFilesNaturally(res.files);
+        updateScanFilesDisplay();
+      }
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
     }
   });
 
   elements.pickLayoutFileBtn.addEventListener("click", async () => {
-    const res = await api().pick_layout_file();
-    if (!res?.ok) {
-      showToast(res?.error || t("common.error"), "error");
-      return;
-    }
-    if (!res.cancelled && res.path) {
-      elements.scanLayoutInput.value = res.path;
-      manualLayoutSelected = true;
+    try {
+      const res = await api().pick_layout_file();
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      if (!res.cancelled && res.path) {
+        elements.scanLayoutInput.value = res.path;
+        manualLayoutSelected = true;
+      }
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
     }
   });
 
@@ -201,7 +271,7 @@ export function createSheets({
 
     elements.extractGlyphsBtn.disabled = true;
     elements.scanProgressBar.classList.remove("is-hidden");
-    setBoxStatus(elements.scanStatusBox, t("sheets.extracting"));
+    setScanStatusKey("sheets.extracting");
 
     try {
       const res = await api().import_scan(
@@ -211,28 +281,36 @@ export function createSheets({
         acumular
       );
       if (!res?.ok) {
-        setBoxStatus(elements.scanStatusBox, res?.error || t("common.error"), "error");
-        showToast(res?.error || t("common.error"), "error");
+        const msg = res?.error || t("common.error");
+        setScanStatusRaw(msg, "error");
+        showToast(msg, "error");
         return;
       }
 
-      setBoxStatus(
-        elements.scanStatusBox,
-        t("sheets.scanDone", {
+      setScanStatusKey(
+        "sheets.scanDone",
+        {
           vars: res.total_variacoes,
           chars: res.caracteres_unicos,
-        }),
+        },
         "success"
       );
       await onProfilesChanged?.(res.profile_dir || profile);
+    } catch (err) {
+      const msg = err?.message || t("common.error");
+      setScanStatusRaw(msg, "error");
+      showToast(msg, "error");
     } finally {
       elements.extractGlyphsBtn.disabled = false;
       elements.scanProgressBar.classList.add("is-hidden");
     }
   });
 
+  refreshLabels();
+
   return {
     setBaseDir,
     setProfiles,
+    refreshLabels,
   };
 }

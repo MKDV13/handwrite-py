@@ -6,27 +6,7 @@ if exist ".venv\Scripts\pyinstaller.exe" (
     set "PYINSTALLER_CMD=.venv\Scripts\pyinstaller.exe"
 )
 
-"%PYINSTALLER_CMD%" ^
-    --noconfirm ^
-    --clean ^
-    --onefile ^
-    --windowed ^
-    --name "HandwritePy" ^
-    --icon=assets/icon.ico ^
-    --paths "src" ^
-    --add-data "ui;ui" ^
-    --add-data "assets/demo_profile;assets/demo_profile" ^
-    --add-data "assets/icon.ico;assets" ^
-    --add-data "assets/icon.png;assets" ^
-    --collect-all webview ^
-    --collect-all pythonnet ^
-    --collect-all clr_loader ^
-    --hidden-import fitz ^
-    --hidden-import pymupdf ^
-    --hidden-import cv2 ^
-    --hidden-import bottle ^
-    --hidden-import handwrite.bridge ^
-    main.py
+"%PYINSTALLER_CMD%" --noconfirm --clean HandwritePy.spec
 
 if errorlevel 1 (
     echo.

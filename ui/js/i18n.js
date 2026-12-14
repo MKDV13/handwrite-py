@@ -4,7 +4,6 @@ const DICTIONARIES = {
     "common.cancel": "Cancelar",
     "common.create": "Criar",
     "common.confirm": "Confirmar",
-    "common.open": "Abrir",
     "common.error": "Erro",
 
     "theme.system": "Sistema",
@@ -16,6 +15,8 @@ const DICTIONARIES = {
     "topbar.save": "Salvar",
     "topbar.profile": "Perfil",
     "topbar.exportPdf": "Exportar PDF",
+    "topbar.langAria": "Idioma",
+    "topbar.themeAria": "Tema",
 
     "nav.write": "Escrever",
     "nav.profiles": "Minha Caligrafia",
@@ -23,6 +24,7 @@ const DICTIONARIES = {
     "nav.settings": "Configurações",
 
     "write.editorTitle": "Editor",
+    "write.textLangAria": "Idioma do texto",
     "write.cleanAi": "Limpar texto de IA",
     "write.inkLabel": "Caneta:",
     "write.colorBlack": "Preta",
@@ -60,6 +62,9 @@ const DICTIONARIES = {
     "paper.Folha personalizada (PDF/Img)": "Folha personalizada (PDF/Img)",
 
     "preview.pageCounter": "Pág {current} / {total}",
+    "preview.prevPage": "Anterior",
+    "preview.nextPage": "Próxima",
+    "preview.imgAlt": "Prévia da página",
     "preview.fit": "Ajustar à tela",
     "preview.refresh": "Atualizar prévia",
     "preview.empty": "Digite um texto no editor e clique em \"Atualizar prévia\" para visualizar sua caligrafia.",
@@ -67,6 +72,7 @@ const DICTIONARIES = {
     "preview.elapsed": "Renderizado em {ms} ms",
     "preview.missingChars": "Ausentes ({count}): {chars}",
     "preview.noText": "Digite algum texto para pré-visualizar.",
+    "preview.truncatedToast": "Prévia limitada às primeiras {max} páginas. A exportação em PDF inclui o documento inteiro.",
 
     "profiles.selectLabel": "Perfil ativo:",
     "profiles.readonly": "Somente leitura",
@@ -92,7 +98,6 @@ const DICTIONARIES = {
 
     "sheets.guideTitle": "1. Gerar Folha-Guia A4",
     "sheets.guideType": "Tipo de folha",
-    "sheets.typeText": "Texto Padrão PT-BR",
     "sheets.typePt": "Português (PT-BR)",
     "sheets.typeEn": "Inglês (EN)",
     "sheets.typeEs": "Espanhol (ES)",
@@ -161,7 +166,6 @@ const DICTIONARIES = {
     "common.cancel": "Cancel",
     "common.create": "Create",
     "common.confirm": "Confirm",
-    "common.open": "Open",
     "common.error": "Error",
 
     "theme.system": "System",
@@ -173,6 +177,8 @@ const DICTIONARIES = {
     "topbar.save": "Save",
     "topbar.profile": "Profile",
     "topbar.exportPdf": "Export PDF",
+    "topbar.langAria": "Language",
+    "topbar.themeAria": "Theme",
 
     "nav.write": "Write",
     "nav.profiles": "My Handwriting",
@@ -180,6 +186,7 @@ const DICTIONARIES = {
     "nav.settings": "Settings",
 
     "write.editorTitle": "Editor",
+    "write.textLangAria": "Text language",
     "write.cleanAi": "Clean AI text",
     "write.inkLabel": "Ink:",
     "write.colorBlack": "Black",
@@ -217,6 +224,9 @@ const DICTIONARIES = {
     "paper.Folha personalizada (PDF/Img)": "Custom Sheet (PDF/Img)",
 
     "preview.pageCounter": "Page {current} / {total}",
+    "preview.prevPage": "Previous",
+    "preview.nextPage": "Next",
+    "preview.imgAlt": "Page preview",
     "preview.fit": "Fit to view",
     "preview.refresh": "Update preview",
     "preview.empty": "Type some text in the editor and click \"Update preview\" to render your handwriting.",
@@ -224,6 +234,7 @@ const DICTIONARIES = {
     "preview.elapsed": "Rendered in {ms} ms",
     "preview.missingChars": "Missing ({count}): {chars}",
     "preview.noText": "Enter some text to preview.",
+    "preview.truncatedToast": "Preview limited to the first {max} pages. PDF export includes the full document.",
 
     "profiles.selectLabel": "Active profile:",
     "profiles.readonly": "Read-only",
@@ -249,7 +260,6 @@ const DICTIONARIES = {
 
     "sheets.guideTitle": "1. Generate A4 Guide Sheet",
     "sheets.guideType": "Sheet type",
-    "sheets.typeText": "Standard PT-BR Text",
     "sheets.typePt": "Portuguese (PT-BR)",
     "sheets.typeEn": "English (EN)",
     "sheets.typeEs": "Spanish (ES)",
@@ -318,7 +328,6 @@ const DICTIONARIES = {
     "common.cancel": "Cancelar",
     "common.create": "Crear",
     "common.confirm": "Confirmar",
-    "common.open": "Abrir",
     "common.error": "Error",
 
     "theme.system": "Sistema",
@@ -330,6 +339,8 @@ const DICTIONARIES = {
     "topbar.save": "Guardar",
     "topbar.profile": "Perfil",
     "topbar.exportPdf": "Exportar PDF",
+    "topbar.langAria": "Idioma",
+    "topbar.themeAria": "Tema",
 
     "nav.write": "Escribir",
     "nav.profiles": "Mi Caligrafía",
@@ -337,6 +348,7 @@ const DICTIONARIES = {
     "nav.settings": "Configuración",
 
     "write.editorTitle": "Editor",
+    "write.textLangAria": "Idioma del texto",
     "write.cleanAi": "Limpiar texto de IA",
     "write.inkLabel": "Tinta:",
     "write.colorBlack": "Negra",
@@ -374,6 +386,9 @@ const DICTIONARIES = {
     "paper.Folha personalizada (PDF/Img)": "Hoja personalizada (PDF/Img)",
 
     "preview.pageCounter": "Pág {current} / {total}",
+    "preview.prevPage": "Anterior",
+    "preview.nextPage": "Siguiente",
+    "preview.imgAlt": "Vista previa de la página",
     "preview.fit": "Ajustar a la vista",
     "preview.refresh": "Actualizar vista",
     "preview.empty": "Escribe un texto en el editor y haz clic en \"Actualizar vista\" para ver tu caligrafía.",
@@ -381,6 +396,7 @@ const DICTIONARIES = {
     "preview.elapsed": "Renderizado en {ms} ms",
     "preview.missingChars": "Faltantes ({count}): {chars}",
     "preview.noText": "Escribe algún texto para previsualizar.",
+    "preview.truncatedToast": "Vista previa limitada a las primeras {max} páginas. La exportación a PDF incluye el documento completo.",
 
     "profiles.selectLabel": "Perfil activo:",
     "profiles.readonly": "Solo lectura",
@@ -406,7 +422,6 @@ const DICTIONARIES = {
 
     "sheets.guideTitle": "1. Generar Hoja-Guía A4",
     "sheets.guideType": "Tipo de hoja",
-    "sheets.typeText": "Texto Estándar PT-BR",
     "sheets.typePt": "Portugués (PT-BR)",
     "sheets.typeEn": "Inglés (EN)",
     "sheets.typeEs": "Español (ES)",
@@ -475,7 +490,6 @@ const DICTIONARIES = {
     "common.cancel": "Отмена",
     "common.create": "Создать",
     "common.confirm": "Подтвердить",
-    "common.open": "Открыть",
     "common.error": "Ошибка",
 
     "theme.system": "Системная",
@@ -487,6 +501,8 @@ const DICTIONARIES = {
     "topbar.save": "Сохранить",
     "topbar.profile": "Профиль",
     "topbar.exportPdf": "Экспорт PDF",
+    "topbar.langAria": "Язык",
+    "topbar.themeAria": "Тема",
 
     "nav.write": "Писать",
     "nav.profiles": "Мой почерк",
@@ -494,6 +510,7 @@ const DICTIONARIES = {
     "nav.settings": "Настройки",
 
     "write.editorTitle": "Редактор",
+    "write.textLangAria": "Язык текста",
     "write.cleanAi": "Очистить текст ИИ",
     "write.inkLabel": "Чернила:",
     "write.colorBlack": "Чёрные",
@@ -531,6 +548,9 @@ const DICTIONARIES = {
     "paper.Folha personalizada (PDF/Img)": "Свой лист (PDF/Изобр.)",
 
     "preview.pageCounter": "Стр. {current} / {total}",
+    "preview.prevPage": "Предыдущая",
+    "preview.nextPage": "Следующая",
+    "preview.imgAlt": "Предпросмотр страницы",
     "preview.fit": "По размеру",
     "preview.refresh": "Обновить предпросмотр",
     "preview.empty": "Введите текст в редакторе и нажмите «Обновить предпросмотр», чтобы увидеть почерк.",
@@ -538,6 +558,7 @@ const DICTIONARIES = {
     "preview.elapsed": "Готово за {ms} мс",
     "preview.missingChars": "Отсутствуют ({count}): {chars}",
     "preview.noText": "Введите текст для предпросмотра.",
+    "preview.truncatedToast": "Предпросмотр ограничен первыми {max} страницами. Экспорт в PDF включает весь документ.",
 
     "profiles.selectLabel": "Активный профиль:",
     "profiles.readonly": "Только чтение",
@@ -563,7 +584,6 @@ const DICTIONARIES = {
 
     "sheets.guideTitle": "1. Создать бланк A4",
     "sheets.guideType": "Тип бланка",
-    "sheets.typeText": "Стандартный PT-BR",
     "sheets.typePt": "Португальский (PT-BR)",
     "sheets.typeEn": "Английский (EN)",
     "sheets.typeEs": "Испанский (ES)",
@@ -662,7 +682,9 @@ export function t(key, vars = {}) {
 }
 
 export function translatePaperPreset(canonicalKey) {
-  return t(`paper.${canonicalKey}`) || canonicalKey;
+  const key = `paper.${canonicalKey}`;
+  const translated = t(key);
+  return translated === key ? canonicalKey : translated;
 }
 
 export function applyTranslations(root = document) {
@@ -677,6 +699,24 @@ export function applyTranslations(root = document) {
     if (key) {
       el.setAttribute("placeholder", t(key));
       el.setAttribute("data-placeholder", t(key));
+    }
+  });
+  root.querySelectorAll("[data-i18n-title]").forEach((el) => {
+    const key = el.getAttribute("data-i18n-title");
+    if (key) {
+      el.setAttribute("title", t(key));
+    }
+  });
+  root.querySelectorAll("[data-i18n-aria-label]").forEach((el) => {
+    const key = el.getAttribute("data-i18n-aria-label");
+    if (key) {
+      el.setAttribute("aria-label", t(key));
+    }
+  });
+  root.querySelectorAll("[data-i18n-alt]").forEach((el) => {
+    const key = el.getAttribute("data-i18n-alt");
+    if (key) {
+      el.setAttribute("alt", t(key));
     }
   });
 }

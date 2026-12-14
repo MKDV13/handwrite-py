@@ -37,6 +37,7 @@ from handwrite.latex import (  # noqa: E402, F401
     _eh_circ_sobrescrito,
     _eh_escapado_stream,
     _extrair_texto_puro,
+    _ler_colchetes_opcional,
     _ler_delimitador_left_right,
     _ler_grupo_ou_atomo,
     _ler_limites_operador,

@@ -512,6 +512,8 @@ def list_glyphs(profile_dir: str | Path) -> dict[str, Any]:
     cobertura["matematica"] = cobertura["math"]
     ausentes["texto"] = ausentes["pt"]
     ausentes["matematica"] = ausentes["math"]
+    todos_ausentes = set().union(*ausentes.values()) if ausentes else set()
+    ausentes_labels = {ch: _glyph_label(ch) for ch in todos_ausentes}
 
     ordem_chars: list[str] = []
     vistos: set[str] = set()
@@ -587,6 +589,7 @@ def list_glyphs(profile_dir: str | Path) -> dict[str, Any]:
         "total_variacoes": total_variacoes,
         "cobertura": cobertura,
         "ausentes": ausentes,
+        "ausentes_labels": ausentes_labels,
         "glifos": glifos_lista,
     }
 

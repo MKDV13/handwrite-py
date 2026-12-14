@@ -45,6 +45,7 @@ from handwrite.sheets import gerar_folha
 
 PREVIEW_MAX_WIDTH_PX = 1100
 PREVIEW_JPEG_QUALITY = 88
+PREVIEW_DEFAULT_MAX_PAGES = 10
 
 SUPPORTED_UI_LANGUAGES: tuple[str, ...] = ("pt-BR", "en", "es", "ru")
 SUPPORTED_UI_THEMES: tuple[str, ...] = ("system", "light", "dark")
@@ -272,7 +273,13 @@ class HandwriteBridge:
         cand_resolved: Path | None = None
         try:
             cand_path = Path(raw)
-            if cand_path.exists():
+            if not cand_path.is_absolute():
+                rel_base = self._base_dir / cand_path
+                if rel_base.exists():
+                    cand_resolved = rel_base.resolve()
+                elif cand_path.exists():
+                    cand_resolved = cand_path.resolve()
+            elif cand_path.exists():
                 cand_resolved = cand_path.resolve()
         except OSError:
             cand_resolved = None
@@ -334,9 +341,6 @@ class HandwriteBridge:
 
         ref = str(profile).strip()
         cand = Path(ref)
-        if cand.is_dir() and (cand / "metadados.json").is_file():
-            return cand.resolve()
-
         if not cand.is_absolute():
             rel_base = self._base_dir / cand
             if rel_base.is_dir() and (rel_base / "metadados.json").is_file():
@@ -344,6 +348,9 @@ class HandwriteBridge:
             rel_perfis = self._base_dir / "perfis" / cand
             if rel_perfis.is_dir() and (rel_perfis / "metadados.json").is_file():
                 return rel_perfis.resolve()
+
+        if cand.is_dir() and (cand / "metadados.json").is_file():
+            return cand.resolve()
 
         matched = self._match_available_profile(ref)
         if matched is not None:
@@ -585,20 +592,29 @@ class HandwriteBridge:
         t0 = time.perf_counter()
         try:
             params = self._parse_render_payload(payload)
+            if params["max_paginas"] is None:
+                params["max_paginas"] = PREVIEW_DEFAULT_MAX_PAGES
+            elif int(params["max_paginas"]) <= 0:
+                raise ValueError("max_paginas deve ser maior que zero.")
+
+            info_out: dict[str, Any] = {}
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
-                paginas, ausentes = renderizar_paginas(**params)
+                paginas, ausentes = renderizar_paginas(**params, info_out=info_out)
 
             pages_urls: list[str] = []
             for pagina in paginas:
                 rgb = pagina.convert("RGB")
+                pagina.close()
                 if rgb.width > PREVIEW_MAX_WIDTH_PX:
                     ratio = PREVIEW_MAX_WIDTH_PX / float(rgb.width)
                     new_h = max(1, int(round(rgb.height * ratio)))
-                    rgb = rgb.resize(
+                    resized = rgb.resize(
                         (PREVIEW_MAX_WIDTH_PX, new_h),
                         resample=Image.Resampling.LANCZOS,
                     )
+                    rgb.close()
+                    rgb = resized
                 buf = io.BytesIO()
                 rgb.save(
                     buf,
@@ -606,6 +622,7 @@ class HandwriteBridge:
                     quality=PREVIEW_JPEG_QUALITY,
                     optimize=True,
                 )
+                rgb.close()
                 b64 = base64.b64encode(buf.getvalue()).decode("ascii")
                 pages_urls.append(f"data:image/jpeg;base64,{b64}")
 
@@ -614,6 +631,8 @@ class HandwriteBridge:
                 {
                     "pages": pages_urls,
                     "num_pages": len(pages_urls),
+                    "truncated": bool(info_out.get("truncated", False)),
+                    "max_pages": int(params["max_paginas"]),
                     "ausentes": list(ausentes),
                     "elapsed_ms": elapsed_ms,
                 }
@@ -625,6 +644,7 @@ class HandwriteBridge:
                 {
                     "pages": [],
                     "num_pages": 0,
+                    "truncated": False,
                     "ausentes": [],
                     "elapsed_ms": elapsed_ms,
                 },
@@ -1086,6 +1106,10 @@ class HandwriteBridge:
     def open_in_os(self, path: str) -> dict[str, Any]:
         try:
             alvo = Path(path)
+            if not alvo.is_absolute():
+                rel_base = self._base_dir / alvo
+                if rel_base.exists():
+                    alvo = rel_base
             if not alvo.exists():
                 raise FileNotFoundError(f"Arquivo nao encontrado: {alvo}")
             if hasattr(os, "startfile"):

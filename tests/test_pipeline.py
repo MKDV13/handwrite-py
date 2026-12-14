@@ -373,7 +373,7 @@ def test_limpar_texto_ia() -> None:
         "Título Importante Aqui\n"
         "x = 1\n"
         "- Item com \"aspas\" e 'simples' - travessão...\n"
-        "- Outro item 1. e 2. vez: u, o, a, n, coração e ação\n\n"
+        "- Outro item 1º e 2ª vez: u, o, a, n, coração e ação\n\n"
         "Fórmula: (sen(x) . v x R)\n"
         "Vetor A com espaços."
     )
@@ -1592,9 +1592,9 @@ def test_folha_guia_idiomas_en_es_ru_e_extracao(tmp_path: Path) -> None:
     assert (tmp_path / "es.pdf").read_bytes().startswith(b"%PDF")
     assert layout_es["tipo"] == "es"
     assert set(layout_es["characters"]) == set(CARACTERES_ES)
-    for ch_es in "ñÑ¿¡áéíóúüÁÉÍÓÚÜ":
+    for ch_es in "ñÑ¿¡áéíóúüÁÉÍÓÚÜªº&#*@":
         assert ch_es in layout_es["characters"]
-    for ch_excl in ("ç", "ã", "õ", "ª", "º", "А", "я"):
+    for ch_excl in ("ç", "ã", "õ", "А", "я"):
         assert ch_excl not in layout_es["characters"]
 
     # 3. Russo (RU): alfabeto cirilico completo (А-Я, а-я, Ё, ё), digitos e pontuacao
@@ -1613,10 +1613,12 @@ def test_folha_guia_idiomas_en_es_ru_e_extracao(tmp_path: Path) -> None:
         assert chr(code) in layout_ru["characters"]
     assert "Ё" in layout_ru["characters"]
     assert "ё" in layout_ru["characters"]
+    for sym in ("&", "#", "*", "@"):
+        assert sym in layout_ru["characters"]
     assert "a" not in layout_ru["characters"]
     pares_ru = [(c["char"], c["variation"]) for c in layout_ru["cells"]]
     assert len(pares_ru) == len(set(pares_ru))
-    # 88 chars * 2 = 176 celulas -> 2 paginas (68 na pag 2 > metade de 108)
+    # 92 chars * 2 = 184 celulas -> 2 paginas (76 na pag 2 > metade de 108)
     assert layout_ru["num_pages"] == 2
     assert len([c for c in layout_ru["cells"] if c["page"] == 1]) > cells_texto // 2
 

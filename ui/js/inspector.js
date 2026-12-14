@@ -1,5 +1,16 @@
 import { t } from "./i18n.js";
 
+const SPECIAL_GLYPH_LABELS = {
+  "\uE001": "2L (",
+  "\uE002": "2L )",
+  "\uE003": "2L [",
+  "\uE004": "2L ]",
+  "\uE005": "2L {",
+  "\uE006": "2L }",
+  "\uE007": "2L |",
+  "\u20d7": "vec →",
+};
+
 function formatUnicode(ch) {
   return `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
 }
@@ -23,6 +34,11 @@ export function createInspector({
   let currentData = null;
   let filterMode = "all"; // 'all' | 'missing'
   let searchQuery = "";
+  let glyphsRequestId = 0;
+
+  function getMissingLabel(ch) {
+    return currentData?.ausentes_labels?.[ch] || SPECIAL_GLYPH_LABELS[ch] || ch;
+  }
 
   function setProfiles(profiles, activePath) {
     currentProfile = activePath || currentProfile;
@@ -103,7 +119,9 @@ export function createInspector({
       }
     }
 
-    const filtered = combined.filter((ch) => matchesQuery(ch, ch, formatUnicode(ch)));
+    const filtered = combined.filter((ch) =>
+      matchesQuery(ch, getMissingLabel(ch), formatUnicode(ch))
+    );
 
     if (combined.length === 0) {
       const msg = document.createElement("div");
@@ -125,7 +143,7 @@ export function createInspector({
       const chip = document.createElement("div");
       chip.className = "missing-chip";
       const charSpan = document.createElement("span");
-      charSpan.textContent = ch;
+      charSpan.textContent = getMissingLabel(ch);
       const codeEl = document.createElement("code");
       codeEl.textContent = formatUnicode(ch);
       chip.append(charSpan, codeEl);
@@ -295,6 +313,8 @@ export function createInspector({
         val: variation.baseline_offset,
       });
       baselineEl.style.top = `${calcBaselinePercent(variation)}%`;
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
     } finally {
       setRowDisabled(rowButtons, false);
     }
@@ -317,6 +337,8 @@ export function createInspector({
       showToast(t("profiles.deletedToast"), "success");
       await loadGlyphs(currentProfile);
       await onProfilesChanged?.();
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
     } finally {
       setRowDisabled(rowButtons, false);
     }
@@ -324,25 +346,40 @@ export function createInspector({
 
   async function loadGlyphs(profilePath) {
     if (!profilePath) return;
+    const reqId = ++glyphsRequestId;
     currentProfile = profilePath;
     elements.profileSelect.value = profilePath;
-    const res = await api().list_glyphs(profilePath);
-    if (!res?.ok) {
-      showToast(res?.error || t("common.error"), "error");
-      return;
+    try {
+      const res = await api().list_glyphs(profilePath);
+      if (reqId !== glyphsRequestId) return;
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      currentData = res;
+      render();
+    } catch (err) {
+      if (reqId !== glyphsRequestId) return;
+      showToast(err?.message || t("common.error"), "error");
     }
-    currentData = res;
-    render();
+  }
+
+  function onNewProfileEscape(e) {
+    if (e.key === "Escape") {
+      closeNewProfileModal();
+    }
   }
 
   function openNewProfileModal() {
     elements.newProfileNameInput.value = "";
     elements.modalNewProfile.classList.remove("is-hidden");
+    window.addEventListener("keydown", onNewProfileEscape);
     elements.newProfileNameInput.focus();
   }
 
   function closeNewProfileModal() {
     elements.modalNewProfile.classList.add("is-hidden");
+    window.removeEventListener("keydown", onNewProfileEscape);
   }
 
   async function submitNewProfile() {
@@ -363,6 +400,8 @@ export function createInspector({
       showToast(t("profiles.createdToast", { name: res.profile.nome }), "success");
       await onProfilesChanged?.(res.profile.caminho);
       await loadGlyphs(res.profile.caminho);
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
     } finally {
       elements.confirmNewProfileBtn.disabled = false;
     }

@@ -26,6 +26,7 @@ from handwrite.latex import (
     _ESCALA_FRACAO,
     _ESCALA_OPERADOR_ALTO,
     _eh_escapado_stream,
+    _ler_colchetes_opcional,
     tokenizar_latex_paragrafo,
 )
 from handwrite.paper import (
@@ -426,16 +427,45 @@ def _normalizar_segmentos_em_blocos(
 
             if close_pos is not None:
                 _flush_inline(antes_de_bloco=True)
-                inner = [
-                    (" ", item[1]) if item[0] in ("\n", "\t") else item
-                    for item in stream[i + 2 : close_pos]
-                ]
-                while inner and inner[0][0] == " ":
-                    inner.pop(0)
-                while inner and inner[-1][0] == " ":
-                    inner.pop()
-                if inner:
-                    blocos.append((True, inner))
+                inner_raw = stream[i + 2 : close_pos]
+                sub_blocos: list[list[tuple[str, tuple[int, int, int]]]] = []
+                cur_sub: list[tuple[str, tuple[int, int, int]]] = []
+                depth_cb = 0
+                k_in = 0
+                n_in = len(inner_raw)
+                while k_in < n_in:
+                    c_in, rgb_in = inner_raw[k_in]
+                    if c_in == "\\" and k_in + 1 < n_in:
+                        nxt_in = inner_raw[k_in + 1][0]
+                        if nxt_in in ("{", "}"):
+                            cur_sub.append((c_in, rgb_in))
+                            cur_sub.append(inner_raw[k_in + 1])
+                            k_in += 2
+                            continue
+                        if nxt_in == "\\" and depth_cb == 0:
+                            sub_blocos.append(cur_sub)
+                            cur_sub = []
+                            k_in += 2
+                            if k_in < n_in and inner_raw[k_in][0] == "*":
+                                k_in += 1
+                            _, k_in = _ler_colchetes_opcional(inner_raw, k_in)
+                            continue
+                    if c_in == "{":
+                        depth_cb += 1
+                    elif c_in == "}" and depth_cb > 0:
+                        depth_cb -= 1
+                    cur_sub.append((" ", rgb_in) if c_in in ("\n", "\t") else (c_in, rgb_in))
+                    k_in += 1
+                sub_blocos.append(cur_sub)
+
+                for sub_b in sub_blocos:
+                    while sub_b and sub_b[0][0] == " ":
+                        sub_b.pop(0)
+                    while sub_b and sub_b[-1][0] == " ":
+                        sub_b.pop()
+                    if sub_b:
+                        blocos.append((True, sub_b))
+
                 i = close_pos + 2
                 while i < n and stream[i][0] == " ":
                     i += 1
@@ -528,7 +558,17 @@ def _estimar_largura_token(
             )
             for t in token.conteudo
         )
-        return rad_w + inner_w + max(8.0, fallback_s * 0.35) + tracking_s + 10.0 * (0.6 if is_script else 1.0)
+        idx_extra_w = 0.0
+        if token.indice:
+            escala_idx = escala_s * 0.55
+            idx_w = sum(
+                _estimar_largura_token(
+                    t, cache, escala_idx, space_s * 0.55, fallback_s * 0.55, tracking_s * 0.55
+                )
+                for t in token.indice
+            )
+            idx_extra_w = max(0.0, idx_w - rad_w * 0.35)
+        return idx_extra_w + rad_w + inner_w + max(8.0, fallback_s * 0.35) + tracking_s + 10.0 * (0.6 if is_script else 1.0)
 
     is_script = token.modo in ("sup", "sub")
     mult = token.escala_mult * (0.60 if is_script else 1.0)
@@ -563,13 +603,16 @@ def _quebrar_paragrafo_tokens(
         return [[]]
 
     tab_eff = (4.0 * space_w) if tab_w is None else tab_w
-    recuo_w = min(
-        sum(
-            tab_eff if isinstance(t, RenderToken) and t.char == "\t" else space_w
-            for t in recuo
-        ),
-        max_width * 0.5,
-    )
+    recuo_limitado: list[RenderItem] = []
+    recuo_w = 0.0
+    max_recuo_w = max_width * 0.5
+    for t in recuo:
+        tw = tab_eff if isinstance(t, RenderToken) and t.char == "\t" else space_w
+        if recuo_w + tw <= max_recuo_w:
+            recuo_limitado.append(t)
+            recuo_w += tw
+        else:
+            break
 
     palavras: list[list[RenderItem]] = []
     atual: list[RenderItem] = []
@@ -626,8 +669,8 @@ def _quebrar_paragrafo_tokens(
 
     if linha_atual or not linhas:
         linhas.append(linha_atual)
-    if recuo:
-        linhas[0] = list(recuo) + linhas[0]
+    if recuo_limitado:
+        linhas[0] = list(recuo_limitado) + linhas[0]
     return linhas
 
 
@@ -926,10 +969,13 @@ def renderizar_paginas(
     pauta_mm: float | None = None,
     fundo_personalizado: str | Path | None = None,
     pular_primeira_linha: bool = False,
+    info_out: dict[str, Any] | None = None,
 ) -> tuple[list[Image.Image], list[str]]:
     """Renderiza texto em memoria para uma lista de paginas PIL RGBA."""
     if escala <= 0:
         raise ValueError("A escala deve ser maior que zero.")
+    if espacamento <= 0:
+        raise ValueError("O espacamento deve ser maior que zero.")
 
     default_rgb = parse_hex_color(cor)
     meta, cache = _carregar_glifos(Path(glifos_dir))
@@ -943,7 +989,6 @@ def renderizar_paginas(
     else:
         line_height_px = max(24.0, cell_height_px * 0.92 * ESCALA_PAUTA_REF)
     glyph_line_ref_px = max(24.0, cell_height_px * 0.92 * escala)
-    dpi_scale = can_w / float(PAGE_W_PX)
 
     fundo_base_img: Image.Image | None = None
     baselines_custom: list[float] | None = None
@@ -954,6 +999,7 @@ def renderizar_paginas(
             can_h,
             line_height_fallback=line_height_px,
         )
+        can_w, can_h = fundo_base_img.size
         if len(baselines_custom) >= 2:
             step_med_custom = float(
                 statistics.median(
@@ -963,11 +1009,19 @@ def renderizar_paginas(
             )
             if step_med_custom >= 24.0:
                 line_height_px = step_med_custom
+        sx = can_w / float(PAGE_W_PX)
+        sy = can_h / float(PAGE_H_PX)
         margin_left_x = float(x_esq)
-        usable_w = max(200.0, float(x_dir) - float(x_esq))
+        usable_w = max(100.0, float(x_dir) - float(x_esq))
     else:
-        margin_left_x = float(MARGIN_LEFT_PX)
-        usable_w = float(can_w - MARGIN_LEFT_PX - MARGIN_RIGHT_PX)
+        sx = can_w / float(PAGE_W_PX)
+        sy = can_h / float(PAGE_H_PX)
+        margin_left_x = float(MARGIN_LEFT_PX) * sx
+        usable_w = max(100.0, float(can_w) - margin_left_x - float(MARGIN_RIGHT_PX) * sx)
+
+    dpi_scale = sx
+    margin_top_px = float(MARGIN_TOP_PX) * sy
+    margin_bottom_px = float(MARGIN_BOTTOM_PX) * sy
 
     larguras_todas = [
         item["largura"]
@@ -988,7 +1042,7 @@ def renderizar_paginas(
     first_baseline_y = (
         baselines_custom[0]
         if baselines_custom
-        else float(MARGIN_TOP_PX) + line_height_px * 0.72
+        else margin_top_px + line_height_px * 0.72
     )
     start_linha_idx = (
         1
@@ -1003,7 +1057,7 @@ def renderizar_paginas(
         first_baseline_y + line_height_px
         if (
             pular_primeira_linha
-            and (first_baseline_y + line_height_px) <= (can_h - MARGIN_BOTTOM_PX)
+            and (first_baseline_y + line_height_px) <= (can_h - margin_bottom_px)
         )
         else first_baseline_y
     )
@@ -1274,16 +1328,39 @@ def renderizar_paginas(
             pressao=pressao_atual,
         )
 
-        sqrt_ops: list[tuple[Image.Image, float, float]] = [(rad_rot, 0.0, rad_rel_y)]
+        sqrt_ops: list[tuple[Image.Image, float, float]] = []
+        rad_x0 = 0.0
+        idx_ops: list[tuple[Image.Image, float, float]] = []
+        idx_vis_w = 0.0
+        idx_max_y = 0.0
+        if tok.indice:
+            idx_ops, _, idx_vis_w, _, idx_max_y = _preparar_itens(
+                tok.indice, escala_eff * 0.55, False, pressao_state
+            )
+            rad_x0 = max(0.0, idx_vis_w - rad_rot.width * 0.28)
+
+        sqrt_ops.append((rad_rot, rad_x0, rad_rel_y))
+        if idx_ops:
+            idx_x0 = max(0.0, rad_x0 + rad_rot.width * 0.28 - idx_vis_w)
+            idx_y0 = vinculum_y + (target_bottom_y - vinculum_y) * 0.38 - idx_max_y
+            for im_op, ix, iy in idx_ops:
+                sqrt_ops.append((im_op, idx_x0 + ix, idx_y0 + iy))
         for im_op, ix, iy in inner_ops:
-            sqrt_ops.append((im_op, inner_x0 + ix, iy))
-        sqrt_ops.append((vinc_patch, vinc_x0 + v_ox, vinculum_y + v_oy))
+            sqrt_ops.append((im_op, rad_x0 + inner_x0 + ix, iy))
+        sqrt_ops.append((vinc_patch, rad_x0 + vinc_x0 + v_ox, vinculum_y + v_oy))
+
+        if tok.modo == "sup":
+            script_shift_y = -cell_height_px * 0.32 * escala_base
+            sqrt_ops = [(im_op, sx, sy + script_shift_y) for im_op, sx, sy in sqrt_ops]
+        elif tok.modo == "sub":
+            script_shift_y = cell_height_px * 0.18 * escala_base
+            sqrt_ops = [(im_op, sx, sy + script_shift_y) for im_op, sx, sy in sqrt_ops]
 
         sqrt_vis_w, sqrt_min_y, sqrt_max_y = _medir_bounds_ops(
-            sqrt_ops, inner_x0 + inner_adv
+            sqrt_ops, rad_x0 + inner_x0 + inner_adv
         )
         sqrt_adv = (
-            max(vinc_x0 + v_ox + vinc_patch.width, inner_x0 + inner_adv)
+            max(rad_x0 + vinc_x0 + v_ox + vinc_patch.width, rad_x0 + inner_x0 + inner_adv)
             + base_tracking * fator_eff * 0.6
         )
         return sqrt_ops, sqrt_adv, sqrt_vis_w, sqrt_min_y, sqrt_max_y
@@ -1416,7 +1493,7 @@ def renderizar_paginas(
 
         ch_eff = _resolver_char_token(tok, cache)
         if ch_eff not in cache:
-            _registrar_ausente(tok.char)
+            _registrar_ausente(tok.fallback_char or tok.char)
             adv = fallback_base * mult + tracking_tok
             return [], adv, adv, 0.0, 0.0, False
 
@@ -1500,19 +1577,25 @@ def renderizar_paginas(
 
     for eh_bloco, linha in linhas_render:
         if baselines_custom is not None:
-            precisa_quebra = linha_idx >= len(baselines_custom) or (
-                eh_bloco
-                and linha_idx > start_linha_idx
-                and (linha_idx + 1 >= len(baselines_custom))
+            precisa_quebra = (
+                linha_idx > start_linha_idx
+                and (
+                    linha_idx >= len(baselines_custom)
+                    or (eh_bloco and (linha_idx + 1 >= len(baselines_custom)))
+                )
             )
         else:
-            precisa_quebra = baseline_y > can_h - MARGIN_BOTTOM_PX or (
-                eh_bloco
-                and baseline_y > start_baseline_y
-                and (baseline_y + line_height_px > can_h - MARGIN_BOTTOM_PX)
+            precisa_quebra = (
+                baseline_y > start_baseline_y
+                and (
+                    baseline_y > can_h - margin_bottom_px
+                    or (eh_bloco and (baseline_y + line_height_px > can_h - margin_bottom_px))
+                )
             )
         if precisa_quebra:
             if max_paginas is not None and len(paginas) >= max_paginas:
+                if info_out is not None:
+                    info_out["truncated"] = True
                 break
             paginas.append(_nova_pagina())
             baseline_y = start_baseline_y
@@ -1610,10 +1693,14 @@ def renderizar_paginas(
         else:
             baseline_y += (2.0 * line_height_px) if eh_bloco else line_height_px
 
+    if info_out is not None:
+        info_out.setdefault("truncated", False)
+
     if modo_escaneado:
-        paginas = [
-            _finalizar_pagina_escaneada(
-                pag,
+        for i in range(len(paginas)):
+            camada_tinta = paginas[i]
+            paginas[i] = _finalizar_pagina_escaneada(
+                camada_tinta,
                 pauta,
                 first_baseline_y,
                 line_height_px,
@@ -1622,8 +1709,7 @@ def renderizar_paginas(
                 rng,
                 fundo_base=fundo_base_img,
             )
-            for pag in paginas
-        ]
+            camada_tinta.close()
 
     return paginas, sorted(ausentes)
 
@@ -1687,14 +1773,20 @@ def renderizar_texto(
         )
 
     pdf_out, png_outs = _resolver_caminhos_saida(saida_path, len(paginas))
+    page_sizes_pt: list[tuple[float, float]] = []
     for pagina_img, png_path in zip(paginas, png_outs):
+        pw, ph = pagina_img.size
+        if (pw, ph) == (PAGE_W_PX, PAGE_H_PX):
+            page_sizes_pt.append(A4)
+        else:
+            page_sizes_pt.append((pw * 72.0 / 300.0, ph * 72.0 / 300.0))
         pagina_img.convert("RGB").save(png_path, format="PNG", dpi=(300, 300))
 
-    pdf = Canvas(str(pdf_out), pagesize=A4)
+    pdf = Canvas(str(pdf_out), pagesize=page_sizes_pt[0] if page_sizes_pt else A4)
     pdf.setTitle("handwrite-py - Texto renderizado")
-    a4_w_pt, a4_h_pt = A4
-    for png_path in png_outs:
-        pdf.drawImage(str(png_path), 0, 0, width=a4_w_pt, height=a4_h_pt)
+    for png_path, (pg_w_pt, pg_h_pt) in zip(png_outs, page_sizes_pt):
+        pdf.setPageSize((pg_w_pt, pg_h_pt))
+        pdf.drawImage(str(png_path), 0, 0, width=pg_w_pt, height=pg_h_pt)
         pdf.showPage()
     pdf.save()
 

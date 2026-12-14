@@ -371,6 +371,9 @@ export function createEditor({
   }
 
   function undo() {
+    clearTimeout(inputDebounceTimer);
+    inputDebounceTimer = null;
+    pushUndo();
     if (undoStack.length <= 1) return;
     const current = undoStack.pop();
     redoStack.push(current);
@@ -379,6 +382,9 @@ export function createEditor({
   }
 
   function redo() {
+    clearTimeout(inputDebounceTimer);
+    inputDebounceTimer = null;
+    pushUndo();
     if (redoStack.length === 0) return;
     const next = redoStack.pop();
     undoStack.push(next);
@@ -644,12 +650,14 @@ export function createEditor({
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.altKey) {
       const key = e.key.toLowerCase();
-      if (key === "z" && !e.shiftKey) {
+      const isZ = e.code === "KeyZ" || key === "z";
+      const isY = e.code === "KeyY" || key === "y";
+      if (isZ && !e.shiftKey) {
         e.preventDefault();
         undo();
         return;
       }
-      if (key === "y" || (key === "z" && e.shiftKey)) {
+      if (isY || (isZ && e.shiftKey)) {
         e.preventDefault();
         redo();
         return;

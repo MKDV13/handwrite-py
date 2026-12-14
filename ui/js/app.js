@@ -13,7 +13,28 @@ import { createSheets } from "./sheets.js";
 const STORAGE_LANG_KEY = "handwrite.language";
 const STORAGE_THEME_KEY = "handwrite.theme";
 const STORAGE_SEED_KEY = "handwrite.seed";
+const STORAGE_SPLIT_RATIO_KEY = "handwrite.editorSplitRatio";
 const PREVIEW_MAX_PAGES = 10;
+
+const SPLIT_RATIO_DEFAULT = 0.5;
+const SPLIT_RATIO_MIN = 0.28;
+const SPLIT_RATIO_MAX = 0.72;
+const SPLIT_MIN_EDITOR_PX = 220;
+const SPLIT_MIN_PREVIEW_PX = 240;
+
+const DND_MAX_FILE_BYTES = 50 * 1024 * 1024;
+const DND_PROJECT_EXTS = new Set([".hwpy"]);
+const DND_LAYOUT_EXTS = new Set([".json"]);
+const DND_MEDIA_EXTS = new Set([
+  ".pdf",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".bmp",
+  ".tif",
+  ".tiff",
+]);
 
 let activeConfirmResolve = null;
 
@@ -115,8 +136,10 @@ async function initApp() {
     activeProfile: initRes.default_profile || "",
     customPaperPath: null,
     currentProjectPath: null,
+    currentProjectDisplayName: null,
     dirty: false,
     seed: null,
+    editorSplitRatio: SPLIT_RATIO_DEFAULT,
     theme: "system",
     activeView: "write",
     contentLanguage: "pt",
@@ -174,12 +197,21 @@ async function initApp() {
     settings: document.getElementById("view-settings"),
   };
 
+  const writeGrid = document.getElementById("write-grid");
+  const writeEditorPanel = document.getElementById("write-editor-panel");
+  const writePreviewPanel = document.getElementById("write-preview-panel");
+  const splitResizer = document.getElementById("split-resizer");
+
+  const dropOverlay = document.getElementById("drop-overlay");
+  const dropOverlayHint = document.getElementById("drop-overlay-hint");
+
   function updateProjectBadge() {
     const fileName = state.currentProjectPath
       ? state.currentProjectPath.split(/[\\/]/).pop()
-      : t("topbar.noProject");
+      : state.currentProjectDisplayName || t("topbar.noProject");
     projectNameText.textContent = state.dirty ? `${fileName} *` : fileName;
-    projectBadge.title = state.currentProjectPath || "";
+    projectBadge.title =
+      state.currentProjectPath || state.currentProjectDisplayName || "";
     projectBadge.classList.toggle("is-dirty", state.dirty);
   }
 
@@ -383,6 +415,7 @@ async function initApp() {
     sheets.setProfiles(state.profiles, state.activeProfile);
     sheets.refreshLabels();
     updateVersionUI();
+    updateDropOverlayHint();
   }
 
   function parseSeedValue(raw) {
@@ -651,8 +684,9 @@ async function initApp() {
     }
   }
 
-  function applyLoadedProject(projectState, path) {
-    state.currentProjectPath = path;
+  function applyLoadedProject(projectState, path, displayName = null) {
+    state.currentProjectPath = path || null;
+    state.currentProjectDisplayName = path ? null : displayName || null;
     state.dirty = false;
     const rawProfileRef = String(projectState.profile || "").trim();
     const matchedProfile = rawProfileRef ? findProfileByRef(rawProfileRef) : null;
@@ -707,6 +741,21 @@ async function initApp() {
     }
   }
 
+  async function openProjectFromPath(path) {
+    const loaded = await api.load_project(path);
+    if (!loaded?.ok) {
+      showToast(loaded?.error || t("common.error"), "error");
+      return;
+    }
+    applyLoadedProject(loaded.state, loaded.path);
+    showToast(
+      t("toast.projectLoaded", {
+        name: loaded.path.split(/[\\/]/).pop(),
+      }),
+      "success"
+    );
+  }
+
   async function handleOpenProject() {
     try {
       const pick = await api.pick_project_file();
@@ -716,18 +765,7 @@ async function initApp() {
       }
       if (pick.cancelled || !pick.path) return;
 
-      const loaded = await api.load_project(pick.path);
-      if (!loaded?.ok) {
-        showToast(loaded?.error || t("common.error"), "error");
-        return;
-      }
-      applyLoadedProject(loaded.state, loaded.path);
-      showToast(
-        t("toast.projectLoaded", {
-          name: loaded.path.split(/[\\/]/).pop(),
-        }),
-        "success"
-      );
+      await openProjectFromPath(pick.path);
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
     }
@@ -755,6 +793,7 @@ async function initApp() {
         return;
       }
       state.currentProjectPath = res.path;
+      state.currentProjectDisplayName = null;
       state.dirty = false;
       updateProjectBadge();
       showToast(
@@ -799,9 +838,479 @@ async function initApp() {
     }
   }
 
+  function clampSplitRatio(raw) {
+    const parsed = Number.parseFloat(raw);
+    if (!Number.isFinite(parsed)) return SPLIT_RATIO_DEFAULT;
+    return Math.min(SPLIT_RATIO_MAX, Math.max(SPLIT_RATIO_MIN, parsed));
+  }
+
+  function applySplitRatio(ratio, persist = false) {
+    const clamped = clampSplitRatio(ratio);
+    state.editorSplitRatio = clamped;
+    if (writeGrid) {
+      writeGrid.style.setProperty("--editor-fr", `${(clamped * 100).toFixed(3)}fr`);
+      writeGrid.style.setProperty(
+        "--preview-fr",
+        `${((1 - clamped) * 100).toFixed(3)}fr`
+      );
+    }
+    if (splitResizer) {
+      splitResizer.setAttribute(
+        "aria-valuenow",
+        String(Math.round(clamped * 100))
+      );
+    }
+    if (persist) {
+      localStorage.setItem(STORAGE_SPLIT_RATIO_KEY, String(clamped));
+      if (typeof api.set_editor_split_ratio === "function") {
+        api.set_editor_split_ratio(clamped).catch(() => {});
+      }
+    }
+  }
+
+  if (splitResizer && writeGrid && writeEditorPanel && writePreviewPanel) {
+    let splitDrag = null;
+
+    const finishSplitDrag = (pointerId) => {
+      if (!splitDrag || splitDrag.pointerId !== pointerId) return;
+      try {
+        if (splitResizer.hasPointerCapture?.(pointerId)) {
+          splitResizer.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
+      splitDrag = null;
+      splitResizer.classList.remove("is-dragging");
+      document.body.classList.remove("is-col-resizing");
+      applySplitRatio(state.editorSplitRatio, true);
+      requestAnimationFrame(() => preview.fitToViewport());
+    };
+
+    splitResizer.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const editorRect = writeEditorPanel.getBoundingClientRect();
+      const previewRect = writePreviewPanel.getBoundingClientRect();
+      const totalFlexW = editorRect.width + previewRect.width;
+      if (totalFlexW <= 0) return;
+      e.preventDefault();
+      splitDrag = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startEditorW: editorRect.width,
+        totalFlexW,
+      };
+      splitResizer.setPointerCapture?.(e.pointerId);
+      splitResizer.classList.add("is-dragging");
+      document.body.classList.add("is-col-resizing");
+    });
+
+    splitResizer.addEventListener("pointermove", (e) => {
+      if (!splitDrag || e.pointerId !== splitDrag.pointerId) return;
+      const minByPx =
+        Math.min(SPLIT_MIN_EDITOR_PX, splitDrag.totalFlexW * 0.45) /
+        splitDrag.totalFlexW;
+      const maxByPx =
+        1 -
+        Math.min(SPLIT_MIN_PREVIEW_PX, splitDrag.totalFlexW * 0.45) /
+          splitDrag.totalFlexW;
+      const effMin = Math.max(SPLIT_RATIO_MIN, minByPx);
+      const effMax = Math.min(SPLIT_RATIO_MAX, maxByPx);
+      const rawRatio =
+        (splitDrag.startEditorW + (e.clientX - splitDrag.startX)) /
+        splitDrag.totalFlexW;
+      const nextRatio =
+        effMin <= effMax
+          ? Math.min(effMax, Math.max(effMin, rawRatio))
+          : SPLIT_RATIO_DEFAULT;
+      applySplitRatio(nextRatio, false);
+    });
+
+    splitResizer.addEventListener("pointerup", (e) => finishSplitDrag(e.pointerId));
+    splitResizer.addEventListener("pointercancel", (e) =>
+      finishSplitDrag(e.pointerId)
+    );
+
+    splitResizer.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      applySplitRatio(SPLIT_RATIO_DEFAULT, true);
+      requestAnimationFrame(() => preview.fitToViewport());
+    });
+
+    splitResizer.addEventListener("keydown", (e) => {
+      let next = null;
+      if (e.key === "ArrowLeft") {
+        next = state.editorSplitRatio - 0.03;
+      } else if (e.key === "ArrowRight") {
+        next = state.editorSplitRatio + 0.03;
+      } else if (e.key === "Home") {
+        next = SPLIT_RATIO_DEFAULT;
+      }
+      if (next === null) return;
+      e.preventDefault();
+      applySplitRatio(next, true);
+      requestAnimationFrame(() => preview.fitToViewport());
+    });
+  }
+
+  function updateDropOverlayHint() {
+    if (!dropOverlayHint) return;
+    if (state.activeView === "write") {
+      dropOverlayHint.textContent = t("dnd.overlayHintWrite");
+    } else if (state.activeView === "sheets") {
+      dropOverlayHint.textContent = t("dnd.overlayHintSheets");
+    } else {
+      dropOverlayHint.textContent = t("dnd.overlayHintOther");
+    }
+  }
+
+  function getBaseName(nameOrPath) {
+    return String(nameOrPath || "").split(/[\\/]/).pop() || String(nameOrPath || "");
+  }
+
+  function getFileExtension(nameOrPath) {
+    const base = getBaseName(nameOrPath);
+    const dotIdx = base.lastIndexOf(".");
+    if (dotIdx <= 0) return "";
+    return base.slice(dotIdx).toLowerCase();
+  }
+
+  function isFileDragEvent(e) {
+    const types = Array.from(e.dataTransfer?.types || []);
+    return types.includes("Files");
+  }
+
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || "");
+        const commaIdx = result.indexOf(",");
+        resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+      };
+      reader.onerror = () =>
+        reject(reader.error || new Error(`Falha ao ler ${file.name}`));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function applyCustomPaperPath(paperPath, displayName = null) {
+    state.customPaperPath = paperPath;
+    selectPaperPreset.value = "Folha personalizada (PDF/Img)";
+    updateCustomPaperLabel();
+    markDirty();
+    showToast(
+      t("dnd.paperSelected", { name: displayName || getBaseName(paperPath) }),
+      "success"
+    );
+    runPreview();
+  }
+
+  async function handleDroppedPaths(rawPaths) {
+    const paths = (Array.isArray(rawPaths) ? rawPaths : [])
+      .map((p) => String(p || "").trim())
+      .filter(Boolean);
+    if (paths.length === 0) return;
+
+    const hwpyPath = paths.find(
+      (p) => DND_PROJECT_EXTS.has(getFileExtension(p))
+    );
+    if (hwpyPath) {
+      try {
+        await openProjectFromPath(hwpyPath);
+      } catch (err) {
+        showToast(err?.message || t("common.error"), "error");
+      }
+      return;
+    }
+
+    if (state.activeView === "sheets") {
+      const scanPaths = paths.filter((p) => DND_MEDIA_EXTS.has(getFileExtension(p)));
+      const layoutPaths = paths.filter((p) => DND_LAYOUT_EXTS.has(getFileExtension(p)));
+      const unsupported = paths.filter(
+        (p) =>
+          !DND_MEDIA_EXTS.has(getFileExtension(p)) &&
+          !DND_LAYOUT_EXTS.has(getFileExtension(p))
+      );
+
+      if (scanPaths.length > 0) {
+        try {
+          const res = await api.validate_dropped_paths(scanPaths, "scan");
+          if (!res?.ok) {
+            showToast(res?.error || t("common.error"), "error");
+          } else if (Array.isArray(res.files) && res.files.length > 0) {
+            sheets.addScanFiles(res.files);
+            showToast(t("dnd.scansAdded", { count: res.files.length }), "success");
+          }
+        } catch (err) {
+          showToast(err?.message || t("common.error"), "error");
+        }
+      }
+
+      if (layoutPaths.length > 0) {
+        try {
+          const res = await api.validate_dropped_paths([layoutPaths[0]], "layout");
+          if (!res?.ok) {
+            showToast(res?.error || t("common.error"), "error");
+          } else if (res.path) {
+            sheets.setLayoutFile(res.path);
+            showToast(
+              t("dnd.layoutSelected", { name: getBaseName(res.path) }),
+              "success"
+            );
+          }
+        } catch (err) {
+          showToast(err?.message || t("common.error"), "error");
+        }
+      }
+
+      for (const bad of unsupported) {
+        showToast(t("dnd.unsupportedFormat", { name: getBaseName(bad) }), "warning");
+      }
+      return;
+    }
+
+    if (state.activeView === "write") {
+      const paperPaths = paths.filter((p) => DND_MEDIA_EXTS.has(getFileExtension(p)));
+      const unsupported = paths.filter(
+        (p) => !DND_MEDIA_EXTS.has(getFileExtension(p))
+      );
+      if (paperPaths.length > 0) {
+        try {
+          const res = await api.validate_dropped_paths([paperPaths[0]], "paper");
+          if (!res?.ok) {
+            showToast(res?.error || t("common.error"), "error");
+          } else if (res.path) {
+            applyCustomPaperPath(res.path);
+          }
+        } catch (err) {
+          showToast(err?.message || t("common.error"), "error");
+        }
+      }
+      for (const bad of unsupported) {
+        showToast(t("dnd.unsupportedFormat", { name: getBaseName(bad) }), "warning");
+      }
+      return;
+    }
+
+    for (const bad of paths) {
+      showToast(t("dnd.unsupportedFormat", { name: getBaseName(bad) }), "warning");
+    }
+  }
+
+  async function handleDroppedBrowserFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+
+    const maxMb = Math.round(DND_MAX_FILE_BYTES / (1024 * 1024));
+    const checkSize = (file) => {
+      if (file.size > DND_MAX_FILE_BYTES) {
+        showToast(t("dnd.fileTooLarge", { maxMb, name: file.name }), "warning");
+        return false;
+      }
+      return true;
+    };
+
+    const hwpyFile = files.find((f) => DND_PROJECT_EXTS.has(getFileExtension(f.name)));
+    if (hwpyFile) {
+      if (!checkSize(hwpyFile)) return;
+      try {
+        const b64 = await readFileAsBase64(hwpyFile);
+        const loaded = await api.receive_dropped_project(hwpyFile.name, b64);
+        if (!loaded?.ok) {
+          showToast(loaded?.error || t("common.error"), "error");
+          return;
+        }
+        const displayName = loaded.display_name || hwpyFile.name;
+        applyLoadedProject(loaded.state, loaded.path || null, displayName);
+        showToast(t("toast.projectLoaded", { name: displayName }), "success");
+      } catch (err) {
+        showToast(err?.message || t("common.error"), "error");
+      }
+      return;
+    }
+
+    if (state.activeView === "sheets") {
+      const scanFiles = files.filter((f) => DND_MEDIA_EXTS.has(getFileExtension(f.name)));
+      const layoutFiles = files.filter((f) => DND_LAYOUT_EXTS.has(getFileExtension(f.name)));
+      const unsupported = files.filter(
+        (f) =>
+          !DND_MEDIA_EXTS.has(getFileExtension(f.name)) &&
+          !DND_LAYOUT_EXTS.has(getFileExtension(f.name))
+      );
+
+      const validScans = scanFiles.filter(checkSize);
+      if (validScans.length > 0) {
+        try {
+          const payload = await Promise.all(
+            validScans.map(async (f) => ({
+              name: f.name,
+              data_b64: await readFileAsBase64(f),
+            }))
+          );
+          const res = await api.receive_dropped_files(payload, "scan");
+          if (!res?.ok) {
+            showToast(res?.error || t("common.error"), "error");
+          } else if (Array.isArray(res.files) && res.files.length > 0) {
+            sheets.addScanFiles(res.files);
+            showToast(t("dnd.scansAdded", { count: res.files.length }), "success");
+          }
+        } catch (err) {
+          showToast(err?.message || t("common.error"), "error");
+        }
+      }
+
+      if (layoutFiles.length > 0 && checkSize(layoutFiles[0])) {
+        try {
+          const b64 = await readFileAsBase64(layoutFiles[0]);
+          const res = await api.receive_dropped_files(
+            [{ name: layoutFiles[0].name, data_b64: b64 }],
+            "layout"
+          );
+          if (!res?.ok) {
+            showToast(res?.error || t("common.error"), "error");
+          } else if (res.path) {
+            sheets.setLayoutFile(res.path);
+            showToast(
+              t("dnd.layoutSelected", { name: layoutFiles[0].name }),
+              "success"
+            );
+          }
+        } catch (err) {
+          showToast(err?.message || t("common.error"), "error");
+        }
+      }
+
+      for (const bad of unsupported) {
+        showToast(t("dnd.unsupportedFormat", { name: bad.name }), "warning");
+      }
+      return;
+    }
+
+    if (state.activeView === "write") {
+      const paperFiles = files.filter((f) => DND_MEDIA_EXTS.has(getFileExtension(f.name)));
+      const unsupported = files.filter(
+        (f) => !DND_MEDIA_EXTS.has(getFileExtension(f.name))
+      );
+      if (paperFiles.length > 0 && checkSize(paperFiles[0])) {
+        try {
+          const b64 = await readFileAsBase64(paperFiles[0]);
+          const res = await api.receive_dropped_files(
+            [{ name: paperFiles[0].name, data_b64: b64 }],
+            "paper"
+          );
+          if (!res?.ok) {
+            showToast(res?.error || t("common.error"), "error");
+          } else if (res.path) {
+            applyCustomPaperPath(res.path, paperFiles[0].name);
+          }
+        } catch (err) {
+          showToast(err?.message || t("common.error"), "error");
+        }
+      }
+      for (const bad of unsupported) {
+        showToast(t("dnd.unsupportedFormat", { name: bad.name }), "warning");
+      }
+      return;
+    }
+
+    for (const bad of files) {
+      showToast(t("dnd.unsupportedFormat", { name: bad.name }), "warning");
+    }
+  }
+
+  let dragDepth = 0;
+  let pendingFallbackTimer = null;
+  let pendingNativeDropHandled = false;
+
+  function showDropOverlay() {
+    if (!dropOverlay) return;
+    updateDropOverlayHint();
+    dropOverlay.classList.remove("is-hidden");
+  }
+
+  function hideDropOverlay() {
+    dragDepth = 0;
+    if (dropOverlay) {
+      dropOverlay.classList.add("is-hidden");
+    }
+  }
+
+  window.__handwriteOnNativeDrop = (paths) => {
+    if (pendingFallbackTimer !== null) {
+      clearTimeout(pendingFallbackTimer);
+      pendingFallbackTimer = null;
+    }
+    pendingNativeDropHandled = true;
+    hideDropOverlay();
+    handleDroppedPaths(paths);
+  };
+
+  window.addEventListener("dragenter", (e) => {
+    if (!isFileDragEvent(e)) return;
+    e.preventDefault();
+    dragDepth += 1;
+    showDropOverlay();
+  });
+
+  window.addEventListener("dragover", (e) => {
+    if (!isFileDragEvent(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = "copy";
+    }
+    showDropOverlay();
+  });
+
+  window.addEventListener("dragleave", (e) => {
+    if (!isFileDragEvent(e) && dragDepth === 0) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) {
+      hideDropOverlay();
+    }
+  });
+
+  window.addEventListener("dragend", () => hideDropOverlay());
+  window.addEventListener("blur", () => hideDropOverlay());
+
+  window.addEventListener("drop", (e) => {
+    const files = Array.from(e.dataTransfer?.files || []);
+    const hasFileDrag = files.length > 0 || isFileDragEvent(e);
+    hideDropOverlay();
+    if (!hasFileDrag) return;
+
+    e.preventDefault();
+    if (files.length === 0) return;
+
+    const directPaths = files
+      .map((f) => f.pywebviewFullPath || f.path || "")
+      .filter((p) => typeof p === "string" && p.length > 0);
+    if (directPaths.length === files.length) {
+      handleDroppedPaths(directPaths);
+      return;
+    }
+
+    if (Boolean(window.__handwriteNativeDropReady || initRes.native_drop_enabled)) {
+      if (pendingFallbackTimer !== null) {
+        clearTimeout(pendingFallbackTimer);
+      }
+      pendingNativeDropHandled = false;
+      pendingFallbackTimer = setTimeout(() => {
+        pendingFallbackTimer = null;
+        if (!pendingNativeDropHandled) {
+          handleDroppedBrowserFiles(files);
+        }
+      }, 350);
+      return;
+    }
+
+    handleDroppedBrowserFiles(files);
+  });
+
   function switchView(name) {
     if (!views[name]) return;
     state.activeView = name;
+    updateDropOverlayHint();
     navButtons.forEach((btn) => {
       btn.classList.toggle("is-active", btn.dataset.nav === name);
     });
@@ -976,6 +1485,13 @@ async function initApp() {
 
   const savedTheme = initRes.theme || localStorage.getItem(STORAGE_THEME_KEY) || "system";
   applyTheme(savedTheme, false);
+
+  const savedSplitRatio =
+    initRes.editor_split_ratio !== undefined &&
+    initRes.editor_split_ratio !== null
+      ? initRes.editor_split_ratio
+      : localStorage.getItem(STORAGE_SPLIT_RATIO_KEY);
+  applySplitRatio(savedSplitRatio, false);
 
   const backendSeed =
     initRes.seed !== undefined && initRes.seed !== null

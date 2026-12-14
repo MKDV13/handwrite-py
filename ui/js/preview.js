@@ -26,6 +26,7 @@ export function createPreview({
   let currentIndex = 0;
   let zoom = 1.0;
   let fitScale = 1.0;
+  let isManualZoom = false;
   let panX = 0;
   let panY = 0;
   let isDragging = false;
@@ -52,13 +53,23 @@ export function createPreview({
     viewportEl.classList.toggle("is-pannable", overflows);
   }
 
-  function fitToViewport() {
+  function fitToViewport(options = {}) {
     if (!imgEl.naturalWidth || !imgEl.naturalHeight) return;
+    const force = Boolean(options?.force);
+    const preserveManualZoom =
+      options?.preserveManualZoom !== undefined
+        ? Boolean(options.preserveManualZoom)
+        : !force;
     const pad = 28;
     const availW = Math.max(120, viewportEl.clientWidth - pad);
     const availH = Math.max(120, viewportEl.clientHeight - pad);
     const ratio = Math.min(availW / imgEl.naturalWidth, availH / imgEl.naturalHeight);
     fitScale = clampZoom(ratio);
+    if (preserveManualZoom && isManualZoom) {
+      updateTransform();
+      return;
+    }
+    isManualZoom = false;
     zoom = fitScale;
     panX = 0;
     panY = 0;
@@ -84,7 +95,7 @@ export function createPreview({
     const src = pages[currentIndex];
     if (imgEl.src !== src) {
       imgEl.onload = () => {
-        fitToViewport();
+        fitToViewport({ force: true });
       };
       imgEl.src = src;
     } else {
@@ -137,6 +148,7 @@ export function createPreview({
   function clear(message = null) {
     pages = [];
     currentIndex = 0;
+    isManualZoom = false;
     lastElapsedMs = null;
     lastMissing = [];
     if (message) {
@@ -150,6 +162,7 @@ export function createPreview({
 
   function setZoom(nextZoom) {
     if (pages.length === 0) return;
+    isManualZoom = true;
     zoom = clampZoom(nextZoom);
     if (zoom <= fitScale * 1.02) {
       panX = 0;
@@ -178,7 +191,7 @@ export function createPreview({
 
   zoomOutBtn.addEventListener("click", () => setZoom(zoom - ZOOM_STEP));
   zoomInBtn.addEventListener("click", () => setZoom(zoom + ZOOM_STEP));
-  fitBtn.addEventListener("click", () => fitToViewport());
+  fitBtn.addEventListener("click", () => fitToViewport({ force: true }));
   refreshBtn.addEventListener("click", () => onRefresh?.());
 
   // Ctrl + mouse wheel zoom
@@ -219,7 +232,7 @@ export function createPreview({
   });
 
   window.addEventListener("resize", () => {
-    if (pages.length > 0 && Math.abs(zoom - fitScale) < 0.03) {
+    if (pages.length > 0) {
       fitToViewport();
     }
   });

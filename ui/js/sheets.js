@@ -131,6 +131,35 @@ export function createSheets({
     updateScanFilesDisplay();
   }
 
+  function addScanFiles(files) {
+    const incoming = Array.isArray(files)
+      ? files.map((f) => String(f || "").trim()).filter(Boolean)
+      : [];
+    if (incoming.length === 0) return 0;
+
+    const existingLower = new Set(selectedScanFiles.map((p) => p.toLowerCase()));
+    let added = 0;
+    const merged = [...selectedScanFiles];
+    for (const filePath of incoming) {
+      const key = filePath.toLowerCase();
+      if (!existingLower.has(key)) {
+        existingLower.add(key);
+        merged.push(filePath);
+        added += 1;
+      }
+    }
+    selectedScanFiles = sortScanFilesNaturally(merged);
+    updateScanFilesDisplay();
+    return added;
+  }
+
+  function setLayoutFile(path) {
+    const clean = String(path || "").trim();
+    if (!clean) return;
+    elements.scanLayoutInput.value = clean;
+    manualLayoutSelected = true;
+  }
+
   // Bloco 1: Gerar Folha-Guia
   elements.guideTypeSelect.addEventListener("change", () => {
     const tipo = elements.guideTypeSelect.value || "pt";
@@ -312,5 +341,7 @@ export function createSheets({
     setBaseDir,
     setProfiles,
     refreshLabels,
+    addScanFiles,
+    setLayoutFile,
   };
 }

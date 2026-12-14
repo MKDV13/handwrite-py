@@ -376,14 +376,62 @@ select {
   color: var(--text-primary);
 }
 
-/* Screen 1 — Escrever (3 Columns) */
+/* Screen 1 — Escrever (3 Columns + Resizable Divider) */
 .write-grid {
+  --editor-fr: 50fr;
+  --preview-fr: 50fr;
+  --controls-col: 268px;
+  --resizer-col: 14px;
   display: grid;
-  grid-template-columns: minmax(300px, 1.15fr) 268px minmax(320px, 1.15fr);
-  gap: 12px;
+  grid-template-columns:
+    minmax(220px, var(--editor-fr))
+    var(--controls-col)
+    var(--resizer-col)
+    minmax(240px, var(--preview-fr));
+  column-gap: 0;
+  row-gap: 12px;
   flex: 1;
   min-height: 0;
   height: 100%;
+}
+
+#write-editor-panel {
+  margin-right: 12px;
+}
+
+.split-resizer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: col-resize;
+  user-select: none;
+  touch-action: none;
+  outline: none;
+}
+
+.split-resizer-grip {
+  width: 4px;
+  height: 48px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  opacity: 0.7;
+  transition: background-color var(--transition), height var(--transition), opacity var(--transition), box-shadow var(--transition);
+}
+
+.split-resizer:hover .split-resizer-grip,
+.split-resizer:focus-visible .split-resizer-grip,
+.split-resizer.is-dragging .split-resizer-grip {
+  background: var(--accent);
+  opacity: 1;
+  height: 72px;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+body.is-col-resizing,
+body.is-col-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 /* Editor Column */
@@ -1126,6 +1174,62 @@ input[type="range"].range {
   gap: 8px;
 }
 
+/* Drag-and-Drop Overlay */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.28);
+  backdrop-filter: blur(2px);
+  padding: 24px;
+}
+
+.drop-overlay-card {
+  min-width: 300px;
+  max-width: 460px;
+  padding: 26px 32px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  border: 2px dashed var(--accent);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.drop-overlay-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.drop-overlay-icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.drop-overlay-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.drop-overlay-hint {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
 /* Toasts */
 .toast-container {
   position: fixed;
@@ -1211,8 +1315,17 @@ input[type="range"].range {
   }
 
   .write-grid {
-    grid-template-columns: minmax(270px, 1.1fr) 236px minmax(280px, 1fr);
-    gap: 10px;
+    --controls-col: 236px;
+    --resizer-col: 12px;
+    grid-template-columns:
+      minmax(200px, var(--editor-fr))
+      var(--controls-col)
+      var(--resizer-col)
+      minmax(220px, var(--preview-fr));
+  }
+
+  #write-editor-panel {
+    margin-right: 10px;
   }
 
   .project-badge {

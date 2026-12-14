@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any
 
 _ROOT = Path(__file__).resolve().parent
 _SRC = _ROOT / "src"
@@ -62,6 +63,34 @@ def resolve_app_icon(resource_dir: Path | None = None) -> Path | None:
     return None
 
 
+def _attach_native_drop(window: Any, bridge: Any) -> None:
+    """Registra listener nativo de drop (pywebviewFullPath) quando suportado."""
+    try:
+        from webview.dom import DOMEventHandler
+    except Exception:
+        bridge.set_native_drop_enabled(False)
+        return
+
+    try:
+        loaded_event = getattr(getattr(window, "events", None), "loaded", None)
+        if loaded_event is not None and hasattr(loaded_event, "wait"):
+            if not loaded_event.wait(timeout=15):
+                bridge.set_native_drop_enabled(False)
+                return
+        doc = window.dom.document
+        doc.events.drop += DOMEventHandler(
+            bridge.handle_native_drop_event,
+            prevent_default=False,
+        )
+        bridge.set_native_drop_enabled(True)
+        try:
+            window.evaluate_js("window.__handwriteNativeDropReady = true;")
+        except Exception:
+            pass
+    except Exception:
+        bridge.set_native_drop_enabled(False)
+
+
 def main() -> None:
     """Inicializa a janela principal do HandwritePy."""
     import webview
@@ -92,11 +121,19 @@ def main() -> None:
         text_select=True,
     )
     bridge.set_window(window)
+    try:
+        window.events.closed += bridge.cleanup_dropped_temp_files
+    except Exception:
+        pass
     icon_path = resolve_app_icon(effective_res_dir) or resolve_app_icon()
+    start_kwargs: dict[str, Any] = {
+        "func": _attach_native_drop,
+        "args": (window, bridge),
+        "http_server": True,
+    }
     if icon_path is not None:
-        webview.start(http_server=True, icon=str(icon_path))
-    else:
-        webview.start(http_server=True)
+        start_kwargs["icon"] = str(icon_path)
+    webview.start(**start_kwargs)
 
 
 if __name__ == "__main__":

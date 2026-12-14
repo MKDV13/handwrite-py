@@ -101,9 +101,9 @@
       <main class="workspace">
         <!-- Screen 1: Escrever -->
         <section id="view-write" class="view is-active">
-          <div class="write-grid">
+          <div id="write-grid" class="write-grid">
             <!-- Column 1: Controlled Editor -->
-            <div class="panel">
+            <div id="write-editor-panel" class="panel">
               <div class="panel-header">
                 <h2 class="panel-title" data-i18n="write.editorTitle">Editor</h2>
                 <div class="control-inline">
@@ -168,7 +168,7 @@
             </div>
 
             <!-- Column 2: Controls -->
-            <div class="panel">
+            <div id="write-controls-panel" class="panel">
               <div class="panel-header">
                 <h2 class="panel-title" data-i18n="write.controlsTitle">Estilo &amp; Papel</h2>
               </div>
@@ -227,8 +227,26 @@
               </div>
             </div>
 
+            <!-- Resizable Split Divider -->
+            <div
+              id="split-resizer"
+              class="split-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-valuemin="28"
+              aria-valuemax="72"
+              aria-valuenow="50"
+              aria-label="Redimensionar painéis do editor e da prévia"
+              data-i18n-aria-label="write.resizerAria"
+              title="Arraste para redimensionar · Duplo clique para restaurar (50%)"
+              data-i18n-title="write.resizerHint"
+              tabindex="0"
+            >
+              <span class="split-resizer-grip" aria-hidden="true"></span>
+            </div>
+
             <!-- Column 3: Multipage Preview -->
-            <div class="panel">
+            <div id="write-preview-panel" class="panel">
               <div class="preview-toolbar">
                 <div class="preview-nav">
                   <button id="btn-prev-page" class="btn btn-sm" type="button" title="Anterior" data-i18n-title="preview.prevPage" disabled>&lt;</button>
@@ -547,6 +565,21 @@
         <button id="btn-confirm-no" class="btn" type="button" data-i18n="common.cancel">Cancelar</button>
         <button id="btn-confirm-yes" class="btn btn-primary" type="button" data-i18n="common.confirm">Confirmar</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Drag-and-Drop Overlay -->
+  <div id="drop-overlay" class="drop-overlay is-hidden" aria-hidden="true">
+    <div class="drop-overlay-card">
+      <div class="drop-overlay-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="17 8 12 3 7 8" />
+          <line x1="12" y1="3" x2="12" y2="15" />
+        </svg>
+      </div>
+      <div id="drop-overlay-title" class="drop-overlay-title" data-i18n="dnd.overlayTitle">Solte os arquivos aqui</div>
+      <div id="drop-overlay-hint" class="drop-overlay-hint" data-i18n="dnd.overlayHintWrite">Projeto (.hwpy) ou folha de fundo (PDF / Imagem)</div>
     </div>
   </div>
 

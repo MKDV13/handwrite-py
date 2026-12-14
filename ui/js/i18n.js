@@ -55,6 +55,8 @@ const DICTIONARIES = {
     "write.optScanned": "Modo folha escaneada",
     "write.optCenterEq": "Centralizar equações em bloco",
     "write.optSkipFirstLine": "Pular primeira linha das páginas",
+    "write.resizerAria": "Redimensionar painéis do editor e da prévia",
+    "write.resizerHint": "Arraste para redimensionar · Duplo clique para restaurar (50%)",
 
     "paper.Pauta Compacta (6 mm)": "Pauta Compacta (6 mm)",
     "paper.Pauta Universitária (7 mm)": "Pauta Universitária (7 mm)",
@@ -172,6 +174,16 @@ const DICTIONARIES = {
     "toast.updateOpenRelease": "Baixar",
     "toast.upToDate": "Você já está na versão mais recente ({version}).",
     "toast.updateCheckError": "Não foi possível verificar atualizações. Verifique sua conexão.",
+
+    "dnd.overlayTitle": "Solte os arquivos aqui",
+    "dnd.overlayHintWrite": "Projeto (.hwpy) ou folha de fundo (PDF / Imagem)",
+    "dnd.overlayHintSheets": "Projeto (.hwpy), folhas escaneadas (PDF / Imagem) ou layout (.json)",
+    "dnd.overlayHintOther": "Arquivo de projeto (.hwpy)",
+    "dnd.scansAdded": "{count} arquivo(s) adicionado(s) à lista de scans.",
+    "dnd.layoutSelected": "Layout selecionado: {name}.",
+    "dnd.paperSelected": "Folha de fundo selecionada: {name}.",
+    "dnd.unsupportedFormat": "Formato não suportado nesta aba: {name}.",
+    "dnd.fileTooLarge": "Arquivo muito grande (limite de {maxMb} MB): {name}.",
   },
   en: {
     "common.choose": "Browse...",
@@ -229,6 +241,8 @@ const DICTIONARIES = {
     "write.optScanned": "Scanned sheet mode",
     "write.optCenterEq": "Center block equations",
     "write.optSkipFirstLine": "Skip first line on every page",
+    "write.resizerAria": "Resize editor and preview panels",
+    "write.resizerHint": "Drag to resize · Double-click to reset (50%)",
 
     "paper.Pauta Compacta (6 mm)": "Compact Ruled (6 mm)",
     "paper.Pauta Universitária (7 mm)": "College Ruled (7 mm)",
@@ -346,6 +360,16 @@ const DICTIONARIES = {
     "toast.updateOpenRelease": "Download",
     "toast.upToDate": "You are already on the latest version ({version}).",
     "toast.updateCheckError": "Could not check for updates. Please check your connection.",
+
+    "dnd.overlayTitle": "Drop files here",
+    "dnd.overlayHintWrite": "Project (.hwpy) or background sheet (PDF / Image)",
+    "dnd.overlayHintSheets": "Project (.hwpy), scanned sheets (PDF / Image), or layout (.json)",
+    "dnd.overlayHintOther": "Project file (.hwpy)",
+    "dnd.scansAdded": "{count} file(s) added to the scan list.",
+    "dnd.layoutSelected": "Layout selected: {name}.",
+    "dnd.paperSelected": "Background sheet selected: {name}.",
+    "dnd.unsupportedFormat": "Unsupported file format for this tab: {name}.",
+    "dnd.fileTooLarge": "File is too large ({maxMb} MB limit): {name}.",
   },
   es: {
     "common.choose": "Elegir...",
@@ -403,6 +427,8 @@ const DICTIONARIES = {
     "write.optScanned": "Modo hoja escaneada",
     "write.optCenterEq": "Centrar ecuaciones en bloque",
     "write.optSkipFirstLine": "Saltar primera línea de las páginas",
+    "write.resizerAria": "Redimensionar paneles del editor y la vista previa",
+    "write.resizerHint": "Arrastra para redimensionar · Doble clic para restablecer (50%)",
 
     "paper.Pauta Compacta (6 mm)": "Rayado Compacto (6 mm)",
     "paper.Pauta Universitária (7 mm)": "Rayado Universitario (7 mm)",
@@ -520,6 +546,16 @@ const DICTIONARIES = {
     "toast.updateOpenRelease": "Descargar",
     "toast.upToDate": "Ya tienes la versión más reciente ({version}).",
     "toast.updateCheckError": "No se pudieron buscar actualizaciones. Verifica tu conexión.",
+
+    "dnd.overlayTitle": "Suelta los archivos aquí",
+    "dnd.overlayHintWrite": "Proyecto (.hwpy) u hoja de fondo (PDF / Imagen)",
+    "dnd.overlayHintSheets": "Proyecto (.hwpy), hojas escaneadas (PDF / Imagen) o layout (.json)",
+    "dnd.overlayHintOther": "Archivo de proyecto (.hwpy)",
+    "dnd.scansAdded": "{count} archivo(s) añadido(s) a la lista de escaneos.",
+    "dnd.layoutSelected": "Layout seleccionado: {name}.",
+    "dnd.paperSelected": "Hoja de fondo seleccionada: {name}.",
+    "dnd.unsupportedFormat": "Formato no compatible en esta pestaña: {name}.",
+    "dnd.fileTooLarge": "El archivo es demasiado grande (límite de {maxMb} MB): {name}.",
   },
   ru: {
     "common.choose": "Выбрать...",
@@ -577,6 +613,8 @@ const DICTIONARIES = {
     "write.optScanned": "Режим скана листа",
     "write.optCenterEq": "Центрировать блочные формулы",
     "write.optSkipFirstLine": "Пропускать первую строку страниц",
+    "write.resizerAria": "Изменить размер панелей редактора и предпросмотра",
+    "write.resizerHint": "Перетащите для изменения размера · Двойной клик для сброса (50%)",
 
     "paper.Pauta Compacta (6 mm)": "Узкая линейка (6 мм)",
     "paper.Pauta Universitária (7 mm)": "Стандартная линейка (7 мм)",
@@ -694,6 +732,16 @@ const DICTIONARIES = {
     "toast.updateOpenRelease": "Скачать",
     "toast.upToDate": "У вас уже установлена последняя версия ({version}).",
     "toast.updateCheckError": "Не удалось проверить обновления. Проверьте подключение к интернету.",
+
+    "dnd.overlayTitle": "Перетащите файлы сюда",
+    "dnd.overlayHintWrite": "Проект (.hwpy) или фоновый лист (PDF / Изображение)",
+    "dnd.overlayHintSheets": "Проект (.hwpy), сканы (PDF / Изображение) или файл разметки (.json)",
+    "dnd.overlayHintOther": "Файл проекта (.hwpy)",
+    "dnd.scansAdded": "Добавлено файлов в список сканов: {count}.",
+    "dnd.layoutSelected": "Выбран файл разметки: {name}.",
+    "dnd.paperSelected": "Выбран фоновый лист: {name}.",
+    "dnd.unsupportedFormat": "Неподдерживаемый формат файла для этой вкладки: {name}.",
+    "dnd.fileTooLarge": "Файл слишком большой (лимит {maxMb} МБ): {name}.",
   },
 };
 

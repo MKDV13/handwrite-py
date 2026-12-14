@@ -2,21 +2,27 @@
 
 from __future__ import annotations
 
+import atexit
 import base64
+import binascii
 import ctypes
 import io
 import json
+import math
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 import warnings
 import webbrowser
+import weakref
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -55,6 +61,21 @@ PREVIEW_DEFAULT_MAX_PAGES = 10
 
 SUPPORTED_UI_LANGUAGES: tuple[str, ...] = ("pt-BR", "en", "es", "ru")
 SUPPORTED_UI_THEMES: tuple[str, ...] = ("system", "light", "dark")
+
+EDITOR_SPLIT_RATIO_DEFAULT = 0.5
+EDITOR_SPLIT_RATIO_MIN = 0.28
+EDITOR_SPLIT_RATIO_MAX = 0.72
+
+DROP_PROJECT_EXTS: frozenset[str] = frozenset({".hwpy"})
+DROP_LAYOUT_EXTS: frozenset[str] = frozenset({".json"})
+DROP_IMAGE_EXTS: frozenset[str] = frozenset(
+    {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+)
+DROP_SCAN_EXTS: frozenset[str] = DROP_IMAGE_EXTS | frozenset({".pdf"})
+DROP_PAPER_EXTS: frozenset[str] = DROP_IMAGE_EXTS | frozenset({".pdf"})
+DROP_MAX_FILE_BYTES = 50 * 1024 * 1024  # 50 MiB
+DROP_MAX_FILES = 64
+_UNSAFE_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 GITHUB_REPO = "MKDV13/handwrite-py"
 GITHUB_RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -170,6 +191,89 @@ def _normalize_seed(seed: Any, *, strict: bool = False) -> int | None:
                 "Seed invalida: informe um numero inteiro ou deixe vazio."
             ) from exc
         return None
+
+
+def _normalize_editor_split_ratio(value: Any, *, strict: bool = False) -> float:
+    if value is None or isinstance(value, bool):
+        if strict:
+            raise ValueError("Proporcao do editor invalida: informe um numero finito.")
+        return EDITOR_SPLIT_RATIO_DEFAULT
+    if isinstance(value, (int, float)):
+        num = float(value)
+    else:
+        raw = str(value).strip()
+        if not raw:
+            if strict:
+                raise ValueError("Proporcao do editor invalida: informe um numero finito.")
+            return EDITOR_SPLIT_RATIO_DEFAULT
+        try:
+            num = float(raw)
+        except ValueError as exc:
+            if strict:
+                raise ValueError("Proporcao do editor invalida: informe um numero finito.") from exc
+            return EDITOR_SPLIT_RATIO_DEFAULT
+
+    if not math.isfinite(num):
+        if strict:
+            raise ValueError("Proporcao do editor invalida: informe um numero finito.")
+        return EDITOR_SPLIT_RATIO_DEFAULT
+
+    clamped = min(EDITOR_SPLIT_RATIO_MAX, max(EDITOR_SPLIT_RATIO_MIN, num))
+    return round(clamped, 4)
+
+
+def _sanitize_dropped_filename(raw_name: Any) -> str:
+    name = Path(str(raw_name or "").replace("\\", "/")).name.strip()
+    name = _UNSAFE_FILENAME_CHARS_RE.sub("_", name)
+    if not name or name in (".", ".."):
+        raise ValueError("Nome de arquivo invalido.")
+    return name
+
+
+def _decode_dropped_base64(
+    content_b64: Any, *, max_bytes: int | None = None
+) -> bytes:
+    limit = DROP_MAX_FILE_BYTES if max_bytes is None else int(max_bytes)
+    if not isinstance(content_b64, str) or not content_b64.strip():
+        raise ValueError("Conteudo base64 invalido.")
+
+    b64_str = content_b64.strip()
+    if b64_str.lower().startswith("data:") and "," in b64_str:
+        b64_str = b64_str.split(",", 1)[1]
+    b64_str = re.sub(r"\s+", "", b64_str)
+    if not b64_str:
+        raise ValueError("Arquivo vazio nao pode ser importado.")
+
+    if len(b64_str) > (limit * 4 // 3 + 16):
+        raise ValueError(f"Arquivo excede o limite de {max(1, limit // (1024 * 1024))} MB.")
+
+    try:
+        raw = base64.b64decode(b64_str, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError("Conteudo base64 invalido.") from exc
+
+    if len(raw) == 0:
+        raise ValueError("Arquivo vazio nao pode ser importado.")
+    if len(raw) > limit:
+        raise ValueError(f"Arquivo excede o limite de {max(1, limit // (1024 * 1024))} MB.")
+    return raw
+
+
+def _allowed_exts_for_drop_kind(kind: str) -> tuple[str, frozenset[str]]:
+    kind_norm = str(kind or "").strip().lower()
+    mapping: dict[str, frozenset[str]] = {
+        "project": DROP_PROJECT_EXTS,
+        "scan": DROP_SCAN_EXTS,
+        "layout": DROP_LAYOUT_EXTS,
+        "paper": DROP_PAPER_EXTS,
+    }
+    if kind_norm not in mapping:
+        raise ValueError(f"Tipo de destino invalido para drag-and-drop: {kind!r}")
+    return kind_norm, mapping[kind_norm]
+
+
+def _cleanup_temp_dir_path(path_str: str) -> None:
+    shutil.rmtree(path_str, ignore_errors=True)
 
 
 def _windows_known_desktop_dir() -> Path | None:
@@ -299,10 +403,16 @@ class HandwriteBridge:
                 self._resource_dir = self._base_dir
 
         self._window = window
+        self._native_drop_enabled: bool = False
+        self._drop_temp_dir: Path | None = None
+        self._drop_temp_finalizer: weakref.finalize | None = None
 
     def set_window(self, window: Any | None) -> None:
         """Associa a janela pywebview ativa para dialogos nativos de arquivo."""
         self._window = window
+        self._native_drop_enabled: bool = False
+        self._drop_temp_dir: Path | None = None
+        self._drop_temp_finalizer: weakref.finalize | None = None
 
     def _demo_dir_override(self) -> Path | None:
         cand_base = self._base_dir / "assets" / "demo_profile"
@@ -625,6 +735,15 @@ class HandwriteBridge:
         except Exception as exc:
             return _err(exc)
 
+    def set_editor_split_ratio(self, ratio: float | int | str) -> dict[str, Any]:
+        """Persiste e valida a proporcao da divisoria entre Editor e Previa."""
+        try:
+            norm = _normalize_editor_split_ratio(ratio, strict=True)
+            self._save_ui_preferences({"editor_split_ratio": norm})
+            return _ok({"editor_split_ratio": norm})
+        except Exception as exc:
+            return _err(exc)
+
     def get_initial_state(self) -> dict[str, Any]:
         """Retorna estado inicial do app: perfis, idioma/tema/seed padrao e metadados."""
         try:
@@ -634,6 +753,9 @@ class HandwriteBridge:
             language = _normalize_ui_language(prefs.get("language"), strict=False)
             theme = _normalize_ui_theme(prefs.get("theme"), strict=False)
             seed = _normalize_seed(prefs.get("seed"), strict=False)
+            editor_split_ratio = _normalize_editor_split_ratio(
+                prefs.get("editor_split_ratio"), strict=False
+            )
             return _ok(
                 {
                     "app_version": __version__,
@@ -647,6 +769,8 @@ class HandwriteBridge:
                     "languages": list(SUPPORTED_UI_LANGUAGES),
                     "theme": theme,
                     "seed": seed,
+                    "editor_split_ratio": editor_split_ratio,
+                    "native_drop_enabled": bool(self._native_drop_enabled),
                     "profiles": perfis,
                     "default_profile": default_profile,
                     "paper_presets": [
@@ -1386,3 +1510,190 @@ class HandwriteBridge:
             return _ok({"url": target_url})
         except Exception as exc:
             return _err(exc)
+
+    # ------------------------------------------------------------------
+    # Drag-and-drop nativo e fallback seguro via base64
+    # ------------------------------------------------------------------
+    def set_native_drop_enabled(self, enabled: bool) -> None:
+        """Define se o hook nativo de pywebviewFullPath esta ativo na janela."""
+        self._native_drop_enabled = bool(enabled)
+
+    def handle_native_drop_event(self, event: dict[str, Any]) -> None:
+        """Recebe evento drop do pywebview DOM e encaminha caminhos reais ao frontend."""
+        if not isinstance(event, dict):
+            return
+        dt = event.get("dataTransfer")
+        if not isinstance(dt, dict):
+            return
+        files = dt.get("files")
+        if not isinstance(files, list):
+            return
+        paths = [
+            str(item["pywebviewFullPath"])
+            for item in files
+            if isinstance(item, dict) and item.get("pywebviewFullPath")
+        ]
+        if not paths:
+            return
+        win = self._get_active_window()
+        if win is None:
+            return
+        try:
+            win.evaluate_js(
+                f"window.__handwriteOnNativeDrop && window.__handwriteOnNativeDrop({json.dumps(paths)})"
+            )
+        except Exception:
+            pass
+
+    def _ensure_drop_temp_dir(self) -> Path:
+        if self._drop_temp_dir is None or not self._drop_temp_dir.is_dir():
+            tmp = Path(tempfile.mkdtemp(prefix="handwrite_drop_")).resolve()
+            self._drop_temp_dir = tmp
+            self._drop_temp_finalizer = weakref.finalize(
+                self, _cleanup_temp_dir_path, str(tmp)
+            )
+            atexit.register(_cleanup_temp_dir_path, str(tmp))
+        return self._drop_temp_dir
+
+    def cleanup_dropped_temp_files(self) -> dict[str, Any]:
+        """Remove diretorio temporario criado para arquivos recebidos via drag-and-drop."""
+        if self._drop_temp_dir is not None:
+            target = self._drop_temp_dir
+            self._drop_temp_dir = None
+            if self._drop_temp_finalizer is not None:
+                self._drop_temp_finalizer.detach()
+                self._drop_temp_finalizer = None
+            _cleanup_temp_dir_path(str(target))
+        return _ok({"cleaned": True})
+
+    def receive_dropped_project(self, filename: str, content_b64: str) -> dict[str, Any]:
+        """Carrega projeto .hwpy enviado em base64 (fallback WebView2 sem File.path)."""
+        try:
+            safe_name = _sanitize_dropped_filename(filename)
+            if Path(safe_name).suffix.lower() not in DROP_PROJECT_EXTS:
+                return _err(
+                    f"Extensao nao suportada para projeto: {safe_name}",
+                    {"state": None},
+                )
+            raw = _decode_dropped_base64(content_b64)
+            with tempfile.TemporaryDirectory(prefix="handwrite_drop_proj_") as tmp_dir:
+                tmp_file = Path(tmp_dir) / safe_name
+                tmp_file.write_bytes(raw)
+                state = load_project(tmp_file)
+
+            raw_profile = str(state.get("profile") or "").strip()
+            matched = self._match_available_profile(raw_profile) if raw_profile else None
+            return _ok(
+                {
+                    "path": None,
+                    "display_name": safe_name,
+                    "state": state,
+                    "resolved_profile": matched["caminho"] if matched else None,
+                    "resolved_profile_id": matched["id"] if matched else None,
+                    "profile_missing": bool(raw_profile and matched is None),
+                }
+            )
+        except Exception as exc:
+            return _err(exc, {"state": None})
+
+    def receive_dropped_files(
+        self, files: list[dict[str, Any]], kind: str = "scan"
+    ) -> dict[str, Any]:
+        """Recebe arquivos em base64 e grava em diretorio temporario gerenciado."""
+        batch_dir: Path | None = None
+        try:
+            kind_norm, allowed_exts = _allowed_exts_for_drop_kind(kind)
+            if kind_norm == "project":
+                raise ValueError("Use receive_dropped_project para arquivos .hwpy.")
+            if not isinstance(files, list) or not (1 <= len(files) <= DROP_MAX_FILES):
+                raise ValueError(
+                    f"Envie entre 1 e {DROP_MAX_FILES} arquivos por operacao."
+                )
+
+            batch_dir = self._ensure_drop_temp_dir() / f"batch_{uuid.uuid4().hex[:10]}"
+            batch_dir.mkdir(parents=True, exist_ok=True)
+
+            staged_paths: list[str] = []
+            for idx, item in enumerate(files):
+                if not isinstance(item, dict):
+                    raise ValueError("Item de arquivo invalido.")
+                raw_name = item.get("name")
+                b64 = item.get("data_b64") or item.get("content_b64") or item.get("data")
+                safe_name = _sanitize_dropped_filename(raw_name)
+                ext = Path(safe_name).suffix.lower()
+                if ext not in allowed_exts:
+                    raise ValueError(
+                        f"Extensao nao suportada ({ext or 'sem extensao'}): {safe_name}"
+                    )
+                raw = _decode_dropped_base64(b64)
+                if kind_norm == "layout":
+                    try:
+                        parsed = json.loads(raw.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                        raise ValueError(f"Arquivo JSON invalido: {safe_name}") from exc
+                    if not isinstance(parsed, dict):
+                        raise ValueError(
+                            f"Arquivo de layout deve conter um objeto JSON: {safe_name}"
+                        )
+
+                dest_path = batch_dir / safe_name
+                if dest_path.exists():
+                    dup_dir = batch_dir / f"dup_{idx}"
+                    dup_dir.mkdir(parents=True, exist_ok=True)
+                    dest_path = dup_dir / safe_name
+                dest_path.write_bytes(raw)
+                staged_paths.append(str(dest_path))
+
+            return _ok(
+                {
+                    "kind": kind_norm,
+                    "files": staged_paths,
+                    "path": staged_paths[0] if staged_paths else None,
+                }
+            )
+        except Exception as exc:
+            if batch_dir is not None:
+                shutil.rmtree(batch_dir, ignore_errors=True)
+            return _err(exc, {"files": [], "path": None})
+
+    def validate_dropped_paths(self, paths: list[str], kind: str) -> dict[str, Any]:
+        """Valida caminhos locais reais recebidos via evento nativo de drop."""
+        try:
+            kind_norm, allowed_exts = _allowed_exts_for_drop_kind(kind)
+            if not isinstance(paths, list) or len(paths) == 0:
+                raise ValueError("Nenhum caminho fornecido.")
+
+            valid_paths: list[str] = []
+            rejected: list[str] = []
+            for raw_p in paths[:DROP_MAX_FILES]:
+                p = Path(str(raw_p))
+                if not p.is_file() or p.suffix.lower() not in allowed_exts:
+                    rejected.append(p.name or str(raw_p))
+                    continue
+                if kind_norm == "layout":
+                    try:
+                        parsed = json.loads(p.read_text(encoding="utf-8"))
+                        if not isinstance(parsed, dict):
+                            rejected.append(p.name)
+                            continue
+                    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                        rejected.append(p.name)
+                        continue
+                valid_paths.append(str(p.resolve()))
+
+            if not valid_paths:
+                return _err(
+                    "Nenhum arquivo valido encontrado para este formato.",
+                    {"kind": kind_norm, "files": [], "path": None, "rejected": rejected},
+                )
+
+            return _ok(
+                {
+                    "kind": kind_norm,
+                    "files": valid_paths,
+                    "path": valid_paths[0],
+                    "rejected": rejected,
+                }
+            )
+        except Exception as exc:
+            return _err(exc, {"files": [], "path": None, "rejected": []})

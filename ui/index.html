@@ -424,11 +424,12 @@
                     </div>
                   </div>
 
-                  <div class="field-row">
+                  <div id="scan-layout-field" class="field-row">
                     <label class="control-label" for="scan-layout-input" data-i18n="sheets.layoutFile">Arquivo layout.json</label>
                     <div class="path-picker-row">
-                      <input id="scan-layout-input" class="input" type="text" readonly />
+                      <input id="scan-layout-input" class="input" type="text" readonly placeholder="Automático (recomendado)" data-i18n-placeholder="sheets.layoutAutoPlaceholder" />
                       <button id="btn-pick-layout-file" class="btn" type="button" data-i18n="common.choose">Escolher...</button>
+                      <button id="btn-clear-layout-file" class="btn btn-sm btn-ghost is-hidden" type="button" data-i18n="sheets.layoutResetAuto" data-i18n-title="sheets.layoutResetAutoTitle" title="Limpar seleção manual e voltar ao modo Automático">Automático</button>
                     </div>
                   </div>
 

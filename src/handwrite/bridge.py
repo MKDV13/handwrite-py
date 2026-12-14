@@ -5,6 +5,7 @@ from __future__ import annotations
 import atexit
 import base64
 import binascii
+import contextlib
 import ctypes
 import io
 import json
@@ -31,7 +32,14 @@ from PIL import Image
 
 from handwrite import __version__
 
-from handwrite.extractor import extrair_glifos, validar_layout
+from handwrite.extractor import (
+    _ler_imagem_bgr,
+    detect_sheet_omr,
+    detectar_fiduciais,
+    extrair_glifos,
+    retificar_pagina,
+    validar_layout,
+)
 from handwrite.profiles import (
     _is_readonly_profile,
     _resolve_package_root,
@@ -53,7 +61,7 @@ from handwrite.projects import (
     save_project,
 )
 from handwrite.renderer import renderizar_paginas, renderizar_texto
-from handwrite.sheets import gerar_folha
+from handwrite.sheets import build_layout_for_sheet_type, gerar_folha
 
 PREVIEW_MAX_WIDTH_PX = 1100
 PREVIEW_JPEG_QUALITY = 88
@@ -1104,8 +1112,8 @@ class HandwriteBridge:
     def import_scan(
         self,
         files: list[str] | str,
-        layout_path: str,
-        profile: str,
+        layout_path: str | None = None,
+        profile: str | None = None,
         acumular: bool = True,
     ) -> dict[str, Any]:
         try:
@@ -1130,16 +1138,23 @@ class HandwriteBridge:
                 if not src.is_file():
                     raise FileNotFoundError(f"Arquivo nao encontrado: {src}")
 
-            layout_file = Path(layout_path)
-            validar_layout(layout_file)
+            layout_str = str(layout_path).strip() if layout_path is not None else ""
+            auto_mode = layout_str == ""
+            layout_file: Path | None = None
+            if not auto_mode:
+                layout_file = Path(layout_str)
+                validar_layout(layout_file)
 
             has_pdfs = any(src.suffix.lower() == ".pdf" for src in origens)
-            if has_pdfs:
-                import pymupdf
+            with contextlib.ExitStack() as stack:
+                if has_pdfs:
+                    import pymupdf
 
-                with tempfile.TemporaryDirectory(prefix="handwrite_scan_") as tmp_dir:
+                    tmp_dir = stack.enter_context(
+                        tempfile.TemporaryDirectory(prefix="handwrite_scan_")
+                    )
                     tmp_path = Path(tmp_dir)
-                    imagens_expandidas: list[Path] = []
+                    imagens_para_processar: list[Path] = []
                     page_counter = 0
                     for src in origens:
                         if src.suffix.lower() == ".pdf":
@@ -1157,34 +1172,116 @@ class HandwriteBridge:
                                     img_out = tmp_path / f"pdf_pagina_{page_counter:03d}.png"
                                     pix = page.get_pixmap(dpi=300)
                                     pix.save(str(img_out))
-                                    imagens_expandidas.append(img_out)
+                                    imagens_para_processar.append(img_out)
                         else:
-                            imagens_expandidas.append(src)
+                            imagens_para_processar.append(src)
+                else:
+                    imagens_para_processar = list(origens)
 
+                if not auto_mode:
                     metadados = extrair_glifos(
-                        imagens=imagens_expandidas,
+                        imagens=imagens_para_processar,
                         layout_path=layout_file,
                         saida_dir=pdir,
                         acumular=bool(acumular),
                         exigir_todas_paginas=True,
                     )
-            else:
+                    glifos_dict = metadados.get("glifos", {})
+                    return _ok(
+                        {
+                            "profile_dir": str(pdir),
+                            "caracteres_unicos": len(glifos_dict),
+                            "total_variacoes": sum(len(v) for v in glifos_dict.values()),
+                            "auto_detected": False,
+                        }
+                    )
+
+                detected: list[dict[str, Any]] = []
+                for idx, img_path in enumerate(imagens_para_processar, start=1):
+                    omr: dict[str, Any] | None = None
+                    try:
+                        img_bgr = _ler_imagem_bgr(img_path)
+                        fiduciais = detectar_fiduciais(img_bgr)
+                        warped = retificar_pagina(img_bgr, fiduciais)
+                        omr = detect_sheet_omr(warped)
+                    except Exception:
+                        omr = None
+                    if omr is None:
+                        return _err(
+                            f"Nao foi possivel identificar a folha-guia automaticamente (pagina {idx}). "
+                            "Verifique a qualidade do scan ou, para folhas antigas sem marcador, "
+                            "selecione o arquivo layout*.json manualmente.",
+                            {
+                                "auto_detect_failed": True,
+                                "omr_error_code": "detection_failed",
+                            },
+                        )
+                    detected.append(omr)
+
+                tipos_detectados = {str(d["sheet_type"]) for d in detected}
+                if len(tipos_detectados) > 1:
+                    tipos_fmt = ", ".join(sorted(tipos_detectados))
+                    return _err(
+                        f"Foram detectados tipos de folha diferentes no mesmo envio ({tipos_fmt}). "
+                        "Envie paginas de um unico tipo por vez ou selecione o arquivo layout*.json manualmente.",
+                        {
+                            "auto_detect_failed": True,
+                            "omr_error_code": "mixed_types",
+                        },
+                    )
+
+                sheet_type = str(detected[0]["sheet_type"])
+                layout_mem = build_layout_for_sheet_type(sheet_type)
+                expected_pages = int(layout_mem["num_pages"])
+                page_indices = [int(d["page_index"]) for d in detected]
+
+                if len(set(page_indices)) != len(page_indices):
+                    return _err(
+                        "Foram detectadas paginas duplicadas no envio automatico. "
+                        "Verifique as imagens selecionadas ou selecione o arquivo layout*.json manualmente.",
+                        {
+                            "auto_detect_failed": True,
+                            "omr_error_code": "duplicate_pages",
+                        },
+                    )
+
+                if set(page_indices) != set(range(1, expected_pages + 1)):
+                    return _err(
+                        f"As paginas detectadas ({sorted(page_indices)}) nao correspondem ao esperado para '{sheet_type}' (1 a {expected_pages}). "
+                        "Envie todas as paginas ou selecione o arquivo layout*.json manualmente.",
+                        {
+                            "auto_detect_failed": True,
+                            "omr_error_code": "incomplete_pages",
+                        },
+                    )
+
+                imagens_ordenadas = [
+                    img_p
+                    for _, img_p in sorted(
+                        zip(page_indices, imagens_para_processar),
+                        key=lambda item: item[0],
+                    )
+                ]
                 metadados = extrair_glifos(
-                    imagens=origens,
-                    layout_path=layout_file,
+                    imagens=imagens_ordenadas,
+                    layout_path=None,
                     saida_dir=pdir,
                     acumular=bool(acumular),
                     exigir_todas_paginas=True,
+                    layout=layout_mem,
                 )
 
-            glifos_dict = metadados.get("glifos", {})
-            return _ok(
-                {
-                    "profile_dir": str(pdir),
-                    "caracteres_unicos": len(glifos_dict),
-                    "total_variacoes": sum(len(v) for v in glifos_dict.values()),
-                }
-            )
+                glifos_dict = metadados.get("glifos", {})
+                return _ok(
+                    {
+                        "profile_dir": str(pdir),
+                        "caracteres_unicos": len(glifos_dict),
+                        "total_variacoes": sum(len(v) for v in glifos_dict.values()),
+                        "auto_detected": True,
+                        "detected_sheet_type": sheet_type,
+                        "detected_pages": sorted(page_indices),
+                    }
+                )
         except Exception as exc:
             return _err(exc)
 

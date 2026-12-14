@@ -23,32 +23,31 @@ export function createSheets({
 }) {
   let lastGeneratedPdfPath = "";
   let selectedScanFiles = [];
-  let baseOutSep = "/";
-  let cleanBaseDir = "";
-  let manualLayoutSelected = false;
   let guideStatusState = { key: "sheets.guideReady", vars: {}, raw: null, kind: "normal" };
   let scanStatusState = { key: "sheets.scanReady", vars: {}, raw: null, kind: "normal" };
 
-  function defaultLayoutFilename(tipo) {
-    if (tipo === "matematica" || tipo === "math") {
-      return "layout_matematica.json";
+  function setLayoutHighlight(active) {
+    const on = Boolean(active);
+    elements.scanLayoutField?.classList.toggle("is-attention", on);
+    elements.pickLayoutFileBtn?.classList.toggle("is-attention", on);
+  }
+
+  function updateLayoutModeUI() {
+    const hasManual = Boolean(elements.scanLayoutInput.value.trim());
+    if (elements.clearLayoutFileBtn) {
+      elements.clearLayoutFileBtn.classList.toggle("is-hidden", !hasManual);
     }
-    if (["pt", "en", "es", "ru", "all"].includes(tipo)) {
-      return `layout_${tipo}.json`;
-    }
-    return "layout_texto.json";
+    elements.scanLayoutInput.title = hasManual
+      ? elements.scanLayoutInput.value
+      : t("sheets.layoutAutoPlaceholder");
   }
 
   function setBaseDir(baseDir) {
     if (!baseDir) return;
-    baseOutSep = baseDir.includes("\\") ? "\\" : "/";
-    cleanBaseDir = baseDir.replace(/[\\/]+$/, "");
+    const baseOutSep = baseDir.includes("\\") ? "\\" : "/";
+    const cleanBaseDir = baseDir.replace(/[\\/]+$/, "");
     if (!elements.guideOutputDir.value) {
       elements.guideOutputDir.value = `${cleanBaseDir}${baseOutSep}saida`;
-    }
-    if (!elements.scanLayoutInput.value) {
-      const tipo = elements.guideTypeSelect.value || "pt";
-      elements.scanLayoutInput.value = `${cleanBaseDir}${baseOutSep}saida${baseOutSep}${defaultLayoutFilename(tipo)}`;
     }
   }
 
@@ -129,6 +128,7 @@ export function createSheets({
     renderBoxStatus(elements.guideStatusBox, guideStatusState);
     renderBoxStatus(elements.scanStatusBox, scanStatusState);
     updateScanFilesDisplay();
+    updateLayoutModeUI();
   }
 
   function addScanFiles(files) {
@@ -157,15 +157,19 @@ export function createSheets({
     const clean = String(path || "").trim();
     if (!clean) return;
     elements.scanLayoutInput.value = clean;
-    manualLayoutSelected = true;
+    setLayoutHighlight(false);
+    updateLayoutModeUI();
+  }
+
+  function clearLayoutFile() {
+    elements.scanLayoutInput.value = "";
+    setLayoutHighlight(false);
+    updateLayoutModeUI();
   }
 
   // Bloco 1: Gerar Folha-Guia
   elements.guideTypeSelect.addEventListener("change", () => {
     const tipo = elements.guideTypeSelect.value || "pt";
-    if (!manualLayoutSelected && cleanBaseDir) {
-      elements.scanLayoutInput.value = `${cleanBaseDir}${baseOutSep}saida${baseOutSep}${defaultLayoutFilename(tipo)}`;
-    }
     if (["pt", "en", "es", "ru"].includes(tipo)) {
       onGuideLanguageChange?.(tipo);
     }
@@ -210,10 +214,6 @@ export function createSheets({
 
       lastGeneratedPdfPath = res.pdf_path;
       elements.openGuidePdfBtn.disabled = false;
-      if (res.layout_path) {
-        elements.scanLayoutInput.value = res.layout_path;
-        manualLayoutSelected = false;
-      }
       setGuideStatusKey(
         "sheets.guideDone",
         {
@@ -269,13 +269,18 @@ export function createSheets({
         return;
       }
       if (!res.cancelled && res.path) {
-        elements.scanLayoutInput.value = res.path;
-        manualLayoutSelected = true;
+        setLayoutFile(res.path);
       }
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
     }
   });
+
+  if (elements.clearLayoutFileBtn) {
+    elements.clearLayoutFileBtn.addEventListener("click", () => {
+      clearLayoutFile();
+    });
+  }
 
   elements.extractGlyphsBtn.addEventListener("click", async () => {
     if (selectedScanFiles.length === 0) {
@@ -283,10 +288,6 @@ export function createSheets({
       return;
     }
     const layoutPath = elements.scanLayoutInput.value.trim();
-    if (!layoutPath) {
-      showToast(t("sheets.needLayout"), "warning");
-      return;
-    }
 
     const selectedOpt =
       elements.scanProfileSelect.selectedOptions?.[0] || null;
@@ -298,6 +299,7 @@ export function createSheets({
     const profile = elements.scanProfileSelect.value;
     const acumular = Boolean(elements.accumulateCheckbox.checked);
 
+    setLayoutHighlight(false);
     elements.extractGlyphsBtn.disabled = true;
     elements.scanProgressBar.classList.remove("is-hidden");
     setScanStatusKey("sheets.extracting");
@@ -305,25 +307,52 @@ export function createSheets({
     try {
       const res = await api().import_scan(
         selectedScanFiles,
-        layoutPath,
+        layoutPath || null,
         profile,
         acumular
       );
       if (!res?.ok) {
+        if (res?.auto_detect_failed) {
+          let errKey = "sheets.autoDetectFailed";
+          if (res.omr_error_code === "mixed_types") {
+            errKey = "sheets.autoDetectMixedTypes";
+          } else if (
+            res.omr_error_code === "duplicate_pages" ||
+            res.omr_error_code === "incomplete_pages"
+          ) {
+            errKey = "sheets.autoDetectPagesMismatch";
+          }
+          setScanStatusKey(errKey, {}, "error");
+          showToast(t(errKey), "warning");
+          setLayoutHighlight(true);
+          return;
+        }
         const msg = res?.error || t("common.error");
         setScanStatusRaw(msg, "error");
         showToast(msg, "error");
         return;
       }
 
-      setScanStatusKey(
-        "sheets.scanDone",
-        {
-          vars: res.total_variacoes,
-          chars: res.caracteres_unicos,
-        },
-        "success"
-      );
+      if (res.auto_detected && res.detected_sheet_type) {
+        setScanStatusKey(
+          "sheets.scanDoneAuto",
+          {
+            sheetType: res.detected_sheet_type,
+            vars: res.total_variacoes,
+            chars: res.caracteres_unicos,
+          },
+          "success"
+        );
+      } else {
+        setScanStatusKey(
+          "sheets.scanDone",
+          {
+            vars: res.total_variacoes,
+            chars: res.caracteres_unicos,
+          },
+          "success"
+        );
+      }
       await onProfilesChanged?.(res.profile_dir || profile);
     } catch (err) {
       const msg = err?.message || t("common.error");
@@ -343,5 +372,6 @@ export function createSheets({
     refreshLabels,
     addScanFiles,
     setLayoutFile,
+    clearLayoutFile,
   };
 }

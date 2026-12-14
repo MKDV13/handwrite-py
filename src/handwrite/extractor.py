@@ -21,12 +21,31 @@ from handwrite.profiles import (
     atomic_write_json,
     get_profile_lock,
 )
+from handwrite.sheets import (
+    CANONICAL_SIZE_PX,
+    FIDUCIALS_MM,
+    OMR_CELL_GAP_MM,
+    OMR_CELL_SIZE_MM,
+    OMR_LEFT_MM,
+    OMR_TOP_MM,
+    OMR_TOTAL_CELLS,
+    PAGE_H_MM,
+    PAGE_W_MM,
+    decode_omr_bits,
+)
 
 INNER_MARGIN_RATIO = 0.07
 INK_LOW_THRESH = 45.0
 INK_HIGH_MIN = 115.0
 INK_HIGH_MAX = 160.0
 INK_GAMMA = 0.65
+OMR_MIN_CONTRAST = 45.0
+
+DEFAULT_CANONICAL_LAYOUT: dict[str, Any] = {
+    "page_size_mm": [PAGE_W_MM, PAGE_H_MM],
+    "canonical_size_px": list(CANONICAL_SIZE_PX),
+    "fiducials_mm": FIDUCIALS_MM,
+}
 
 
 def _ler_imagem_bgr(path: Path) -> np.ndarray:
@@ -148,13 +167,29 @@ def detectar_fiduciais(img_bgr: np.ndarray) -> np.ndarray:
         )
 
     if len(candidatos) > 4:
-        top_ordenados = sorted(candidatos, key=lambda c: c["score"], reverse=True)[:8]
-        med_area = float(np.median([c["area"] for c in top_ordenados]))
-        filtrados = [
-            c for c in candidatos if 0.35 * med_area <= c["area"] <= 2.8 * med_area
-        ]
-        if len(filtrados) >= 4:
-            candidatos = filtrados
+        grupo_valido: list[dict[str, Any]] | None = None
+        for ref in sorted(candidatos, key=lambda c: c["area"], reverse=True):
+            grupo = [
+                c
+                for c in candidatos
+                if 0.35 * ref["area"] <= c["area"] <= 2.8 * ref["area"]
+            ]
+            if len(grupo) >= 4:
+                xs = [c["center"][0] for c in grupo]
+                ys = [c["center"][1] for c in grupo]
+                if (max(xs) - min(xs)) >= 0.20 * w and (max(ys) - min(ys)) >= 0.20 * h:
+                    grupo_valido = grupo
+                    break
+        if grupo_valido is not None:
+            candidatos = grupo_valido
+        else:
+            top_ordenados = sorted(candidatos, key=lambda c: c["score"], reverse=True)[:8]
+            med_area = float(np.median([c["area"] for c in top_ordenados]))
+            filtrados = [
+                c for c in candidatos if 0.35 * med_area <= c["area"] <= 2.8 * med_area
+            ]
+            if len(filtrados) >= 4:
+                candidatos = filtrados
 
     pts = np.array([c["center"] for c in candidatos], dtype=np.float32)
     s = pts[:, 0] + pts[:, 1]
@@ -208,11 +243,12 @@ def _fiduciais_canonicos_px(layout: dict[str, Any]) -> np.ndarray:
 def retificar_pagina(
     img_bgr: np.ndarray,
     fiduciais_src: np.ndarray,
-    layout: dict[str, Any],
+    layout: dict[str, Any] | None = None,
 ) -> np.ndarray:
     """Aplica transformacao de perspectiva para o plano A4 canonico."""
-    can_w, can_h = [int(v) for v in layout["canonical_size_px"]]
-    dst_pts = _fiduciais_canonicos_px(layout)
+    layout_ref = DEFAULT_CANONICAL_LAYOUT if layout is None else layout
+    can_w, can_h = [int(v) for v in layout_ref["canonical_size_px"]]
+    dst_pts = _fiduciais_canonicos_px(layout_ref)
     matriz = cv2.getPerspectiveTransform(
         fiduciais_src.astype(np.float32), dst_pts.astype(np.float32)
     )
@@ -223,6 +259,50 @@ def retificar_pagina(
         flags=cv2.INTER_CUBIC,
         borderValue=(255, 255, 255),
     )
+
+
+def detect_sheet_omr(warped_img: np.ndarray) -> dict[str, Any] | None:
+    """Le e valida a barra OMR de 14 celulas no topo de uma pagina retificada."""
+    if not isinstance(warped_img, np.ndarray) or warped_img.size == 0:
+        return None
+    if warped_img.ndim == 2:
+        gray = warped_img.astype(np.float32)
+    elif warped_img.ndim == 3 and warped_img.shape[2] == 3:
+        gray = cv2.cvtColor(warped_img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    elif warped_img.ndim == 3 and warped_img.shape[2] == 4:
+        gray = cv2.cvtColor(warped_img, cv2.COLOR_BGRA2GRAY).astype(np.float32)
+    else:
+        return None
+
+    h, w = gray.shape[:2]
+    if h < 100 or w < 100:
+        return None
+
+    sx = w / float(PAGE_W_MM)
+    sy = h / float(PAGE_H_MM)
+    vals: list[float] = []
+    for idx in range(OMR_TOTAL_CELLS):
+        x0_mm = OMR_LEFT_MM + idx * (OMR_CELL_SIZE_MM + OMR_CELL_GAP_MM)
+        px0 = max(0, int(round((x0_mm + 0.25 * OMR_CELL_SIZE_MM) * sx)))
+        px1 = min(w, int(round((x0_mm + 0.75 * OMR_CELL_SIZE_MM) * sx)))
+        py0 = max(0, int(round((OMR_TOP_MM + 0.25 * OMR_CELL_SIZE_MM) * sy)))
+        py1 = min(h, int(round((OMR_TOP_MM + 0.75 * OMR_CELL_SIZE_MM) * sy)))
+        if px1 <= px0 or py1 <= py0:
+            return None
+        vals.append(float(np.median(gray[py0:py1, px0:px1])))
+
+    black_ref = vals[0]
+    white_ref = vals[-1]
+    contrast = white_ref - black_ref
+    if contrast < OMR_MIN_CONTRAST:
+        return None
+
+    threshold = 0.5 * (black_ref + white_ref)
+    if any(abs(v - threshold) < 0.10 * contrast for v in vals):
+        return None
+
+    bits = [1 if v < threshold else 0 for v in vals]
+    return decode_omr_bits(bits)
 
 
 def _bbox_gap(
@@ -434,17 +514,8 @@ def _validar_par_numerico(
     return fx, fy
 
 
-def validar_layout(layout_path: str | Path) -> dict[str, Any]:
-    """Valida existencia e schema completo de layout*.json antes de processar imagens."""
-    lpath = Path(layout_path)
-    if not lpath.is_file():
-        raise FileNotFoundError(f"Arquivo de layout nao encontrado: {lpath}")
-
-    try:
-        layout = json.loads(lpath.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Arquivo de layout JSON invalido ({lpath}): {exc}") from exc
-
+def validar_layout_dict(layout: Any) -> dict[str, Any]:
+    """Valida o schema completo de um dicionario de layout em memoria."""
     if not isinstance(layout, dict):
         raise ValueError("Schema invalido no layout: objeto JSON raiz esperado.")
 
@@ -536,15 +607,36 @@ def validar_layout(layout_path: str | Path) -> dict[str, Any]:
     return layout
 
 
+def validar_layout(layout_path: str | Path) -> dict[str, Any]:
+    """Valida existencia e schema completo de layout*.json antes de processar imagens."""
+    lpath = Path(layout_path)
+    if not lpath.is_file():
+        raise FileNotFoundError(f"Arquivo de layout nao encontrado: {lpath}")
+
+    try:
+        layout = json.loads(lpath.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Arquivo de layout JSON invalido ({lpath}): {exc}") from exc
+
+    return validar_layout_dict(layout)
+
+
 def extrair_glifos(
     imagens: list[str | Path],
-    layout_path: str | Path = "saida/layout.json",
+    layout_path: str | Path | None = "saida/layout.json",
     saida_dir: str | Path = "glifos",
     acumular: bool = False,
     exigir_todas_paginas: bool = False,
+    layout: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Extrai glifos RGBA das paginas fotografadas e gera glifos/metadados.json."""
-    layout = validar_layout(layout_path)
+    if layout is not None:
+        layout_dict = validar_layout_dict(layout)
+    elif layout_path is not None:
+        layout_dict = validar_layout(layout_path)
+    else:
+        raise ValueError("Informe 'layout_path' ou 'layout' para extracao.")
+    layout = layout_dict
     imagens_paths = [Path(p) for p in imagens]
     if len(imagens_paths) == 0:
         raise ValueError("Nenhuma imagem fornecida para extracao.")

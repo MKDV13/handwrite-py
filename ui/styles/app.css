@@ -1074,6 +1074,22 @@ input[type="range"].range {
   background: var(--danger-soft);
 }
 
+.field-row.is-attention .control-label {
+  color: var(--warning);
+}
+
+.field-row.is-attention .input {
+  border-color: var(--warning);
+  box-shadow: 0 0 0 2px var(--warning-soft);
+}
+
+.btn.is-attention {
+  border-color: var(--warning);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-weight: 600;
+}
+
 .indeterminate-bar {
   height: 4px;
   border-radius: 999px;

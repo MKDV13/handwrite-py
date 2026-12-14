@@ -5,12 +5,22 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import shutil
+import tempfile
+import uuid
 from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
 from PIL import Image
+
+from handwrite.profiles import (
+    _is_readonly_profile,
+    atomic_write_json,
+    get_profile_lock,
+)
 
 INNER_MARGIN_RATIO = 0.07
 INK_LOW_THRESH = 45.0
@@ -396,16 +406,168 @@ def _proximo_indice_variacao(
     return maior + 1
 
 
+def _is_finite_number(value: Any) -> bool:
+    """Retorna True se value for int/float finito (excluindo bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+def _is_strict_int(value: Any) -> bool:
+    """Retorna True se value for int (excluindo bool)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validar_par_numerico(
+    raw: Any, nome: str, *, positivo: bool = False
+) -> tuple[float, float]:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        raise ValueError(f"Schema invalido no layout: '{nome}' deve ter 2 numeros.")
+    x, y = raw[0], raw[1]
+    if not (_is_finite_number(x) and _is_finite_number(y)):
+        raise ValueError(f"Schema invalido no layout: '{nome}' deve conter numeros finitos.")
+    fx, fy = float(x), float(y)
+    if positivo and (fx <= 0.0 or fy <= 0.0):
+        raise ValueError(f"Schema invalido no layout: '{nome}' deve conter valores positivos.")
+    return fx, fy
+
+
+def validar_layout(layout_path: str | Path) -> dict[str, Any]:
+    """Valida existencia e schema completo de layout*.json antes de processar imagens."""
+    lpath = Path(layout_path)
+    if not lpath.is_file():
+        raise FileNotFoundError(f"Arquivo de layout nao encontrado: {lpath}")
+
+    try:
+        layout = json.loads(lpath.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Arquivo de layout JSON invalido ({lpath}): {exc}") from exc
+
+    if not isinstance(layout, dict):
+        raise ValueError("Schema invalido no layout: objeto JSON raiz esperado.")
+
+    _validar_par_numerico(layout.get("page_size_mm"), "page_size_mm", positivo=True)
+    _validar_par_numerico(layout.get("canonical_size_px"), "canonical_size_px", positivo=True)
+
+    fiducials = layout.get("fiducials_mm")
+    if not isinstance(fiducials, dict):
+        raise ValueError("Schema invalido no layout: 'fiducials_mm' deve ser um objeto.")
+
+    fid_coords: dict[str, tuple[float, float]] = {}
+    for key in ("top_left", "top_right", "bottom_right", "bottom_left"):
+        if key not in fiducials:
+            raise ValueError(f"Schema invalido no layout: fiducial ausente '{key}'.")
+        fid_coords[key] = _validar_par_numerico(fiducials[key], f"fiducials_mm.{key}")
+
+    if fid_coords["top_right"][0] <= fid_coords["top_left"][0]:
+        raise ValueError(
+            "Schema invalido no layout: 'fiducials_mm.top_right[0]' deve ser maior que 'top_left[0]'."
+        )
+    if fid_coords["bottom_left"][1] <= fid_coords["top_left"][1]:
+        raise ValueError(
+            "Schema invalido no layout: 'fiducials_mm.bottom_left[1]' deve ser maior que 'top_left[1]'."
+        )
+
+    cells = layout.get("cells")
+    if not isinstance(cells, list) or len(cells) == 0:
+        raise ValueError("Schema invalido no layout: 'cells' deve ser uma lista nao vazia.")
+
+    max_page_seen = -1
+    for idx, cell in enumerate(cells):
+        if not isinstance(cell, dict):
+            raise ValueError(f"Schema invalido no layout: cells[{idx}] deve ser um objeto.")
+        page = cell.get("page")
+        if not _is_strict_int(page) or page < 0:
+            raise ValueError(
+                f"Schema invalido no layout: cells[{idx}].page deve ser inteiro >= 0."
+            )
+        max_page_seen = max(max_page_seen, page)
+
+        ch = cell.get("char")
+        if not isinstance(ch, str) or not ch:
+            raise ValueError(
+                f"Schema invalido no layout: cells[{idx}].char deve ser string nao vazia."
+            )
+
+        unicode_code = cell.get("unicode")
+        if (
+            not isinstance(unicode_code, str)
+            or not unicode_code
+            or "/" in unicode_code
+            or "\\" in unicode_code
+            or ".." in unicode_code
+        ):
+            raise ValueError(
+                f"Schema invalido no layout: cells[{idx}].unicode invalido."
+            )
+
+        variation = cell.get("variation")
+        if not _is_strict_int(variation) or variation < 0:
+            raise ValueError(
+                f"Schema invalido no layout: cells[{idx}].variation deve ser inteiro >= 0."
+            )
+
+        for coord_name in ("x", "y"):
+            if not _is_finite_number(cell.get(coord_name)):
+                raise ValueError(
+                    f"Schema invalido no layout: cells[{idx}].{coord_name} deve ser numero finito."
+                )
+        for dim_name in ("w", "h"):
+            val = cell.get(dim_name)
+            if not _is_finite_number(val) or float(val) <= 0.0:
+                raise ValueError(
+                    f"Schema invalido no layout: cells[{idx}].{dim_name} deve ser numero > 0."
+                )
+
+    if "num_pages" in layout and layout["num_pages"] is not None:
+        num_pages = layout["num_pages"]
+        if not _is_strict_int(num_pages) or num_pages < 1:
+            raise ValueError("Schema invalido no layout: 'num_pages' deve ser inteiro >= 1.")
+    else:
+        num_pages = max_page_seen + 1
+
+    if max_page_seen >= num_pages:
+        raise ValueError(
+            f"Schema invalido no layout: celula referencia pagina {max_page_seen}, mas num_pages={num_pages}."
+        )
+
+    return layout
+
+
 def extrair_glifos(
     imagens: list[str | Path],
     layout_path: str | Path = "saida/layout.json",
     saida_dir: str | Path = "glifos",
     acumular: bool = False,
+    exigir_todas_paginas: bool = False,
 ) -> dict[str, Any]:
     """Extrai glifos RGBA das paginas fotografadas e gera glifos/metadados.json."""
-    layout = json.loads(Path(layout_path).read_text(encoding="utf-8"))
+    layout = validar_layout(layout_path)
+    imagens_paths = [Path(p) for p in imagens]
+    if len(imagens_paths) == 0:
+        raise ValueError("Nenhuma imagem fornecida para extracao.")
+
+    num_pages = int(
+        layout.get("num_pages")
+        or (max(int(c["page"]) for c in layout["cells"]) + 1)
+    )
+    if exigir_todas_paginas and len(imagens_paths) != num_pages:
+        raise ValueError(
+            f"Numero de paginas fornecidas ({len(imagens_paths)}) diverge do esperado pelo layout ({num_pages})."
+        )
+    if len(imagens_paths) > num_pages:
+        raise ValueError(
+            f"Numero de imagens fornecidas ({len(imagens_paths)}) excede o numero de paginas do layout ({num_pages})."
+        )
+
+    for img_p in imagens_paths:
+        if not img_p.is_file():
+            raise FileNotFoundError(f"Imagem nao encontrada: {img_p}")
+
     out_root = Path(saida_dir)
-    out_root.mkdir(parents=True, exist_ok=True)
+    out_root.parent.mkdir(parents=True, exist_ok=True)
 
     can_w, can_h = [int(v) for v in layout["canonical_size_px"]]
     dst_pts = _fiduciais_canonicos_px(layout)
@@ -417,108 +579,218 @@ def extrair_glifos(
     for cell in layout["cells"]:
         cells_by_page.setdefault(int(cell["page"]), []).append(cell)
 
-    cell_heights: list[float] = []
-    glifos_meta: dict[str, list[dict[str, Any]]] = {}
-    cell_height_existente: float | None = None
-
-    if acumular:
+    with get_profile_lock(out_root):
+        meta_existente: dict[str, Any] | None = None
         meta_existente_path = out_root / "metadados.json"
         if meta_existente_path.is_file():
-            meta_existente = json.loads(
-                meta_existente_path.read_text(encoding="utf-8")
-            )
-            for ch_key, itens in meta_existente.get("glifos", {}).items():
-                glifos_meta[ch_key] = list(itens)
+            try:
+                loaded_meta = json.loads(meta_existente_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_meta, dict):
+                    meta_existente = loaded_meta
+                elif acumular:
+                    raise ValueError(
+                        f"metadados.json invalido em {out_root}: objeto JSON esperado."
+                    )
+            except json.JSONDecodeError as exc:
+                if acumular:
+                    raise ValueError(
+                        f"metadados.json invalido em {out_root}: {exc}"
+                    ) from exc
+
+        if _is_readonly_profile(out_root, meta_existente):
+            raise PermissionError("Perfil somente-leitura nao pode ser modificado.")
+
+        extras_meta: dict[str, Any] = {
+            k: v
+            for k, v in (meta_existente or {}).items()
+            if k not in {"version", "canonical_size_px", "cell_height_px", "glifos"}
+        }
+
+        cell_heights: list[float] = []
+        glifos_meta: dict[str, list[dict[str, Any]]] = {}
+        cell_height_existente: float | None = None
+
+        if acumular and meta_existente is not None:
+            raw_glifos = meta_existente.get("glifos", {})
+            if isinstance(raw_glifos, dict):
+                for ch_key, itens in raw_glifos.items():
+                    if isinstance(itens, list):
+                        glifos_meta[ch_key] = list(itens)
             if "cell_height_px" in meta_existente:
                 cell_height_existente = float(meta_existente["cell_height_px"])
 
-    prox_var_por_char: dict[str, int] = {}
-
-    for page_idx, img_path in enumerate(imagens):
-        if page_idx not in cells_by_page:
-            continue
-
-        img_bgr = _ler_imagem_bgr(Path(img_path))
-        fiduciais = detectar_fiduciais(img_bgr)
-        warped = retificar_pagina(img_bgr, fiduciais, layout)
-        norm_warped = normalizar_iluminacao(warped)
-
-        for cell in cells_by_page[page_idx]:
-            x0 = tl_px_x + float(cell["x"]) * span_x_px
-            y0 = tl_px_y + float(cell["y"]) * span_y_px
-            cw = float(cell["w"]) * span_x_px
-            ch = float(cell["h"]) * span_y_px
-            cell_heights.append(ch)
-
-            baseline_ratio = float(
-                cell.get("baseline_rel", cell.get("baseline_ratio", 0.72))
+        prox_var_por_char: dict[str, int] = {}
+        stage_dir = Path(
+            tempfile.mkdtemp(
+                prefix=f".{out_root.name}_stage_",
+                dir=str(out_root.parent),
             )
-            alinhamento = str(cell.get("alinhamento", "base"))
-            y_baseline_can = y0 + baseline_ratio * ch
-            margin_x = max(4, int(round(cw * INNER_MARGIN_RATIO)))
-            margin_y = max(4, int(round(ch * INNER_MARGIN_RATIO)))
+        )
+        staged_rel_files: list[str] = []
 
-            ix0 = max(0, int(round(x0)) + margin_x)
-            iy0 = max(0, int(round(y0)) + margin_y)
-            ix1 = min(can_w, int(round(x0 + cw)) - margin_x)
-            iy1 = min(can_h, int(round(y0 + ch)) - margin_y)
+        try:
+            for page_idx, img_path in enumerate(imagens_paths):
+                if page_idx not in cells_by_page:
+                    continue
 
-            roi = norm_warped[iy0:iy1, ix0:ix1]
-            resultado = _extrair_tinta_celula(roi, y_baseline_can - iy0)
-            if resultado is None:
-                continue
+                img_bgr = _ler_imagem_bgr(img_path)
+                fiduciais = detectar_fiduciais(img_bgr)
+                warped = retificar_pagina(img_bgr, fiduciais, layout)
+                norm_warped = normalizar_iluminacao(warped)
 
-            rgba, baseline_offset = resultado
-            ch_char = cell["char"]
-            unicode_code = cell["unicode"]
-            if acumular:
-                if ch_char not in prox_var_por_char:
-                    prox_var_por_char[ch_char] = _proximo_indice_variacao(
-                        out_root,
-                        unicode_code,
-                        glifos_meta.get(ch_char, []),
+                for cell in cells_by_page[page_idx]:
+                    x0 = tl_px_x + float(cell["x"]) * span_x_px
+                    y0 = tl_px_y + float(cell["y"]) * span_y_px
+                    cw = float(cell["w"]) * span_x_px
+                    ch = float(cell["h"]) * span_y_px
+                    cell_heights.append(ch)
+
+                    baseline_ratio = float(
+                        cell.get("baseline_rel", cell.get("baseline_ratio", 0.72))
                     )
-                var_idx = prox_var_por_char[ch_char]
-                prox_var_por_char[ch_char] = var_idx + 1
+                    alinhamento = str(cell.get("alinhamento", "base"))
+                    y_baseline_can = y0 + baseline_ratio * ch
+                    margin_x = max(4, int(round(cw * INNER_MARGIN_RATIO)))
+                    margin_y = max(4, int(round(ch * INNER_MARGIN_RATIO)))
+
+                    ix0 = max(0, int(round(x0)) + margin_x)
+                    iy0 = max(0, int(round(y0)) + margin_y)
+                    ix1 = min(can_w, int(round(x0 + cw)) - margin_x)
+                    iy1 = min(can_h, int(round(y0 + ch)) - margin_y)
+
+                    roi = norm_warped[iy0:iy1, ix0:ix1]
+                    resultado = _extrair_tinta_celula(roi, y_baseline_can - iy0)
+                    if resultado is None:
+                        continue
+
+                    rgba, baseline_offset = resultado
+                    ch_char = cell["char"]
+                    unicode_code = cell["unicode"]
+                    if acumular:
+                        if ch_char not in prox_var_por_char:
+                            prox_var_por_char[ch_char] = _proximo_indice_variacao(
+                                out_root,
+                                unicode_code,
+                                glifos_meta.get(ch_char, []),
+                            )
+                        var_idx = prox_var_por_char[ch_char]
+                        prox_var_por_char[ch_char] = var_idx + 1
+                    else:
+                        var_idx = int(cell["variation"])
+
+                    char_stage_dir = stage_dir / unicode_code
+                    char_stage_dir.mkdir(parents=True, exist_ok=True)
+                    rel_file = f"{unicode_code}/{var_idx}.png"
+                    Image.fromarray(rgba, mode="RGBA").save(stage_dir / rel_file)
+                    staged_rel_files.append(rel_file)
+
+                    glifos_meta.setdefault(ch_char, []).append(
+                        {
+                            "variacao": var_idx,
+                            "unicode": unicode_code,
+                            "arquivo": rel_file,
+                            "largura": int(rgba.shape[1]),
+                            "altura": int(rgba.shape[0]),
+                            "baseline_offset": baseline_offset,
+                            "alinhamento": alinhamento,
+                        }
+                    )
+
+            for variacoes_lista in glifos_meta.values():
+                variacoes_lista.sort(key=lambda item: int(item.get("variacao", 0)))
+
+            if acumular and cell_height_existente is not None:
+                cell_height_px = cell_height_existente
+            elif cell_heights:
+                cell_height_px = round(float(np.median(cell_heights)), 2)
             else:
-                var_idx = int(cell["variation"])
+                cell_height_px = 195.0
 
-            char_dir = out_root / unicode_code
-            char_dir.mkdir(parents=True, exist_ok=True)
-            rel_file = f"{unicode_code}/{var_idx}.png"
-            Image.fromarray(rgba, mode="RGBA").save(out_root / rel_file)
+            metadados: dict[str, Any] = {
+                **extras_meta,
+                "version": 1,
+                "canonical_size_px": [can_w, can_h],
+                "cell_height_px": cell_height_px,
+                "glifos": glifos_meta,
+            }
 
-            glifos_meta.setdefault(ch_char, []).append(
-                {
-                    "variacao": var_idx,
-                    "unicode": unicode_code,
-                    "arquivo": rel_file,
-                    "largura": int(rgba.shape[1]),
-                    "altura": int(rgba.shape[0]),
-                    "baseline_offset": baseline_offset,
-                    "alinhamento": alinhamento,
-                }
-            )
+            if not acumular:
+                atomic_write_json(stage_dir / "metadados.json", metadados)
+                if not out_root.exists():
+                    os.replace(stage_dir, out_root)
+                else:
+                    backup_dir = (
+                        out_root.parent
+                        / f".{out_root.name}_bak_{uuid.uuid4().hex[:8]}"
+                    )
+                    replaced_whole = False
+                    try:
+                        os.replace(out_root, backup_dir)
+                        replaced_whole = True
+                    except OSError:
+                        replaced_whole = False
 
-    for variacoes_lista in glifos_meta.values():
-        variacoes_lista.sort(key=lambda item: int(item.get("variacao", 0)))
+                    if replaced_whole:
+                        try:
+                            os.replace(stage_dir, out_root)
+                        except Exception:
+                            os.replace(backup_dir, out_root)
+                            raise
+                        finally:
+                            if backup_dir.exists() and out_root.exists():
+                                shutil.rmtree(backup_dir, ignore_errors=True)
+                    else:
+                        out_root.mkdir(parents=True, exist_ok=True)
+                        for rel_file in staged_rel_files:
+                            dest_file = out_root / rel_file
+                            dest_file.parent.mkdir(parents=True, exist_ok=True)
+                            os.replace(stage_dir / rel_file, dest_file)
+                        atomic_write_json(out_root / "metadados.json", metadados)
+                        ativos = {
+                            (out_root / item["arquivo"]).resolve()
+                            for itens in glifos_meta.values()
+                            for item in itens
+                            if isinstance(item, dict) and item.get("arquivo")
+                        }
+                        for child in list(out_root.iterdir()):
+                            if child.name == "metadados.json":
+                                continue
+                            if child.is_dir():
+                                for png_old in list(child.glob("*.png")):
+                                    if png_old.resolve() not in ativos:
+                                        try:
+                                            png_old.unlink()
+                                        except OSError:
+                                            pass
+                                try:
+                                    next(child.iterdir())
+                                except StopIteration:
+                                    try:
+                                        child.rmdir()
+                                    except OSError:
+                                        pass
+            else:
+                out_root.mkdir(parents=True, exist_ok=True)
+                committed_files: list[Path] = []
+                try:
+                    for rel_file in staged_rel_files:
+                        dest_file = out_root / rel_file
+                        dest_file.parent.mkdir(parents=True, exist_ok=True)
+                        os.replace(stage_dir / rel_file, dest_file)
+                        committed_files.append(dest_file)
+                    atomic_write_json(out_root / "metadados.json", metadados)
+                except Exception:
+                    for cfile in committed_files:
+                        try:
+                            if cfile.is_file():
+                                cfile.unlink()
+                        except OSError:
+                            pass
+                    raise
+        finally:
+            if stage_dir.exists():
+                shutil.rmtree(stage_dir, ignore_errors=True)
 
-    if acumular and cell_height_existente is not None:
-        cell_height_px = cell_height_existente
-    elif cell_heights:
-        cell_height_px = round(float(np.median(cell_heights)), 2)
-    else:
-        cell_height_px = 195.0
-    metadados: dict[str, Any] = {
-        "version": 1,
-        "canonical_size_px": [can_w, can_h],
-        "cell_height_px": cell_height_px,
-        "glifos": glifos_meta,
-    }
-    (out_root / "metadados.json").write_text(
-        json.dumps(metadados, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
     return metadados
 
 

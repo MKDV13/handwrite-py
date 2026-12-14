@@ -5,9 +5,12 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import re
 import shutil
 import sys
+import tempfile
+import threading
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -70,22 +73,140 @@ def _ler_metadados(profile_dir: Path) -> dict[str, Any]:
     return meta
 
 
-def _salvar_metadados(profile_dir: Path, meta: dict[str, Any]) -> None:
-    """Persiste metadados.json com formatacao UTF-8 padrao."""
-    meta_path = profile_dir / "metadados.json"
-    meta_path.write_text(
-        json.dumps(meta, ensure_ascii=False, indent=2),
-        encoding="utf-8",
+_PROFILE_LOCKS_GUARD = threading.Lock()
+_PROFILE_LOCKS: dict[Path, threading.RLock] = {}
+
+
+def get_profile_lock(profile_dir: str | Path) -> threading.RLock:
+    """Retorna lock reentrante compartilhado por diretorio de perfil."""
+    key = Path(profile_dir).resolve()
+    with _PROFILE_LOCKS_GUARD:
+        lock = _PROFILE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PROFILE_LOCKS[key] = lock
+        return lock
+
+
+def atomic_write_json(target_path: Path, data: Any) -> None:
+    """Grava JSON UTF-8 de forma atomica via arquivo temporario + os.replace()."""
+    target = Path(target_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        dir=str(target.parent),
     )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+            tmp_file.write(json.dumps(data, ensure_ascii=False, indent=2))
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _resolve_package_root(file_path: str | Path | None = None) -> Path:
+    """Resolve raiz de recursos/codigo de forma segura (compativel com sys._MEIPASS)."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return Path(meipass).resolve()
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    resolved = Path(file_path or __file__).resolve()
+    if len(resolved.parents) >= 3:
+        return resolved.parents[2]
+    return resolved.parents[-1] if resolved.parents else resolved.parent
+
+
+def _is_dir_writable(path: Path) -> bool:
+    """Verifica se o diretorio existe e permite criacao/remocao de arquivos."""
+    if not path.is_dir():
+        return False
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=str(path),
+            prefix=".hw_write_probe_",
+            delete=True,
+        ):
+            pass
+        return True
+    except (OSError, PermissionError):
+        return False
+
+
+def _is_portable_dir(path: Path) -> bool:
+    """Indica se o diretorio do executavel ja opera em modo portatil."""
+    return (
+        (path / "portable.flag").is_file()
+        or (path / ".portable").is_file()
+        or (path / "perfis").is_dir()
+        or (path / "preferencias.json").is_file()
+        or (path / "glifos" / "metadados.json").is_file()
+    )
+
+
+def resolve_writable_base_dir(fallback_dir: Path | None = None) -> Path:
+    """Resolve diretorio gravavel padrao (User Data no modo frozen ou modo portatil)."""
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        if _is_portable_dir(exe_dir) and _is_dir_writable(exe_dir):
+            return exe_dir
+
+        if sys.platform == "win32" or os.environ.get("LOCALAPPDATA"):
+            local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+            base_user = (
+                Path(local_app_data)
+                if local_app_data
+                else Path.home() / "AppData" / "Local"
+            )
+            user_dir = base_user / "HandwritePy"
+        elif sys.platform == "darwin":
+            user_dir = Path.home() / "Library" / "Application Support" / "HandwritePy"
+        else:
+            xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+            base_user = Path(xdg_data) if xdg_data else Path.home() / ".local" / "share"
+            user_dir = base_user / "HandwritePy"
+
+        try:
+            user_dir.mkdir(parents=True, exist_ok=True)
+            if _is_dir_writable(user_dir):
+                return user_dir.resolve()
+        except OSError:
+            pass
+
+        if _is_dir_writable(exe_dir):
+            return exe_dir
+
+        temp_dir = Path(tempfile.gettempdir()) / "HandwritePy"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        return temp_dir.resolve()
+
+    if fallback_dir is not None:
+        return Path(fallback_dir).resolve()
+    return _resolve_package_root()
+
+
+def _salvar_metadados(profile_dir: Path, meta: dict[str, Any]) -> None:
+    """Persiste metadados.json com formatacao UTF-8 padrao, lock e escrita atomica."""
+    with get_profile_lock(profile_dir):
+        atomic_write_json(profile_dir / "metadados.json", meta)
 
 
 def _builtin_demo_candidates(base_dir: Path) -> list[Path]:
     """Retorna caminhos candidatos para o perfil Demo embutido."""
-    repo_root = Path(__file__).resolve().parents[2]
+    repo_root = _resolve_package_root()
     meipass = getattr(sys, "_MEIPASS", None)
     candidatos = [base_dir / "assets" / "demo_profile"]
     if meipass:
-        candidatos.append(Path(meipass) / "assets" / "demo_profile")
+        candidatos.append(Path(meipass).resolve() / "assets" / "demo_profile")
     candidatos.append(repo_root / "assets" / "demo_profile")
     return candidatos
 
@@ -114,7 +235,7 @@ def _is_readonly_profile(
     for cand in _builtin_demo_candidates(resolved.parent.parent):
         if cand.exists() and cand.resolve() == resolved:
             return True
-    repo_demo = Path(__file__).resolve().parents[2] / "assets" / "demo_profile"
+    repo_demo = _resolve_package_root() / "assets" / "demo_profile"
     if repo_demo.exists() and repo_demo.resolve() == resolved:
         return True
     return False
@@ -193,36 +314,45 @@ def list_profiles(
     # 1. Pasta legada glifos/ -> "Minha Caligrafia"
     legado_dir = root / "glifos"
     if (legado_dir / "metadados.json").is_file():
-        resumo = _summarize_profile(
-            legado_dir,
-            nome_override="Minha Caligrafia",
-            readonly=False,
-            profile_id="legacy_glifos",
-            source="legacy",
-        )
-        perfis.append(resumo)
-        vistos.add(legado_dir.resolve())
+        try:
+            resumo = _summarize_profile(
+                legado_dir,
+                nome_override="Minha Caligrafia",
+                readonly=False,
+                profile_id="legacy_glifos",
+                source="legacy",
+            )
+            perfis.append(resumo)
+            vistos.add(legado_dir.resolve())
+        except (OSError, ValueError):
+            pass
 
     # 2. Perfis gerenciados em perfis/
     perfis_root = root / "perfis"
     if perfis_root.is_dir():
         user_items: list[dict[str, Any]] = []
-        for sub in perfis_root.iterdir():
-            if not sub.is_dir():
-                continue
-            if not (sub / "metadados.json").is_file():
-                continue
-            resolved = sub.resolve()
-            if resolved in vistos:
-                continue
-            vistos.add(resolved)
-            user_items.append(
-                _summarize_profile(
+        try:
+            subdirs = list(perfis_root.iterdir())
+        except OSError:
+            subdirs = []
+        for sub in subdirs:
+            try:
+                if not sub.is_dir():
+                    continue
+                if not (sub / "metadados.json").is_file():
+                    continue
+                resolved = sub.resolve()
+                if resolved in vistos:
+                    continue
+                resumo = _summarize_profile(
                     sub,
                     profile_id=sub.name,
                     source="user",
                 )
-            )
+            except (OSError, ValueError):
+                continue
+            vistos.add(resolved)
+            user_items.append(resumo)
         user_items.sort(key=lambda item: item["nome"].casefold())
         perfis.extend(user_items)
 
@@ -231,16 +361,19 @@ def list_profiles(
     if include_builtin_demo or explicit_demo is not None:
         resolved_demo = _resolve_demo_dir(root, explicit_demo)
         if resolved_demo is not None and resolved_demo.resolve() not in vistos:
-            perfis.append(
-                _summarize_profile(
-                    resolved_demo,
-                    nome_override="Demo",
-                    readonly=True,
-                    profile_id="demo",
-                    source="demo",
+            try:
+                perfis.append(
+                    _summarize_profile(
+                        resolved_demo,
+                        nome_override="Demo",
+                        readonly=True,
+                        profile_id="demo",
+                        source="demo",
+                    )
                 )
-            )
-            vistos.add(resolved_demo.resolve())
+                vistos.add(resolved_demo.resolve())
+            except (OSError, ValueError):
+                pass
 
     return perfis
 
@@ -466,24 +599,25 @@ def update_glyph_offset(
 ) -> dict[str, Any]:
     """Ajusta baseline_offset de uma variacao especifica e persiste em metadados.json."""
     pdir = Path(profile_dir)
-    meta = _ler_metadados(pdir)
-    if _is_readonly_profile(pdir, meta):
-        raise PermissionError("Perfil somente-leitura nao pode ser editado.")
+    with get_profile_lock(pdir):
+        meta = _ler_metadados(pdir)
+        if _is_readonly_profile(pdir, meta):
+            raise PermissionError("Perfil somente-leitura nao pode ser editado.")
 
-    glifos = meta.get("glifos", {})
-    if char not in glifos or not isinstance(glifos[char], list):
-        raise KeyError(f"Caractere nao encontrado no perfil: {char!r}")
+        glifos = meta.get("glifos", {})
+        if char not in glifos or not isinstance(glifos[char], list):
+            raise KeyError(f"Caractere nao encontrado no perfil: {char!r}")
 
-    variacoes = glifos[char]
-    if index < 0 or index >= len(variacoes):
-        raise IndexError(
-            f"Indice de variacao invalido ({index}) para {char!r}."
-        )
+        variacoes = glifos[char]
+        if index < 0 or index >= len(variacoes):
+            raise IndexError(
+                f"Indice de variacao invalido ({index}) para {char!r}."
+            )
 
-    item = variacoes[index]
-    novo_offset = round(float(item.get("baseline_offset", 0.0)) + float(delta_px), 2)
-    item["baseline_offset"] = novo_offset
-    _salvar_metadados(pdir, meta)
+        item = variacoes[index]
+        novo_offset = round(float(item.get("baseline_offset", 0.0)) + float(delta_px), 2)
+        item["baseline_offset"] = novo_offset
+        _salvar_metadados(pdir, meta)
 
     return {
         "char": char,
@@ -504,41 +638,42 @@ def delete_glyph_variation(
 ) -> dict[str, Any]:
     """Remove o PNG da variacao do disco, atualiza metadados.json e retorna estado."""
     pdir = Path(profile_dir)
-    meta = _ler_metadados(pdir)
-    if _is_readonly_profile(pdir, meta):
-        raise PermissionError("Perfil somente-leitura nao pode ser editado.")
+    with get_profile_lock(pdir):
+        meta = _ler_metadados(pdir)
+        if _is_readonly_profile(pdir, meta):
+            raise PermissionError("Perfil somente-leitura nao pode ser editado.")
 
-    glifos = meta.get("glifos", {})
-    if char not in glifos or not isinstance(glifos[char], list):
-        raise KeyError(f"Caractere nao encontrado no perfil: {char!r}")
+        glifos = meta.get("glifos", {})
+        if char not in glifos or not isinstance(glifos[char], list):
+            raise KeyError(f"Caractere nao encontrado no perfil: {char!r}")
 
-    variacoes = glifos[char]
-    if index < 0 or index >= len(variacoes):
-        raise IndexError(
-            f"Indice de variacao invalido ({index}) para {char!r}."
-        )
+        variacoes = glifos[char]
+        if index < 0 or index >= len(variacoes):
+            raise IndexError(
+                f"Indice de variacao invalido ({index}) para {char!r}."
+            )
 
-    removido = variacoes.pop(index)
-    arquivo_rel = str(removido.get("arquivo", ""))
-    if arquivo_rel:
-        pdir_resolved = pdir.resolve()
-        alvo = (pdir / arquivo_rel).resolve()
-        if pdir_resolved not in alvo.parents:
-            raise ValueError(f"Caminho de glifo invalido: {arquivo_rel!r}")
-        if alvo.is_file():
-            alvo.unlink()
-        if alvo.parent != pdir_resolved and alvo.parent.is_dir():
-            try:
-                next(alvo.parent.iterdir())
-            except StopIteration:
-                alvo.parent.rmdir()
+        removido = variacoes.pop(index)
+        arquivo_rel = str(removido.get("arquivo", ""))
+        if arquivo_rel:
+            pdir_resolved = pdir.resolve()
+            alvo = (pdir / arquivo_rel).resolve()
+            if pdir_resolved not in alvo.parents:
+                raise ValueError(f"Caminho de glifo invalido: {arquivo_rel!r}")
+            if alvo.is_file():
+                alvo.unlink()
+            if alvo.parent != pdir_resolved and alvo.parent.is_dir():
+                try:
+                    next(alvo.parent.iterdir())
+                except StopIteration:
+                    alvo.parent.rmdir()
 
-    char_removed = False
-    if not variacoes:
-        del glifos[char]
-        char_removed = True
+        char_removed = False
+        if not variacoes:
+            del glifos[char]
+            char_removed = True
 
-    _salvar_metadados(pdir, meta)
+        _salvar_metadados(pdir, meta)
 
     variacoes_restantes = [
         {

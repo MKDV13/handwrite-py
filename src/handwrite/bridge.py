@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import io
 import json
 import os
@@ -18,14 +19,18 @@ from typing import Any
 
 from PIL import Image
 
-from handwrite.extractor import extrair_glifos
+from handwrite.extractor import extrair_glifos, validar_layout
 from handwrite.profiles import (
     _is_readonly_profile,
+    _resolve_package_root,
+    atomic_write_json,
     clone_profile,
     create_profile,
     delete_glyph_variation,
+    get_profile_lock,
     list_glyphs,
     list_profiles,
+    resolve_writable_base_dir,
     update_glyph_offset,
 )
 from handwrite.projects import (
@@ -42,6 +47,7 @@ PREVIEW_MAX_WIDTH_PX = 1100
 PREVIEW_JPEG_QUALITY = 88
 
 SUPPORTED_UI_LANGUAGES: tuple[str, ...] = ("pt-BR", "en", "es", "ru")
+SUPPORTED_UI_THEMES: tuple[str, ...] = ("system", "light", "dark")
 
 
 def _normalize_ui_language(lang: str | None, *, strict: bool = False) -> str:
@@ -60,6 +66,90 @@ def _normalize_ui_language(lang: str | None, *, strict: bool = False) -> str:
             "Use: pt, pt-BR, en, es ou ru."
         )
     return "pt-BR"
+
+
+def _normalize_ui_theme(theme: str | None, *, strict: bool = False) -> str:
+    raw = str(theme or "").strip().lower()
+    if raw in SUPPORTED_UI_THEMES:
+        return raw
+    if strict:
+        raise ValueError(
+            f"Tema de interface nao suportado: {theme!r}. "
+            "Use: system, light ou dark."
+        )
+    return "system"
+
+
+def _normalize_seed(seed: Any, *, strict: bool = False) -> int | None:
+    if seed is None:
+        return None
+    if isinstance(seed, bool):
+        if strict:
+            raise ValueError("Seed invalida: informe um numero inteiro ou deixe vazio.")
+        return None
+    if isinstance(seed, int):
+        return seed
+    raw = str(seed).strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError as exc:
+        if strict:
+            raise ValueError(
+                "Seed invalida: informe um numero inteiro ou deixe vazio."
+            ) from exc
+        return None
+
+
+def _windows_known_desktop_dir() -> Path | None:
+    """Consulta FOLDERID_Desktop via SHGetKnownFolderPath no Windows."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import uuid
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", ctypes.c_uint32),
+                ("Data2", ctypes.c_uint16),
+                ("Data3", ctypes.c_uint16),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        folder_uuid = uuid.UUID("{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}")
+        guid = _GUID.from_buffer_copy(folder_uuid.bytes_le)
+
+        shell32 = ctypes.windll.shell32
+        ole32 = ctypes.windll.ole32
+        shell32.SHGetKnownFolderPath.argtypes = [
+            ctypes.POINTER(_GUID),
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        ole32.CoTaskMemFree.restype = None
+
+        path_ptr = ctypes.c_void_p()
+        hr = shell32.SHGetKnownFolderPath(
+            ctypes.byref(guid),
+            0,
+            None,
+            ctypes.byref(path_ptr),
+        )
+        try:
+            if hr == 0 and path_ptr.value:
+                detected = ctypes.wstring_at(path_ptr.value).strip()
+                if detected:
+                    return Path(detected).resolve()
+        finally:
+            if path_ptr.value:
+                ole32.CoTaskMemFree(path_ptr)
+    except Exception:
+        return None
+    return None
 
 PAPER_PRESETS: dict[str, dict[str, Any]] = {
     "Pauta Compacta (6 mm)": {"pauta": True, "pauta_mm": 6.0},
@@ -121,19 +211,22 @@ class HandwriteBridge:
         resource_dir: str | Path | None = None,
         window: Any | None = None,
     ) -> None:
-        repo_root = Path(__file__).resolve().parents[2]
+        repo_root = _resolve_package_root()
         if base_dir is not None:
             self._base_dir = Path(base_dir).resolve()
-        elif getattr(sys, "frozen", False):
-            self._base_dir = Path(sys.executable).resolve().parent
         else:
-            self._base_dir = repo_root
+            self._base_dir = resolve_writable_base_dir(fallback_dir=repo_root)
 
         if resource_dir is not None:
             self._resource_dir = Path(resource_dir).resolve()
         else:
             meipass = getattr(sys, "_MEIPASS", None)
-            self._resource_dir = Path(meipass).resolve() if meipass else self._base_dir
+            if meipass:
+                self._resource_dir = Path(meipass).resolve()
+            elif getattr(sys, "frozen", False):
+                self._resource_dir = Path(sys.executable).resolve().parent
+            else:
+                self._resource_dir = self._base_dir
 
         self._window = window
 
@@ -164,6 +257,71 @@ class HandwriteBridge:
             include_builtin_demo=True,
         )
 
+    def _match_available_profile(self, ref: str | Path | None) -> dict[str, Any] | None:
+        """Localiza perfil disponivel por id, caminho, nome ou fallback de pasta."""
+        if ref is None or str(ref).strip() == "":
+            return None
+        raw = str(ref).strip()
+        raw_cf = raw.casefold()
+        disponiveis = self._available_profiles()
+
+        for item in disponiveis:
+            if item["id"].casefold() == raw_cf:
+                return item
+
+        cand_resolved: Path | None = None
+        try:
+            cand_path = Path(raw)
+            if cand_path.exists():
+                cand_resolved = cand_path.resolve()
+        except OSError:
+            cand_resolved = None
+
+        for item in disponiveis:
+            if item["caminho"].casefold() == raw_cf:
+                return item
+            if cand_resolved is not None:
+                try:
+                    if Path(item["caminho"]).resolve() == cand_resolved:
+                        return item
+                except OSError:
+                    pass
+
+        for item in disponiveis:
+            if item["nome"].casefold() == raw_cf:
+                return item
+
+        folder_name = Path(raw.replace("\\", "/")).name.casefold()
+        if folder_name == "demo_profile":
+            for item in disponiveis:
+                if item["id"].casefold() == "demo":
+                    return item
+        elif folder_name == "glifos":
+            for item in disponiveis:
+                if item["id"].casefold() == "legacy_glifos":
+                    return item
+        elif folder_name:
+            for item in disponiveis:
+                if item["id"].casefold() == folder_name:
+                    return item
+
+        return None
+
+    def _normalize_profile_id(self, profile_ref: Any) -> str:
+        """Converte referencia de perfil em id estavel para persistencia em .hwpy."""
+        if profile_ref is None or str(profile_ref).strip() == "":
+            return ""
+        matched = self._match_available_profile(profile_ref)
+        if matched is not None:
+            return str(matched["id"])
+        raw = str(profile_ref).strip()
+        folder_name = Path(raw.replace("\\", "/")).name.casefold()
+        if folder_name == "demo_profile":
+            return "demo"
+        if folder_name == "glifos":
+            return "legacy_glifos"
+        return raw
+
     def _resolve_profile_dir(self, profile: str | Path | None) -> Path:
         """Resolve caminho de perfil a partir de caminho, id, nome ou padrao."""
         disponiveis = self._available_profiles()
@@ -187,10 +345,9 @@ class HandwriteBridge:
             if rel_perfis.is_dir() and (rel_perfis / "metadados.json").is_file():
                 return rel_perfis.resolve()
 
-        ref_cf = ref.casefold()
-        for item in disponiveis:
-            if item["id"].casefold() == ref_cf or item["nome"].casefold() == ref_cf:
-                return Path(item["caminho"])
+        matched = self._match_available_profile(ref)
+        if matched is not None:
+            return Path(matched["caminho"])
 
         raise FileNotFoundError(f"Perfil de caligrafia nao encontrado: {profile!r}")
 
@@ -358,14 +515,12 @@ class HandwriteBridge:
 
     def _save_ui_preferences(self, updates: dict[str, Any]) -> dict[str, Any]:
         prefs_file = self._prefs_path()
-        prefs_file.parent.mkdir(parents=True, exist_ok=True)
-        prefs = self._load_ui_preferences()
-        prefs.update(updates)
-        prefs_file.write_text(
-            json.dumps(prefs, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        return prefs
+        with get_profile_lock(prefs_file.parent):
+            prefs_file.parent.mkdir(parents=True, exist_ok=True)
+            prefs = self._load_ui_preferences()
+            prefs.update(updates)
+            atomic_write_json(prefs_file, prefs)
+            return prefs
 
     def set_language(self, language: str) -> dict[str, Any]:
         """Persiste a preferencia de idioma da interface (pt-BR, en, es ou ru)."""
@@ -376,13 +531,33 @@ class HandwriteBridge:
         except Exception as exc:
             return _err(exc)
 
+    def set_theme(self, theme: str) -> dict[str, Any]:
+        """Persiste a preferencia de tema da interface (system, light ou dark)."""
+        try:
+            norm = _normalize_ui_theme(theme, strict=True)
+            self._save_ui_preferences({"theme": norm})
+            return _ok({"theme": norm})
+        except Exception as exc:
+            return _err(exc)
+
+    def set_seed(self, seed: int | str | None) -> dict[str, Any]:
+        """Persiste a preferencia de seed de aleatoriedade (inteiro ou None)."""
+        try:
+            norm = _normalize_seed(seed, strict=True)
+            self._save_ui_preferences({"seed": norm})
+            return _ok({"seed": norm})
+        except Exception as exc:
+            return _err(exc)
+
     def get_initial_state(self) -> dict[str, Any]:
-        """Retorna estado inicial do app: perfis, idioma/tema padrao e metadados."""
+        """Retorna estado inicial do app: perfis, idioma/tema/seed padrao e metadados."""
         try:
             perfis = self._available_profiles()
             default_profile = perfis[0]["caminho"] if perfis else ""
             prefs = self._load_ui_preferences()
             language = _normalize_ui_language(prefs.get("language"), strict=False)
+            theme = _normalize_ui_theme(prefs.get("theme"), strict=False)
+            seed = _normalize_seed(prefs.get("seed"), strict=False)
             return _ok(
                 {
                     "app": {
@@ -392,7 +567,8 @@ class HandwriteBridge:
                     },
                     "language": language,
                     "languages": list(SUPPORTED_UI_LANGUAGES),
-                    "theme": "system",
+                    "theme": theme,
+                    "seed": seed,
                     "profiles": perfis,
                     "default_profile": default_profile,
                     "paper_presets": [
@@ -486,6 +662,10 @@ class HandwriteBridge:
                 else:
                     raise ValueError("Informe output_path para exportar o PDF.")
 
+            destino_path = Path(destino_str)
+            if destino_path.suffix.lower() != ".pdf":
+                destino_path = destino_path.with_name(f"{destino_path.name}.pdf")
+
             params = self._parse_render_payload(payload)
             params.pop("max_paginas", None)
             texto_arg = params.pop("texto")
@@ -497,7 +677,7 @@ class HandwriteBridge:
                 warnings.simplefilter("ignore", UserWarning)
                 res = renderizar_texto(
                     texto_path=None,
-                    saida_path=Path(destino_str),
+                    saida_path=destino_path,
                     segmentos=segmentos_arg,
                     **params,
                 )
@@ -619,7 +799,15 @@ class HandwriteBridge:
                 else:
                     raise ValueError("Informe o caminho para salvar o projeto .hwpy.")
 
-            saved_path = save_project(destino_str, state)
+            if isinstance(state, dict):
+                state_to_save: Any = dict(state)
+                state_to_save["profile"] = self._normalize_profile_id(
+                    state_to_save.get("profile")
+                )
+            else:
+                state_to_save = state
+
+            saved_path = save_project(destino_str, state_to_save)
             return _ok({"path": str(saved_path)})
         except Exception as exc:
             return _err(exc, {"path": None})
@@ -642,7 +830,17 @@ class HandwriteBridge:
                     raise ValueError("Informe o caminho do projeto .hwpy.")
 
             state = load_project(origem_str)
-            return _ok({"path": str(Path(origem_str)), "state": state})
+            raw_profile = str(state.get("profile") or "").strip()
+            matched = self._match_available_profile(raw_profile) if raw_profile else None
+            return _ok(
+                {
+                    "path": str(Path(origem_str)),
+                    "state": state,
+                    "resolved_profile": matched["caminho"] if matched else None,
+                    "resolved_profile_id": matched["id"] if matched else None,
+                    "profile_missing": bool(raw_profile and matched is None),
+                }
+            )
         except Exception as exc:
             return _err(exc, {"state": None})
 
@@ -700,7 +898,12 @@ class HandwriteBridge:
             meta_antes: dict[str, Any] = {}
             meta_file = pdir / "metadados.json"
             if meta_file.is_file():
-                meta_antes = json.loads(meta_file.read_text(encoding="utf-8"))
+                try:
+                    loaded = json.loads(meta_file.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        meta_antes = loaded
+                except (OSError, json.JSONDecodeError):
+                    meta_antes = {}
             if _is_readonly_profile(pdir, meta_antes):
                 raise PermissionError("Perfil somente-leitura nao aceita importacao.")
 
@@ -708,30 +911,47 @@ class HandwriteBridge:
             if not origens:
                 raise ValueError("Nenhum arquivo selecionado para importacao.")
 
-            layout_file = Path(layout_path)
-            if not layout_file.is_file():
-                raise FileNotFoundError(f"layout.json nao encontrado: {layout_file}")
+            for src in origens:
+                if not src.is_file():
+                    raise FileNotFoundError(f"Arquivo nao encontrado: {src}")
 
-            if len(origens) == 1 and origens[0].suffix.lower() == ".pdf":
+            layout_file = Path(layout_path)
+            validar_layout(layout_file)
+
+            has_pdfs = any(src.suffix.lower() == ".pdf" for src in origens)
+            if has_pdfs:
                 import pymupdf
 
-                pdf_src = origens[0]
-                if not pdf_src.is_file():
-                    raise FileNotFoundError(f"PDF nao encontrado: {pdf_src}")
                 with tempfile.TemporaryDirectory(prefix="handwrite_scan_") as tmp_dir:
                     tmp_path = Path(tmp_dir)
-                    pngs: list[Path] = []
-                    with pymupdf.open(str(pdf_src)) as doc:
-                        for idx, page in enumerate(doc):
-                            img_out = tmp_path / f"pagina_{idx + 1:03d}.png"
-                            pix = page.get_pixmap(dpi=300)
-                            pix.save(str(img_out))
-                            pngs.append(img_out)
+                    imagens_expandidas: list[Path] = []
+                    page_counter = 0
+                    for src in origens:
+                        if src.suffix.lower() == ".pdf":
+                            with pymupdf.open(str(src)) as doc:
+                                if getattr(doc, "needs_pass", False):
+                                    raise ValueError(
+                                        f"O arquivo PDF '{src.name}' esta protegido por senha e nao pode ser importado."
+                                    )
+                                if len(doc) == 0:
+                                    raise ValueError(
+                                        f"O arquivo PDF '{src.name}' nao possui paginas."
+                                    )
+                                for page in doc:
+                                    page_counter += 1
+                                    img_out = tmp_path / f"pdf_pagina_{page_counter:03d}.png"
+                                    pix = page.get_pixmap(dpi=300)
+                                    pix.save(str(img_out))
+                                    imagens_expandidas.append(img_out)
+                        else:
+                            imagens_expandidas.append(src)
+
                     metadados = extrair_glifos(
-                        imagens=pngs,
+                        imagens=imagens_expandidas,
                         layout_path=layout_file,
                         saida_dir=pdir,
                         acumular=bool(acumular),
+                        exigir_todas_paginas=True,
                     )
             else:
                 metadados = extrair_glifos(
@@ -739,15 +959,7 @@ class HandwriteBridge:
                     layout_path=layout_file,
                     saida_dir=pdir,
                     acumular=bool(acumular),
-                )
-
-            # Preserva nome amigavel do perfil apos extrair_glifos sobrescrever metadados.json
-            nome_perfil = meta_antes.get("nome")
-            if nome_perfil:
-                metadados["nome"] = nome_perfil
-                meta_file.write_text(
-                    json.dumps(metadados, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
+                    exigir_todas_paginas=True,
                 )
 
             glifos_dict = metadados.get("glifos", {})
@@ -840,7 +1052,7 @@ class HandwriteBridge:
                 directory=str(self._base_dir),
             )
             path = _extract_single_path(escolhido)
-            if path and Path(path).suffix == "":
+            if path and Path(path).suffix.lower() != ".hwpy":
                 path = f"{path}.hwpy"
             return _ok({"path": path, "cancelled": path is None})
         except Exception as exc:
@@ -857,7 +1069,7 @@ class HandwriteBridge:
                 directory=str(saida_dir if saida_dir.is_dir() else self._base_dir),
             )
             path = _extract_single_path(escolhido)
-            if path and Path(path).suffix == "":
+            if path and Path(path).suffix.lower() != ".pdf":
                 path = f"{path}.pdf"
             return _ok({"path": path, "cancelled": path is None})
         except Exception as exc:
@@ -885,14 +1097,10 @@ class HandwriteBridge:
             return _err(exc)
 
     def _resolve_desktop_dir(self) -> Path:
-        userprofile = os.environ.get("USERPROFILE")
-        base_home = Path(userprofile) if userprofile else Path.home()
-        cand_desktop = base_home / "Desktop"
-        if cand_desktop.is_dir():
-            return cand_desktop.resolve()
-        cand_onedrive = base_home / "OneDrive" / "Desktop"
-        if cand_onedrive.is_dir():
-            return cand_onedrive.resolve()
+        known_desktop = _windows_known_desktop_dir()
+        if known_desktop is not None:
+            return known_desktop
+
         try:
             proc = subprocess.run(
                 [
@@ -901,10 +1109,12 @@ class HandwriteBridge:
                     "-ExecutionPolicy",
                     "Bypass",
                     "-Command",
-                    "[Environment]::GetFolderPath('Desktop')",
+                    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Environment]::GetFolderPath('Desktop')",
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=10,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
@@ -913,7 +1123,13 @@ class HandwriteBridge:
                 return Path(detected).resolve()
         except Exception:
             pass
-        return cand_desktop.resolve()
+
+        userprofile = os.environ.get("USERPROFILE")
+        base_home = Path(userprofile) if userprofile else Path.home()
+        cand_onedrive = base_home / "OneDrive" / "Desktop"
+        if cand_onedrive.is_dir():
+            return cand_onedrive.resolve()
+        return (base_home / "Desktop").resolve()
 
     def criar_atalho_desktop(
         self, desktop_dir: str | Path | None = None
@@ -932,7 +1148,7 @@ class HandwriteBridge:
                 icon_location = f"{target_path},0"
             else:
                 base_main = (self._base_dir / "main.py").resolve()
-                repo_main = (Path(__file__).resolve().parents[2] / "main.py").resolve()
+                repo_main = (_resolve_package_root() / "main.py").resolve()
                 script_path = base_main if base_main.is_file() else repo_main
                 exe_path = Path(sys.executable).resolve()
                 pythonw_path = exe_path.with_name("pythonw.exe")
@@ -953,6 +1169,7 @@ class HandwriteBridge:
                 return value.replace("'", "''")
 
             lines = [
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
                 "$WshShell = New-Object -ComObject WScript.Shell",
                 f"$Shortcut = $WshShell.CreateShortcut('{_ps_quote(str(lnk_path))}')",
                 f"$Shortcut.TargetPath = '{_ps_quote(str(target_path))}'",
@@ -976,6 +1193,8 @@ class HandwriteBridge:
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=15,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )

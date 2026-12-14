@@ -154,6 +154,7 @@ const DICTIONARIES = {
     "toast.cleanedAiNoChange": "Nenhuma alteração necessária no texto.",
     "toast.shortcutCreated": "Atalho criado com sucesso na Área de Trabalho!",
     "toast.shortcutError": "Não foi possível criar o atalho: {error}",
+    "toast.profileNotFound": "Perfil \"{name}\" não encontrado nesta máquina. Mantendo o perfil ativo.",
   },
   en: {
     "common.choose": "Browse...",
@@ -310,6 +311,7 @@ const DICTIONARIES = {
     "toast.cleanedAiNoChange": "No changes needed in text.",
     "toast.shortcutCreated": "Shortcut created successfully on the Desktop!",
     "toast.shortcutError": "Could not create shortcut: {error}",
+    "toast.profileNotFound": "Profile \"{name}\" was not found on this machine. Keeping the active profile.",
   },
   es: {
     "common.choose": "Elegir...",
@@ -466,6 +468,7 @@ const DICTIONARIES = {
     "toast.cleanedAiNoChange": "No se necesitaron cambios en el texto.",
     "toast.shortcutCreated": "¡Acceso directo creado con éxito en el Escritorio!",
     "toast.shortcutError": "No se pudo crear el acceso directo: {error}",
+    "toast.profileNotFound": "No se encontró el perfil \"{name}\" en este equipo. Se mantendrá el perfil activo.",
   },
   ru: {
     "common.choose": "Выбрать...",
@@ -622,6 +625,7 @@ const DICTIONARIES = {
     "toast.cleanedAiNoChange": "Изменения в тексте не требуются.",
     "toast.shortcutCreated": "Ярлык успешно создан на рабочем столе!",
     "toast.shortcutError": "Не удалось создать ярлык: {error}",
+    "toast.profileNotFound": "Профиль «{name}» не найден на этом компьютере. Используется текущий профиль.",
   },
 };
 

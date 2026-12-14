@@ -6,7 +6,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 PAGE_W_PX = 2480
 PAGE_H_PX = 3508
@@ -71,8 +71,13 @@ def _carregar_fundo_personalizado(
             fundo_rgb = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
     else:
         with Image.open(caminho_path) as im:
-            fundo_rgb = im.convert("RGB")
-            fundo_rgb.load()
+            transposed = ImageOps.exif_transpose(im)
+            try:
+                fundo_rgb = transposed.convert("RGB")
+                fundo_rgb.load()
+            finally:
+                if transposed is not im:
+                    transposed.close()
 
     if fundo_rgb.size != (can_w, can_h):
         fundo_rgb = fundo_rgb.resize((can_w, can_h), resample=Image.Resampling.LANCZOS)

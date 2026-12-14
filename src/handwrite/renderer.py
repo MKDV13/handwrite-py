@@ -864,7 +864,14 @@ def _resolver_caminhos_saida(
     num_paginas: int,
 ) -> tuple[Path, list[Path]]:
     """Resolve os caminhos finais do PDF e dos PNGs a partir de --saida."""
+    raw_str = str(saida)
     destino = Path(saida)
+    if raw_str.endswith(("/", "\\")) or destino.is_dir():
+        destino.mkdir(parents=True, exist_ok=True)
+        pdf_path = destino / "documento.pdf"
+        pngs = [destino / f"pagina_{i + 1:03d}.png" for i in range(num_paginas)]
+        return pdf_path, pngs
+
     sufixo = destino.suffix.lower()
 
     if sufixo == ".pdf":
@@ -885,6 +892,15 @@ def _resolver_caminhos_saida(
                 destino.parent / f"{destino.stem}_pagina_{i + 1:03d}.png"
                 for i in range(num_paginas)
             ]
+        return pdf_path, pngs
+
+    if sufixo != "":
+        pdf_path = destino.with_name(f"{destino.name}.pdf")
+        pdf_path.parent.mkdir(parents=True, exist_ok=True)
+        pngs = [
+            pdf_path.parent / f"{pdf_path.stem}_pagina_{i + 1:03d}.png"
+            for i in range(num_paginas)
+        ]
         return pdf_path, pngs
 
     destino.mkdir(parents=True, exist_ok=True)

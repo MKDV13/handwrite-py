@@ -10,12 +10,12 @@ _SRC = _ROOT / "src"
 if _SRC.is_dir() and str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+from handwrite.profiles import resolve_writable_base_dir  # noqa: E402
+
 
 def _base_dir() -> Path:
     """Retorna o diretorio gravavel base da aplicacao."""
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
-    return _ROOT
+    return resolve_writable_base_dir(fallback_dir=_ROOT)
 
 
 def _resource_dir() -> Path:
@@ -23,7 +23,9 @@ def _resource_dir() -> Path:
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         return Path(meipass).resolve()
-    return _base_dir()
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return _ROOT
 
 
 def resolve_ui_index(resource_dir: Path | None = None) -> Path:
@@ -47,12 +49,11 @@ def resolve_demo_profile(resource_dir: Path | None = None) -> Path:
 
 
 def resolve_app_icon(resource_dir: Path | None = None) -> Path | None:
-    """Resolve o caminho do icone do app (ICO no Windows, PNG nos demais SOs)."""
-    filenames = ("icon.ico", "icon.png") if sys.platform == "win32" else ("icon.png", "icon.ico")
-    roots: list[Path] = []
-    if resource_dir is not None:
-        roots.append(resource_dir)
-    roots.extend([_resource_dir(), _base_dir()])
+    """Resolve o caminho do icone do app (apenas ICO no Windows, PNG/ICO nos demais SOs)."""
+    filenames = ("icon.ico",) if sys.platform == "win32" else ("icon.png", "icon.ico")
+    roots: list[Path] = (
+        [Path(resource_dir)] if resource_dir is not None else [_resource_dir(), _base_dir()]
+    )
     for root in roots:
         for fname in filenames:
             cand = (root / "assets" / fname).resolve()
@@ -78,7 +79,7 @@ def main() -> None:
     demo_dir = resolve_demo_profile(res_dir)
     if not (demo_dir / "metadados.json").is_file():
         demo_dir = resolve_demo_profile()
-    effective_res_dir = demo_dir.parents[1] if (demo_dir / "metadados.json").is_file() else res_dir
+    effective_res_dir = demo_dir.parent.parent if (demo_dir / "metadados.json").is_file() else res_dir
 
     bridge = HandwriteBridge(base_dir=base_dir, resource_dir=effective_res_dir)
     window = webview.create_window(
@@ -91,7 +92,7 @@ def main() -> None:
         text_select=True,
     )
     bridge.set_window(window)
-    icon_path = resolve_app_icon(effective_res_dir)
+    icon_path = resolve_app_icon(effective_res_dir) or resolve_app_icon()
     if icon_path is not None:
         webview.start(http_server=True, icon=str(icon_path))
     else:

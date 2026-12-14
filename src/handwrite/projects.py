@@ -240,7 +240,9 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
     seed = int(seed_raw) if seed_raw is not None and str(seed_raw).strip() != "" else None
 
     profile_raw = state.get("profile", DEFAULT_PROJECT_STATE["profile"])
-    profile = str(profile_raw) if profile_raw is not None else ""
+    profile = str(profile_raw).strip() if profile_raw is not None else ""
+    if profile and Path(profile.replace("\\", "/")).name.lower() == "demo_profile":
+        profile = "demo"
 
     return {
         "schema_version": PROJECT_SCHEMA_VERSION,
@@ -283,8 +285,8 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
 def save_project(path: str | Path, state: dict[str, Any]) -> Path:
     """Salva o estado do projeto em um arquivo JSON .hwpy (schema 1.0)."""
     destino = Path(path)
-    if destino.suffix == "":
-        destino = destino.with_suffix(".hwpy")
+    if destino.suffix.lower() != ".hwpy":
+        destino = destino.with_name(f"{destino.name}.hwpy")
     destino.parent.mkdir(parents=True, exist_ok=True)
 
     payload = _normalizar_estado_projeto(state)

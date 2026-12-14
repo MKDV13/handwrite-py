@@ -166,13 +166,16 @@ async function initApp() {
     }
   }
 
-  function applyTheme(theme) {
+  function applyTheme(theme, persistBackend = true) {
     const valid = ["system", "light", "dark"].includes(theme) ? theme : "system";
     state.theme = valid;
     document.documentElement.dataset.theme = valid;
     topbarThemeSelect.value = valid;
     settingsThemeSelect.value = valid;
     localStorage.setItem(STORAGE_THEME_KEY, valid);
+    if (persistBackend && typeof api.set_theme === "function") {
+      api.set_theme(valid).catch(() => {});
+    }
   }
 
   function setContentLanguage(lang, explicit = true) {
@@ -353,16 +356,43 @@ async function initApp() {
     sheets.setProfiles(state.profiles, state.activeProfile);
   }
 
-  function resolveProfileMatch(ref) {
-    if (!ref) return state.profiles[0]?.caminho || "";
-    const low = String(ref).toLowerCase();
-    const match = state.profiles.find(
+  function findProfileByRef(ref) {
+    if (!ref) return null;
+    const low = String(ref).trim().toLowerCase();
+    if (!low) return null;
+    const byExact = state.profiles.find(
       (p) =>
-        p.caminho.toLowerCase() === low ||
         p.id.toLowerCase() === low ||
+        p.caminho.toLowerCase() === low ||
         p.nome.toLowerCase() === low
     );
+    if (byExact) return byExact;
+
+    const folderName = String(ref)
+      .replaceAll("\\", "/")
+      .split("/")
+      .filter(Boolean)
+      .pop()
+      ?.toLowerCase();
+    if (!folderName) return null;
+    if (folderName === "demo_profile") {
+      return state.profiles.find((p) => p.id.toLowerCase() === "demo") || null;
+    }
+    if (folderName === "glifos") {
+      return state.profiles.find((p) => p.id.toLowerCase() === "legacy_glifos") || null;
+    }
+    return state.profiles.find((p) => p.id.toLowerCase() === folderName) || null;
+  }
+
+  function resolveProfileMatch(ref) {
+    if (!ref) return state.profiles[0]?.caminho || "";
+    const match = findProfileByRef(ref);
     return match ? match.caminho : state.activeProfile;
+  }
+
+  function getActiveProfileId() {
+    const match = state.profiles.find((p) => p.caminho === state.activeProfile);
+    return match ? match.id : "";
   }
 
   function selectActiveProfile(profilePath, reloadInspector = true) {
@@ -396,7 +426,7 @@ async function initApp() {
     return {
       segments: editor.getSegments(),
       cor_padrao: editor.getDefaultColor(),
-      profile: state.activeProfile,
+      profile: getActiveProfileId(),
       papel_preset: presetLabel,
       pauta: isCustom ? false : Boolean(preset?.pauta ?? true),
       pauta_mm: isCustom ? null : preset?.pauta_mm ?? 7.0,
@@ -436,8 +466,19 @@ async function initApp() {
   function applyLoadedProject(projectState, path) {
     state.currentProjectPath = path;
     state.dirty = false;
-    state.activeProfile = resolveProfileMatch(projectState.profile);
-    topbarProfileSelect.value = state.activeProfile;
+    const rawProfileRef = String(projectState.profile || "").trim();
+    const matchedProfile = rawProfileRef ? findProfileByRef(rawProfileRef) : null;
+    if (matchedProfile) {
+      state.activeProfile = matchedProfile.caminho;
+    } else {
+      if (!state.profiles.some((p) => p.caminho === state.activeProfile)) {
+        state.activeProfile = state.profiles[0]?.caminho || "";
+      }
+      if (rawProfileRef) {
+        showToast(t("toast.profileNotFound", { name: rawProfileRef }), "warning");
+      }
+    }
+    syncProfileSelectors();
 
     editor.setState({
       segments: projectState.segments || [],
@@ -643,6 +684,9 @@ async function initApp() {
     } else {
       localStorage.setItem(STORAGE_SEED_KEY, String(parsed));
     }
+    if (typeof api.set_seed === "function") {
+      api.set_seed(parsed).catch(() => {});
+    }
     markDirty();
   });
 
@@ -696,18 +740,22 @@ async function initApp() {
   sheets.setBaseDir(state.baseDir);
   syncProfileSelectors();
 
-  const savedTheme = localStorage.getItem(STORAGE_THEME_KEY) || initRes.theme || "system";
-  applyTheme(savedTheme);
+  const savedTheme = initRes.theme || localStorage.getItem(STORAGE_THEME_KEY) || "system";
+  applyTheme(savedTheme, false);
 
-  const savedSeed = localStorage.getItem(STORAGE_SEED_KEY);
-  const parsedSeed = parseSeedValue(savedSeed);
+  const backendSeed =
+    initRes.seed !== undefined && initRes.seed !== null
+      ? initRes.seed
+      : localStorage.getItem(STORAGE_SEED_KEY);
+  const parsedSeed = parseSeedValue(backendSeed);
   if (parsedSeed !== undefined && parsedSeed !== null) {
     state.seed = parsedSeed;
     settingsSeedInput.value = String(parsedSeed);
+    localStorage.setItem(STORAGE_SEED_KEY, String(parsedSeed));
   }
 
   const savedLang = normalizeLanguage(
-    localStorage.getItem(STORAGE_LANG_KEY) || initRes.language || getLanguage()
+    initRes.language || localStorage.getItem(STORAGE_LANG_KEY) || getLanguage()
   );
   applyLanguage(savedLang, false);
   updateProjectBadge();

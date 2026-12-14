@@ -221,26 +221,31 @@ export function createInspector({
         btnMinus.className = "btn btn-sm";
         btnMinus.textContent = "-1 px";
         btnMinus.disabled = readonly;
-        btnMinus.addEventListener("click", async () => {
-          await adjustOffset(glyph.char, variation, -1, offsetLabel, baseline);
-        });
 
         const btnPlus = document.createElement("button");
         btnPlus.type = "button";
         btnPlus.className = "btn btn-sm";
         btnPlus.textContent = "+1 px";
         btnPlus.disabled = readonly;
-        btnPlus.addEventListener("click", async () => {
-          await adjustOffset(glyph.char, variation, +1, offsetLabel, baseline);
-        });
 
         const btnDelete = document.createElement("button");
         btnDelete.type = "button";
         btnDelete.className = "btn btn-sm btn-danger-ghost";
         btnDelete.textContent = t("profiles.deleteVar");
         btnDelete.disabled = readonly;
+
+        const rowButtons = [btnMinus, btnPlus, btnDelete];
+
+        btnMinus.addEventListener("click", async () => {
+          await adjustOffset(glyph.char, variation, -1, offsetLabel, baseline, rowButtons);
+        });
+
+        btnPlus.addEventListener("click", async () => {
+          await adjustOffset(glyph.char, variation, +1, offsetLabel, baseline, rowButtons);
+        });
+
         btnDelete.addEventListener("click", async () => {
-          await handleDeleteVariation(glyph, variation.index);
+          await handleDeleteVariation(glyph, variation.index, rowButtons);
         });
 
         actions.append(btnMinus, btnPlus, btnDelete);
@@ -265,39 +270,56 @@ export function createInspector({
     }
   }
 
-  async function adjustOffset(char, variation, deltaPx, offsetLabel, baselineEl) {
-    const res = await api().update_glyph_offset(
-      currentProfile,
-      char,
-      variation.index,
-      deltaPx
-    );
-    if (!res?.ok) {
-      showToast(res?.error || t("common.error"), "error");
-      return;
+  function setRowDisabled(rowButtons, disabled) {
+    const readonly = Boolean(currentData?.readonly);
+    for (const btn of rowButtons || []) {
+      btn.disabled = Boolean(disabled) || readonly;
     }
-    variation.baseline_offset = res.variation.baseline_offset;
-    offsetLabel.textContent = t("profiles.baseline", {
-      val: variation.baseline_offset,
-    });
-    baselineEl.style.top = `${calcBaselinePercent(variation)}%`;
   }
 
-  async function handleDeleteVariation(glyph, index) {
+  async function adjustOffset(char, variation, deltaPx, offsetLabel, baselineEl, rowButtons = []) {
+    setRowDisabled(rowButtons, true);
+    try {
+      const res = await api().update_glyph_offset(
+        currentProfile,
+        char,
+        variation.index,
+        deltaPx
+      );
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      variation.baseline_offset = res.variation.baseline_offset;
+      offsetLabel.textContent = t("profiles.baseline", {
+        val: variation.baseline_offset,
+      });
+      baselineEl.style.top = `${calcBaselinePercent(variation)}%`;
+    } finally {
+      setRowDisabled(rowButtons, false);
+    }
+  }
+
+  async function handleDeleteVariation(glyph, index, rowButtons = []) {
     const confirmed = await confirmAction(
       t("profiles.deleteTitle"),
       t("profiles.deleteConfirm", { label: glyph.label || glyph.char })
     );
     if (!confirmed) return;
 
-    const res = await api().delete_glyph_variation(currentProfile, glyph.char, index);
-    if (!res?.ok) {
-      showToast(res?.error || t("common.error"), "error");
-      return;
+    setRowDisabled(rowButtons, true);
+    try {
+      const res = await api().delete_glyph_variation(currentProfile, glyph.char, index);
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      showToast(t("profiles.deletedToast"), "success");
+      await loadGlyphs(currentProfile);
+      await onProfilesChanged?.();
+    } finally {
+      setRowDisabled(rowButtons, false);
     }
-    showToast(t("profiles.deletedToast"), "success");
-    await loadGlyphs(currentProfile);
-    await onProfilesChanged?.();
   }
 
   async function loadGlyphs(profilePath) {

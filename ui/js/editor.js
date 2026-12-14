@@ -189,6 +189,7 @@ export function createEditor({
   let activeTypingColor = DEFAULT_COLOR;
   let lastSelection = { start: 0, end: 0 };
   let isComposing = false;
+  let compositionState = null;
   let inputDebounceTimer = null;
 
   const undoStack = [];
@@ -339,6 +340,7 @@ export function createEditor({
       selStart: sel.start,
       selEnd: sel.end,
       defaultColor,
+      activeTypingColor,
     };
   }
 
@@ -360,8 +362,8 @@ export function createEditor({
 
   function applySnapshot(snap) {
     defaultColor = snap.defaultColor || DEFAULT_COLOR;
-    activeTypingColor = defaultColor;
-    syncColorUi(defaultColor);
+    activeTypingColor = snap.activeTypingColor || defaultColor;
+    syncColorUi(activeTypingColor);
     renderSegmentsToDom(snap.segments);
     surfaceEl.focus();
     restoreSelection(snap.selStart, snap.selEnd);
@@ -425,6 +427,21 @@ export function createEditor({
     onChange?.();
   }
 
+  function getCaretColorAtSelection() {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return null;
+    let node = sel.getRangeAt(0).startContainer;
+    if (!surfaceEl.contains(node)) return null;
+    while (node && node !== surfaceEl) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const explicit = normalizeHex(node.dataset?.color);
+        if (explicit) return explicit;
+      }
+      node = node.parentNode;
+    }
+    return null;
+  }
+
   function applyColor(rawColor) {
     const color = normalizeHex(rawColor);
     if (!color) {
@@ -433,6 +450,7 @@ export function createEditor({
     }
 
     syncColorUi(color);
+    activeTypingColor = color;
     const sel = readSelection() || lastSelection;
 
     if (sel && sel.end > sel.start) {
@@ -451,14 +469,12 @@ export function createEditor({
         selStart: sel.start,
         selEnd: sel.end,
         defaultColor,
+        activeTypingColor,
       });
       onChange?.();
     } else {
-      defaultColor = color;
-      activeTypingColor = color;
       surfaceEl.focus();
       if (sel) restoreSelection(sel.start, sel.end);
-      onChange?.();
     }
   }
 
@@ -558,12 +574,43 @@ export function createEditor({
   }
 
   // Event bindings
-  surfaceEl.addEventListener("compositionstart", () => {
-    isComposing = true;
+  surfaceEl.addEventListener("beforeinput", (e) => {
+    if (isComposing || e.isComposing) return;
+    if (e.inputType === "insertText" && typeof e.data === "string" && e.data.length > 0) {
+      if (getCaretColorAtSelection() !== activeTypingColor) {
+        e.preventDefault();
+        const sel = readSelection() || lastSelection;
+        replaceRangeWithText(sel.start, sel.end, e.data, activeTypingColor);
+      }
+    }
   });
 
-  surfaceEl.addEventListener("compositionend", () => {
+  surfaceEl.addEventListener("compositionstart", () => {
+    isComposing = true;
+    const sel = readSelection() || lastSelection;
+    compositionState = {
+      start: sel.start,
+      end: sel.end,
+      caretColor: getCaretColorAtSelection(),
+    };
+  });
+
+  surfaceEl.addEventListener("compositionend", (e) => {
     isComposing = false;
+    const comp = compositionState;
+    compositionState = null;
+    const inserted = typeof e.data === "string" ? e.data : "";
+    if (comp && inserted && comp.caretColor !== activeTypingColor) {
+      const updated = splitSegmentsAtRange(
+        extractSegmentsFromDom(),
+        comp.start,
+        comp.start + inserted.length,
+        activeTypingColor,
+        defaultColor
+      );
+      renderSegmentsToDom(updated);
+      restoreSelection(comp.start + inserted.length, comp.start + inserted.length);
+    }
     updateStats();
     pushUndo();
     onChange?.();

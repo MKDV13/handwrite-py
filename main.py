@@ -46,6 +46,21 @@ def resolve_demo_profile(resource_dir: Path | None = None) -> Path:
     return (_base_dir() / "assets" / "demo_profile").resolve()
 
 
+def resolve_app_icon(resource_dir: Path | None = None) -> Path | None:
+    """Resolve o caminho do icone do app (ICO no Windows, PNG nos demais SOs)."""
+    filenames = ("icon.ico", "icon.png") if sys.platform == "win32" else ("icon.png", "icon.ico")
+    roots: list[Path] = []
+    if resource_dir is not None:
+        roots.append(resource_dir)
+    roots.extend([_resource_dir(), _base_dir()])
+    for root in roots:
+        for fname in filenames:
+            cand = (root / "assets" / fname).resolve()
+            if cand.is_file():
+                return cand
+    return None
+
+
 def main() -> None:
     """Inicializa a janela principal do HandwritePy."""
     import webview
@@ -76,7 +91,11 @@ def main() -> None:
         text_select=True,
     )
     bridge.set_window(window)
-    webview.start(http_server=True)
+    icon_path = resolve_app_icon(effective_res_dir)
+    if icon_path is not None:
+        webview.start(http_server=True, icon=str(icon_path))
+    else:
+        webview.start(http_server=True)
 
 
 if __name__ == "__main__":

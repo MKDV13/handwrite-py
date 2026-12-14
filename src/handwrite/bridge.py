@@ -6,6 +6,8 @@ import base64
 import io
 import json
 import os
+import platform
+import subprocess
 import sys
 import tempfile
 import time
@@ -146,6 +148,13 @@ class HandwriteBridge:
         cand_res = self._resource_dir / "assets" / "demo_profile"
         if (cand_res / "metadados.json").is_file():
             return cand_res
+        return None
+
+    def _resolve_icon_ico(self) -> Path | None:
+        for root in (self._base_dir, self._resource_dir):
+            cand = root / "assets" / "icon.ico"
+            if cand.is_file():
+                return cand.resolve()
         return None
 
     def _available_profiles(self) -> list[dict[str, Any]]:
@@ -872,5 +881,119 @@ class HandwriteBridge:
             else:
                 webbrowser.open(alvo.resolve().as_uri())
             return _ok({"path": str(alvo)})
+        except Exception as exc:
+            return _err(exc)
+
+    def _resolve_desktop_dir(self) -> Path:
+        userprofile = os.environ.get("USERPROFILE")
+        base_home = Path(userprofile) if userprofile else Path.home()
+        cand_desktop = base_home / "Desktop"
+        if cand_desktop.is_dir():
+            return cand_desktop.resolve()
+        cand_onedrive = base_home / "OneDrive" / "Desktop"
+        if cand_onedrive.is_dir():
+            return cand_onedrive.resolve()
+        try:
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    "[Environment]::GetFolderPath('Desktop')",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            detected = proc.stdout.strip()
+            if proc.returncode == 0 and detected:
+                return Path(detected).resolve()
+        except Exception:
+            pass
+        return cand_desktop.resolve()
+
+    def criar_atalho_desktop(
+        self, desktop_dir: str | Path | None = None
+    ) -> dict[str, Any]:
+        """Cria um atalho HandwritePy.lnk na Area de Trabalho do Windows."""
+        try:
+            if platform.system() != "Windows":
+                return _err(
+                    "A criação de atalho na Área de Trabalho é suportada apenas no Windows."
+                )
+
+            if getattr(sys, "frozen", False):
+                target_path = Path(sys.executable).resolve()
+                arguments = ""
+                working_dir = target_path.parent
+                icon_location = f"{target_path},0"
+            else:
+                base_main = (self._base_dir / "main.py").resolve()
+                repo_main = (Path(__file__).resolve().parents[2] / "main.py").resolve()
+                script_path = base_main if base_main.is_file() else repo_main
+                exe_path = Path(sys.executable).resolve()
+                pythonw_path = exe_path.with_name("pythonw.exe")
+                target_path = pythonw_path if pythonw_path.is_file() else exe_path
+                arguments = f'"{script_path}"'
+                working_dir = script_path.parent
+                icon_ico = self._resolve_icon_ico()
+                icon_location = f"{icon_ico},0" if icon_ico else f"{target_path},0"
+
+            if desktop_dir is not None:
+                desk_path = Path(desktop_dir).resolve()
+            else:
+                desk_path = self._resolve_desktop_dir()
+            desk_path.mkdir(parents=True, exist_ok=True)
+            lnk_path = desk_path / "HandwritePy.lnk"
+
+            def _ps_quote(value: str) -> str:
+                return value.replace("'", "''")
+
+            lines = [
+                "$WshShell = New-Object -ComObject WScript.Shell",
+                f"$Shortcut = $WshShell.CreateShortcut('{_ps_quote(str(lnk_path))}')",
+                f"$Shortcut.TargetPath = '{_ps_quote(str(target_path))}'",
+                f"$Shortcut.WorkingDirectory = '{_ps_quote(str(working_dir))}'",
+                "$Shortcut.Description = 'HandwritePy'",
+                f"$Shortcut.IconLocation = '{_ps_quote(icon_location)}'",
+            ]
+            if arguments:
+                lines.append(f"$Shortcut.Arguments = '{_ps_quote(arguments)}'")
+            lines.append("$Shortcut.Save()")
+            ps_script = "; ".join(lines)
+
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    ps_script,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if proc.returncode != 0 or not lnk_path.is_file():
+                msg = (
+                    proc.stderr
+                    or proc.stdout
+                    or f"Falha ao criar atalho (código {proc.returncode})."
+                ).strip()
+                return _err(msg)
+
+            return _ok(
+                {
+                    "path": str(lnk_path),
+                    "target": str(target_path),
+                    "icon": icon_location,
+                    "message": "Atalho criado com sucesso na Área de Trabalho!",
+                }
+            )
         except Exception as exc:
             return _err(exc)

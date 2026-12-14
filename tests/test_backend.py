@@ -452,3 +452,47 @@ def test_demo_profile_cobertura_multilingue_e_render_es_ru(tmp_path: Path) -> No
         assert res["ok"] is True
         assert Path(res["pdf_path"]).is_file()
         assert Path(res["layout_path"]).is_file()
+
+
+def test_criar_atalho_desktop_e_icone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import main as app_main
+    from handwrite import bridge as bridge_mod
+
+    icon_png = ROOT_DIR / "assets" / "icon.png"
+    icon_ico = ROOT_DIR / "assets" / "icon.ico"
+    assert icon_png.is_file()
+    assert icon_ico.is_file()
+
+    with Image.open(icon_png) as im_png:
+        assert im_png.format == "PNG"
+    with Image.open(icon_ico) as im_ico:
+        assert im_ico.format == "ICO"
+        assert {(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)}.issubset(
+            im_ico.info.get("sizes", set())
+        )
+
+    resolved_icon = app_main.resolve_app_icon()
+    assert resolved_icon is not None and resolved_icon.is_file()
+    if sys.platform == "win32":
+        assert resolved_icon.suffix.lower() == ".ico"
+
+    bridge = HandwriteBridge(base_dir=ROOT_DIR)
+    if sys.platform == "win32":
+        res = bridge.criar_atalho_desktop(desktop_dir=tmp_path)
+        assert res["ok"] is True
+        assert res["error"] is None
+        assert (tmp_path / "HandwritePy.lnk").is_file()
+        assert json.dumps(res)
+
+    monkeypatch.setattr(bridge_mod.platform, "system", lambda: "Linux")
+    res_non_win = bridge.criar_atalho_desktop(desktop_dir=tmp_path)
+    assert res_non_win["ok"] is False
+    assert isinstance(res_non_win["error"], str) and res_non_win["error"]
+    assert json.dumps(res_non_win)
+
+    html_text = (ROOT_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    assert "btn-create-desktop-shortcut" in html_text
+    i18n_text = (ROOT_DIR / "ui" / "js" / "i18n.js").read_text(encoding="utf-8")
+    assert i18n_text.count('"settings.createShortcut":') == 4

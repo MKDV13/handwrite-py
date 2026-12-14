@@ -114,6 +114,7 @@ async function initApp() {
   const settingsSeedInput = document.getElementById("settings-seed-input");
   const btnOpenAppDir = document.getElementById("btn-open-app-dir");
   const btnOpenProfilesDir = document.getElementById("btn-open-profiles-dir");
+  const btnCreateDesktopShortcut = document.getElementById("btn-create-desktop-shortcut");
 
   const navButtons = Array.from(document.querySelectorAll(".nav-item[data-nav]"));
   const views = {
@@ -655,6 +656,32 @@ async function initApp() {
     const res = await api.open_profiles_folder();
     if (!res?.ok) showToast(res?.error || t("common.error"), "error");
   });
+
+  if (btnCreateDesktopShortcut) {
+    btnCreateDesktopShortcut.addEventListener("click", async () => {
+      btnCreateDesktopShortcut.disabled = true;
+      try {
+        const res = await api.criar_atalho_desktop();
+        if (res?.ok) {
+          showToast(t("toast.shortcutCreated"), "success");
+        } else {
+          showToast(
+            res?.error
+              ? t("toast.shortcutError", { error: res.error })
+              : t("common.error"),
+            "error"
+          );
+        }
+      } catch (err) {
+        showToast(
+          t("toast.shortcutError", { error: err?.message || String(err) }),
+          "error"
+        );
+      } finally {
+        btnCreateDesktopShortcut.disabled = false;
+      }
+    });
+  }
 
   // Global keyboard shortcuts (Ctrl+S save project)
   window.addEventListener("keydown", (e) => {

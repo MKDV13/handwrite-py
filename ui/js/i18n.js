@@ -136,6 +136,9 @@ const DICTIONARIES = {
     "settings.foldersDesc": "Abra rapidamente o diretório do aplicativo ou dos perfis salvos.",
     "settings.openAppDir": "Pasta do app",
     "settings.openProfilesDir": "Pasta de perfis",
+    "settings.shortcutTitle": "Atalho na Área de Trabalho",
+    "settings.shortcutDesc": "Cria um atalho do HandwritePy com ícone na Área de Trabalho do Windows.",
+    "settings.createShortcut": "Criar atalho na Área de Trabalho",
 
     "modals.newProfileTitle": "Criar novo perfil",
     "modals.profileName": "Nome do perfil",
@@ -149,6 +152,8 @@ const DICTIONARIES = {
     "toast.invalidHex": "Cor hexadecimal inválida. Use formato #RRGGBB.",
     "toast.cleanedAi": "Texto higienizado com sucesso.",
     "toast.cleanedAiNoChange": "Nenhuma alteração necessária no texto.",
+    "toast.shortcutCreated": "Atalho criado com sucesso na Área de Trabalho!",
+    "toast.shortcutError": "Não foi possível criar o atalho: {error}",
   },
   en: {
     "common.choose": "Browse...",
@@ -287,6 +292,9 @@ const DICTIONARIES = {
     "settings.foldersDesc": "Quickly open the application directory or saved profiles folder.",
     "settings.openAppDir": "App folder",
     "settings.openProfilesDir": "Profiles folder",
+    "settings.shortcutTitle": "Desktop Shortcut",
+    "settings.shortcutDesc": "Create a HandwritePy shortcut with icon on your Windows Desktop.",
+    "settings.createShortcut": "Create Desktop Shortcut",
 
     "modals.newProfileTitle": "Create new profile",
     "modals.profileName": "Profile name",
@@ -300,6 +308,8 @@ const DICTIONARIES = {
     "toast.invalidHex": "Invalid hex color. Use #RRGGBB format.",
     "toast.cleanedAi": "Text cleaned successfully.",
     "toast.cleanedAiNoChange": "No changes needed in text.",
+    "toast.shortcutCreated": "Shortcut created successfully on the Desktop!",
+    "toast.shortcutError": "Could not create shortcut: {error}",
   },
   es: {
     "common.choose": "Elegir...",
@@ -438,6 +448,9 @@ const DICTIONARIES = {
     "settings.foldersDesc": "Abre rápidamente el directorio de la aplicación o la carpeta de perfiles guardados.",
     "settings.openAppDir": "Carpeta de la app",
     "settings.openProfilesDir": "Carpeta de perfiles",
+    "settings.shortcutTitle": "Acceso directo en el Escritorio",
+    "settings.shortcutDesc": "Crea un acceso directo de HandwritePy con ícono en el Escritorio de Windows.",
+    "settings.createShortcut": "Crear acceso directo en el Escritorio",
 
     "modals.newProfileTitle": "Crear nuevo perfil",
     "modals.profileName": "Nombre del perfil",
@@ -451,6 +464,8 @@ const DICTIONARIES = {
     "toast.invalidHex": "Color hexadecimal inválido. Usa el formato #RRGGBB.",
     "toast.cleanedAi": "Texto limpiado correctamente.",
     "toast.cleanedAiNoChange": "No se necesitaron cambios en el texto.",
+    "toast.shortcutCreated": "¡Acceso directo creado con éxito en el Escritorio!",
+    "toast.shortcutError": "No se pudo crear el acceso directo: {error}",
   },
   ru: {
     "common.choose": "Выбрать...",
@@ -589,6 +604,9 @@ const DICTIONARIES = {
     "settings.foldersDesc": "Быстро открыть каталог приложения или папку сохранённых профилей.",
     "settings.openAppDir": "Папка приложения",
     "settings.openProfilesDir": "Папка профилей",
+    "settings.shortcutTitle": "Ярлык на рабочем столе",
+    "settings.shortcutDesc": "Создаёт ярлык HandwritePy со значком на рабочем столе Windows.",
+    "settings.createShortcut": "Создать ярлык на рабочем столе",
 
     "modals.newProfileTitle": "Создать новый профиль",
     "modals.profileName": "Название профиля",
@@ -602,6 +620,8 @@ const DICTIONARIES = {
     "toast.invalidHex": "Неверный HEX-цвет. Используйте формат #RRGGBB.",
     "toast.cleanedAi": "Текст успешно очищен.",
     "toast.cleanedAiNoChange": "Изменения в тексте не требуются.",
+    "toast.shortcutCreated": "Ярлык успешно создан на рабочем столе!",
+    "toast.shortcutError": "Не удалось создать ярлык: {error}",
   },
 };
 

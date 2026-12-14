@@ -21,18 +21,34 @@ function getApi() {
   return window.pywebview?.api;
 }
 
-function showToast(message, kind = "info") {
+function showToast(message, kind = "info", options = null) {
   const container = document.getElementById("toast-container");
   const toast = document.createElement("div");
   toast.className = `toast is-${kind}`;
   const span = document.createElement("span");
   span.textContent = message;
   toast.appendChild(span);
+
+  const hasAction = Boolean(
+    options?.actionLabel && typeof options?.onAction === "function"
+  );
+  if (hasAction) {
+    const actionBtn = document.createElement("button");
+    actionBtn.type = "button";
+    actionBtn.className = "btn btn-sm toast-action";
+    actionBtn.textContent = options.actionLabel;
+    actionBtn.addEventListener("click", () => {
+      toast.remove();
+      options.onAction();
+    });
+    toast.appendChild(actionBtn);
+  }
+
   container.appendChild(toast);
 
   setTimeout(() => {
     toast.remove();
-  }, 4200);
+  }, hasAction ? 7000 : 4200);
 }
 
 function confirmAction(title, message) {
@@ -91,6 +107,8 @@ async function initApp() {
   }
 
   const state = {
+    appVersion: initRes.app_version || initRes.app?.version || "1.0.0",
+    updateInfo: null,
     baseDir: initRes.app?.base_dir || "",
     profiles: initRes.profiles || [],
     paperPresets: initRes.paper_presets || [],
@@ -105,10 +123,13 @@ async function initApp() {
     contentLanguageExplicit: false,
   };
   let isSavingProject = false;
+  let isCheckingUpdates = false;
   let previewRequestId = 0;
 
   // DOM References
   const topbarProfileSelect = document.getElementById("topbar-profile-select");
+  const btnUpdateAvailable = document.getElementById("btn-update-available");
+  const updateAvailableLabel = document.getElementById("update-available-label");
   const projectBadge = document.getElementById("project-badge");
   const projectNameText = document.getElementById("project-name-text");
   const btnOpenProject = document.getElementById("btn-open-project");
@@ -140,6 +161,10 @@ async function initApp() {
   const btnOpenAppDir = document.getElementById("btn-open-app-dir");
   const btnOpenProfilesDir = document.getElementById("btn-open-profiles-dir");
   const btnCreateDesktopShortcut = document.getElementById("btn-create-desktop-shortcut");
+  const settingsAppVersion = document.getElementById("settings-app-version");
+  const settingsUpdateStatus = document.getElementById("settings-update-status");
+  const btnDownloadUpdate = document.getElementById("btn-download-update");
+  const btnCheckUpdates = document.getElementById("btn-check-updates");
 
   const navButtons = Array.from(document.querySelectorAll(".nav-item[data-nav]"));
   const views = {
@@ -219,6 +244,119 @@ async function initApp() {
     return "pt";
   }
 
+  function formatVersion(raw) {
+    const cleaned = String(raw ?? "").trim();
+    if (!cleaned) return "v1.0.0";
+    return /^v/i.test(cleaned) ? `v${cleaned.slice(1)}` : `v${cleaned}`;
+  }
+
+  function updateVersionUI() {
+    if (settingsAppVersion) {
+      settingsAppVersion.textContent = t("settings.currentVersion", {
+        version: formatVersion(state.appVersion),
+      });
+    }
+
+    if (state.updateInfo?.version) {
+      const ver = formatVersion(state.updateInfo.version);
+      if (updateAvailableLabel) {
+        updateAvailableLabel.textContent = t("topbar.updateBadge", { version: ver });
+      }
+      if (btnUpdateAvailable) {
+        const titleText = t("topbar.updateAvailableTitle", { version: ver });
+        btnUpdateAvailable.title = titleText;
+        btnUpdateAvailable.setAttribute("aria-label", titleText);
+        btnUpdateAvailable.classList.remove("is-hidden");
+      }
+      if (settingsUpdateStatus) {
+        settingsUpdateStatus.textContent = t("settings.updateAvailableInline", {
+          version: ver,
+        });
+      }
+      if (btnDownloadUpdate) {
+        btnDownloadUpdate.classList.remove("is-hidden");
+      }
+    } else {
+      if (btnUpdateAvailable) {
+        btnUpdateAvailable.classList.add("is-hidden");
+      }
+      if (settingsUpdateStatus) {
+        settingsUpdateStatus.textContent = "";
+      }
+      if (btnDownloadUpdate) {
+        btnDownloadUpdate.classList.add("is-hidden");
+      }
+    }
+
+    if (btnCheckUpdates && isCheckingUpdates) {
+      btnCheckUpdates.textContent = t("settings.checkingUpdates");
+    }
+  }
+
+  async function openReleasePage() {
+    if (typeof api.open_release_page !== "function") return;
+    try {
+      const res = await api.open_release_page(state.updateInfo?.releaseUrl || null);
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+      }
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    }
+  }
+
+  async function runUpdateCheck(manual = false) {
+    if (isCheckingUpdates || typeof api.check_for_updates !== "function") return;
+    isCheckingUpdates = true;
+    if (manual && btnCheckUpdates) {
+      btnCheckUpdates.disabled = true;
+      btnCheckUpdates.textContent = t("settings.checkingUpdates");
+    }
+    try {
+      const res = await api.check_for_updates(Boolean(manual));
+      if (res?.ok && res.has_update) {
+        state.updateInfo = {
+          version: res.latest_version,
+          releaseUrl: res.release_url,
+        };
+        updateVersionUI();
+        if (manual) {
+          showToast(
+            t("toast.updateAvailable", {
+              version: formatVersion(res.latest_version),
+            }),
+            "info",
+            {
+              actionLabel: t("toast.updateOpenRelease"),
+              onAction: openReleasePage,
+            }
+          );
+        }
+      } else if (res?.ok) {
+        if (manual) {
+          showToast(
+            t("toast.upToDate", {
+              version: formatVersion(res.current_version || state.appVersion),
+            }),
+            "success"
+          );
+        }
+      } else if (manual) {
+        showToast(t("toast.updateCheckError"), "warning");
+      }
+    } catch {
+      if (manual) {
+        showToast(t("toast.updateCheckError"), "warning");
+      }
+    } finally {
+      isCheckingUpdates = false;
+      if (btnCheckUpdates) {
+        btnCheckUpdates.disabled = false;
+        btnCheckUpdates.textContent = t("settings.checkUpdates");
+      }
+    }
+  }
+
   function applyLanguage(lang, persistBackend = true) {
     const norm = setLanguage(lang);
     localStorage.setItem(STORAGE_LANG_KEY, norm);
@@ -244,6 +382,7 @@ async function initApp() {
     inspector.refreshLabels();
     sheets.setProfiles(state.profiles, state.activeProfile);
     sheets.refreshLabels();
+    updateVersionUI();
   }
 
   function parseSeedValue(raw) {
@@ -807,6 +946,16 @@ async function initApp() {
     });
   }
 
+  if (btnUpdateAvailable) {
+    btnUpdateAvailable.addEventListener("click", openReleasePage);
+  }
+  if (btnDownloadUpdate) {
+    btnDownloadUpdate.addEventListener("click", openReleasePage);
+  }
+  if (btnCheckUpdates) {
+    btnCheckUpdates.addEventListener("click", () => runUpdateCheck(true));
+  }
+
   // Global keyboard shortcuts (Ctrl+S save project)
   window.addEventListener("keydown", (e) => {
     if (
@@ -844,6 +993,11 @@ async function initApp() {
   );
   applyLanguage(savedLang, false);
   updateProjectBadge();
+  updateVersionUI();
+
+  setTimeout(() => {
+    runUpdateCheck(false);
+  }, 0);
 }
 
 if (window.pywebview?.api) {

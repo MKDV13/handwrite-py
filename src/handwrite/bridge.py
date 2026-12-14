@@ -8,16 +8,22 @@ import io
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 import warnings
 import webbrowser
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from PIL import Image
+
+from handwrite import __version__
 
 from handwrite.extractor import extrair_glifos, validar_layout
 from handwrite.profiles import (
@@ -49,6 +55,69 @@ PREVIEW_DEFAULT_MAX_PAGES = 10
 
 SUPPORTED_UI_LANGUAGES: tuple[str, ...] = ("pt-BR", "en", "es", "ru")
 SUPPORTED_UI_THEMES: tuple[str, ...] = ("system", "light", "dark")
+
+GITHUB_REPO = "MKDV13/handwrite-py"
+GITHUB_RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+GITHUB_RELEASES_WEB_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
+ALLOWED_RELEASE_URL_PREFIX = f"https://github.com/{GITHUB_REPO}"
+UPDATE_CHECK_TIMEOUT_S = 4.0
+
+_SEMVER_RE = re.compile(
+    r"^\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def parse_semver(
+    version: str | None,
+) -> tuple[int, int, int, bool, tuple[tuple[int, int | str], ...]] | None:
+    """Converte versao semantica (com prefixo 'v' e pre-release opcional) em tupla ordenavel."""
+    if not isinstance(version, str) and version is not None:
+        version = str(version)
+    if not version:
+        return None
+    match = _SEMVER_RE.match(version)
+    if not match:
+        return None
+    major = int(match.group(1))
+    minor = int(match.group(2) or 0)
+    patch = int(match.group(3) or 0)
+    prerelease = match.group(4)
+    is_final = prerelease is None
+    if prerelease:
+        pre_parts = tuple(
+            (0, int(part)) if part.isdigit() else (1, part.lower())
+            for part in prerelease.split(".")
+            if part
+        )
+    else:
+        pre_parts = ()
+    return (major, minor, patch, is_final, pre_parts)
+
+
+def is_newer_version(latest: str | None, current: str | None) -> bool:
+    """Retorna True se 'latest' for estritamente mais recente que 'current'."""
+    parsed_latest = parse_semver(latest)
+    parsed_current = parse_semver(current)
+    if parsed_latest is None or parsed_current is None:
+        return False
+    return parsed_latest > parsed_current
+
+
+def _is_allowed_release_url(url: str | None) -> bool:
+    """Valida que a URL pertence estritamente ao repositorio permitido no GitHub."""
+    if not url:
+        return False
+    text = str(url).strip()
+    if not text or any(ch.isspace() for ch in text):
+        return False
+    if not text.startswith(ALLOWED_RELEASE_URL_PREFIX):
+        return False
+    parsed = urlparse(text)
+    if parsed.scheme != "https" or parsed.netloc.lower() != "github.com":
+        return False
+    expected_path = f"/{GITHUB_REPO}"
+    return parsed.path == expected_path or parsed.path.startswith(f"{expected_path}/")
 
 
 def _normalize_ui_language(lang: str | None, *, strict: bool = False) -> str:
@@ -567,8 +636,10 @@ class HandwriteBridge:
             seed = _normalize_seed(prefs.get("seed"), strict=False)
             return _ok(
                 {
+                    "app_version": __version__,
                     "app": {
                         "name": "HandwritePy",
+                        "version": __version__,
                         "schema_version": PROJECT_SCHEMA_VERSION,
                         "base_dir": str(self._base_dir),
                     },
@@ -1238,5 +1309,80 @@ class HandwriteBridge:
                     "message": "Atalho criado com sucesso na Área de Trabalho!",
                 }
             )
+        except Exception as exc:
+            return _err(exc)
+
+    # ------------------------------------------------------------------
+    # Verificacao de atualizacoes (GitHub Releases)
+    # ------------------------------------------------------------------
+    def check_for_updates(self, manual: bool = False) -> dict[str, Any]:
+        """Consulta a ultima Release no GitHub sem bloquear nem lancar excecoes."""
+        current_version = __version__
+        try:
+            req = urllib.request.Request(
+                GITHUB_RELEASES_API_URL,
+                headers={
+                    "User-Agent": f"HandwritePy/{current_version}",
+                    "Accept": "application/vnd.github+json",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=UPDATE_CHECK_TIMEOUT_S) as resp:
+                raw_body = resp.read().decode("utf-8", errors="replace")
+
+            data = json.loads(raw_body)
+            if not isinstance(data, dict):
+                raise ValueError("Resposta invalida da API do GitHub.")
+
+            tag_name = str(data.get("tag_name") or "").strip()
+            if not tag_name:
+                return {
+                    "ok": True,
+                    "has_update": False,
+                    "current_version": current_version,
+                    "latest_version": None,
+                    "release_url": GITHUB_RELEASES_WEB_URL,
+                    "error": None,
+                }
+
+            latest_version = tag_name.lstrip("vV").strip() or tag_name
+            html_url = str(data.get("html_url") or "").strip()
+            release_url = (
+                html_url
+                if _is_allowed_release_url(html_url)
+                else GITHUB_RELEASES_WEB_URL
+            )
+            has_update = is_newer_version(tag_name, current_version)
+            return {
+                "ok": True,
+                "has_update": has_update,
+                "current_version": current_version,
+                "latest_version": latest_version,
+                "release_url": release_url,
+                "error": None,
+            }
+        except urllib.error.HTTPError as exc:
+            err_msg = f"HTTP {exc.code}"
+        except urllib.error.URLError as exc:
+            err_msg = str(exc.reason or exc)
+        except Exception as exc:
+            err_msg = str(exc)
+
+        return {
+            "ok": False,
+            "has_update": False,
+            "current_version": current_version,
+            "latest_version": None,
+            "release_url": GITHUB_RELEASES_WEB_URL,
+            "error": err_msg if manual else None,
+        }
+
+    def open_release_page(self, url: str | None = None) -> dict[str, Any]:
+        """Valida e abre a pagina da Release no navegador padrao."""
+        try:
+            target_url = str(url or "").strip() or GITHUB_RELEASES_WEB_URL
+            if not _is_allowed_release_url(target_url):
+                return _err(f"URL de release nao permitida: {target_url}")
+            webbrowser.open(target_url)
+            return _ok({"url": target_url})
         except Exception as exc:
             return _err(exc)

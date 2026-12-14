@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+__version__ = "1.0.0"
+
 from handwrite.bridge import HandwriteBridge
 from handwrite.extractor import extrair_glifos
 from handwrite.profiles import (
@@ -17,6 +19,7 @@ from handwrite.renderer import parse_hex_color, renderizar_paginas, renderizar_t
 from handwrite.sheets import gerar_folha
 
 __all__ = [
+    "__version__",
     "HandwriteBridge",
     "clone_profile",
     "create_profile",

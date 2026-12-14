@@ -36,6 +36,11 @@
       </div>
 
       <div class="topbar-right">
+        <button id="btn-update-available" class="btn btn-sm btn-update-badge is-hidden" type="button" title="">
+          <span class="update-dot" aria-hidden="true"></span>
+          <span id="update-available-label"></span>
+        </button>
+
         <div class="segmented" role="group" aria-label="Idioma" data-i18n-aria-label="topbar.langAria">
           <button id="btn-lang-pt" class="segmented-btn is-active" type="button" data-lang="pt-BR">PT</button>
           <button id="btn-lang-en" class="segmented-btn" type="button" data-lang="en">EN</button>
@@ -490,6 +495,20 @@
                       <span class="settings-row-desc" data-i18n="settings.shortcutDesc">Cria um atalho do HandwritePy com ícone na Área de Trabalho do Windows.</span>
                     </div>
                     <button id="btn-create-desktop-shortcut" class="btn" type="button" data-i18n="settings.createShortcut">Criar atalho na Área de Trabalho</button>
+                  </div>
+
+                  <div class="settings-row">
+                    <div class="settings-row-info">
+                      <span class="settings-row-title" data-i18n="settings.updatesTitle">Atualizações</span>
+                      <span class="settings-row-desc">
+                        <span id="settings-app-version">v1.0.0</span>
+                        <span id="settings-update-status" class="update-status-inline"></span>
+                      </span>
+                    </div>
+                    <div class="actions-row">
+                      <button id="btn-download-update" class="btn btn-primary is-hidden" type="button" data-i18n="settings.downloadUpdate">Baixar atualização</button>
+                      <button id="btn-check-updates" class="btn" type="button" data-i18n="settings.checkUpdates">Verificar atualizações</button>
+                    </div>
                   </div>
                 </div>
               </div>

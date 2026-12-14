@@ -1,6 +1,6 @@
 # HandwritePy v1.0
 
-[Read in English](README.md)
+[English](README.md) | **Português (PT-BR)** | [Español](README.es.md) | [Русский](README.ru.md)
 
 O **HandwritePy** é uma aplicação desktop que transforma texto digitado e expressões em LaTeX em páginas manuscritas realistas a partir da sua própria caligrafia capturada em folhas-guia A4.
 

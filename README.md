@@ -1,6 +1,6 @@
 # HandwritePy v1.0
 
-[Leia em Português (PT-BR)](README.pt-BR.md)
+**English** | [Português (PT-BR)](README.pt-BR.md) | [Español](README.es.md) | [Русский](README.ru.md)
 
 **HandwritePy** is a desktop application that turns typed text and LaTeX math into natural-looking handwritten pages using your own handwriting captured from printable A4 guide sheets.
 

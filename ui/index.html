@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="system">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HandwritePy</title>
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/app.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">H</span>
+          <span>HandwritePy</span>
+        </div>
+
+        <div class="topbar-divider"></div>
+
+        <div class="project-group">
+          <span id="project-badge" class="project-badge" title="">
+            <span id="project-name-text" data-i18n="topbar.noProject">Sem projeto</span>
+          </span>
+          <button id="btn-open-project" class="btn btn-sm" type="button" data-i18n="topbar.open">Abrir</button>
+          <button id="btn-save-project" class="btn btn-sm" type="button" data-i18n="topbar.save">Salvar</button>
+        </div>
+
+        <div class="topbar-divider"></div>
+
+        <label class="control-inline">
+          <span class="control-inline-label" data-i18n="topbar.profile">Perfil</span>
+          <select id="topbar-profile-select" class="select select-compact"></select>
+        </label>
+      </div>
+
+      <div class="topbar-right">
+        <div class="segmented" role="group" aria-label="Idioma">
+          <button id="btn-lang-pt" class="segmented-btn is-active" type="button" data-lang="pt-BR">PT</button>
+          <button id="btn-lang-en" class="segmented-btn" type="button" data-lang="en">EN</button>
+          <button id="btn-lang-es" class="segmented-btn" type="button" data-lang="es">ES</button>
+          <button id="btn-lang-ru" class="segmented-btn" type="button" data-lang="ru">RU</button>
+        </div>
+
+        <select id="topbar-theme-select" class="select" aria-label="Tema">
+          <option value="system" data-i18n="theme.system">Sistema</option>
+          <option value="light" data-i18n="theme.light">Claro</option>
+          <option value="dark" data-i18n="theme.dark">Escuro</option>
+        </select>
+
+        <button id="btn-export-pdf" class="btn btn-primary" type="button" data-i18n="topbar.exportPdf">Exportar PDF</button>
+      </div>
+    </header>
+
+    <!-- Main Body -->
+    <div class="app-body">
+      <!-- Sidebar Navigation -->
+      <aside class="sidebar">
+        <button class="nav-item is-active" type="button" data-nav="write">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 20h9" />
+            <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+          </svg>
+          <span data-i18n="nav.write">Escrever</span>
+        </button>
+
+        <button class="nav-item" type="button" data-nav="profiles">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 7V4h16v3" />
+            <path d="M9 20h6" />
+            <path d="M12 4v16" />
+          </svg>
+          <span data-i18n="nav.profiles">Minha Caligrafia</span>
+        </button>
+
+        <button class="nav-item" type="button" data-nav="sheets">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <path d="M3 9h18" />
+            <path d="M9 21V9" />
+          </svg>
+          <span data-i18n="nav.sheets">Folha-Guia &amp; Scan</span>
+        </button>
+
+        <button class="nav-item" type="button" data-nav="settings">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          <span data-i18n="nav.settings">Configurações</span>
+        </button>
+      </aside>
+
+      <!-- Workspace Screens -->
+      <main class="workspace">
+        <!-- Screen 1: Escrever -->
+        <section id="view-write" class="view is-active">
+          <div class="write-grid">
+            <!-- Column 1: Controlled Editor -->
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title" data-i18n="write.editorTitle">Editor</h2>
+                <div class="control-inline">
+                  <select id="editor-clean-lang" class="select select-compact" aria-label="Idioma do texto">
+                    <option value="pt">PT-BR</option>
+                    <option value="en">EN</option>
+                    <option value="es">ES</option>
+                    <option value="ru">RU</option>
+                  </select>
+                  <button id="btn-clean-ai" class="btn btn-sm" type="button" data-i18n="write.cleanAi">Limpar texto de IA</button>
+                </div>
+              </div>
+
+              <div class="editor-toolbars">
+                <div class="toolbar-row">
+                  <span class="toolbar-label" data-i18n="write.inkLabel">Caneta:</span>
+                  <button class="color-btn is-active" type="button" data-color="#141414">
+                    <span class="swatch-dot" style="background: #141414;"></span>
+                    <span data-i18n="write.colorBlack">Preta</span>
+                  </button>
+                  <button class="color-btn" type="button" data-color="#1D4ED8">
+                    <span class="swatch-dot" style="background: #1D4ED8;"></span>
+                    <span data-i18n="write.colorBlue">Azul</span>
+                  </button>
+                  <button class="color-btn" type="button" data-color="#B91C1C">
+                    <span class="swatch-dot" style="background: #B91C1C;"></span>
+                    <span data-i18n="write.colorRed">Vermelha</span>
+                  </button>
+
+                  <div class="hex-group">
+                    <span id="hex-swatch" class="hex-preview"></span>
+                    <input id="input-hex" class="input input-hex" type="text" value="#141414" maxlength="7" aria-label="Hex" />
+                    <button id="btn-apply-hex" class="btn btn-sm" type="button" data-i18n="write.applyColor">Aplicar</button>
+                  </div>
+
+                  <button id="btn-clear-colors" class="btn btn-sm btn-ghost" type="button" data-i18n="write.clearColors">Limpar cores</button>
+                </div>
+
+                <div class="toolbar-row">
+                  <span class="toolbar-label">LaTeX:</span>
+                  <button class="latex-chip" type="button" data-latex="frac" data-i18n="write.latexFrac">Fração</button>
+                  <button class="latex-chip" type="button" data-latex="int" data-i18n="write.latexInt">Integral</button>
+                  <button class="latex-chip" type="button" data-latex="sqrt" data-i18n="write.latexSqrt">Raiz</button>
+                  <button class="latex-chip" type="button" data-latex="vec" data-i18n="write.latexVec">Vetor</button>
+                  <button class="latex-chip" type="button" data-latex="block" data-i18n="write.latexBlock">Bloco $$</button>
+                </div>
+              </div>
+
+              <div
+                id="editor-surface"
+                class="editor-surface"
+                contenteditable="true"
+                spellcheck="false"
+                data-placeholder="Digite ou cole seu texto aqui..."
+                data-i18n-placeholder="write.editorPlaceholder"
+              ></div>
+
+              <div class="editor-footer">
+                <span id="editor-stats">0 chars</span>
+                <span data-i18n="write.shortcutsHint">Tab indenta · Ctrl+Z / Ctrl+Y</span>
+              </div>
+            </div>
+
+            <!-- Column 2: Controls -->
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title" data-i18n="write.controlsTitle">Estilo &amp; Papel</h2>
+              </div>
+
+              <div class="controls-body">
+                <div class="control-block">
+                  <label class="control-label" for="select-paper-preset" data-i18n="write.paperLabel">Papel / Pauta</label>
+                  <select id="select-paper-preset" class="select"></select>
+                  <div class="paper-custom-row">
+                    <button id="btn-pick-paper" class="btn btn-sm" type="button" data-i18n="write.pickPaper">Escolher folha...</button>
+                    <span id="paper-custom-name" class="paper-filename"></span>
+                  </div>
+                </div>
+
+                <div class="control-block">
+                  <div class="slider-header">
+                    <label class="control-label" for="slider-scale" data-i18n="write.scaleLabel">Tamanho da letra</label>
+                    <span id="val-scale" class="slider-value">0.68</span>
+                  </div>
+                  <input id="slider-scale" class="range" type="range" min="0.35" max="1.10" step="0.01" value="0.68" />
+                </div>
+
+                <div class="control-block">
+                  <div class="slider-header">
+                    <label class="control-label" for="slider-spacing" data-i18n="write.spacingLabel">Espaçamento</label>
+                    <span id="val-spacing" class="slider-value">0.85</span>
+                  </div>
+                  <input id="slider-spacing" class="range" type="range" min="0.60" max="1.30" step="0.01" value="0.85" />
+                </div>
+
+                <div class="control-block">
+                  <span class="control-label" data-i18n="write.optionsLabel">Opções de renderização</span>
+                  <div class="checkbox-list">
+                    <label class="check-row">
+                      <input id="chk-latex" type="checkbox" checked />
+                      <span data-i18n="write.optLatex">LaTeX (símbolos, frações e vetores)</span>
+                    </label>
+                    <label class="check-row">
+                      <input id="chk-ritmo" type="checkbox" checked />
+                      <span data-i18n="write.optRhythm">Ritmo humano</span>
+                    </label>
+                    <label class="check-row">
+                      <input id="chk-escaneado" type="checkbox" checked />
+                      <span data-i18n="write.optScanned">Modo folha escaneada</span>
+                    </label>
+                    <label class="check-row">
+                      <input id="chk-centralizar" type="checkbox" checked />
+                      <span data-i18n="write.optCenterEq">Centralizar equações em bloco</span>
+                    </label>
+                    <label class="check-row">
+                      <input id="chk-pular-primeira-linha" type="checkbox" />
+                      <span data-i18n="write.optSkipFirstLine">Pular primeira linha das páginas</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Column 3: Multipage Preview -->
+            <div class="panel">
+              <div class="preview-toolbar">
+                <div class="preview-nav">
+                  <button id="btn-prev-page" class="btn btn-sm" type="button" title="Anterior">&lt;</button>
+                  <span id="preview-page-label" class="page-counter">Pág 0 / 0</span>
+                  <button id="btn-next-page" class="btn btn-sm" type="button" title="Próxima">&gt;</button>
+                </div>
+
+                <div class="preview-zoom">
+                  <button id="btn-zoom-out" class="btn btn-sm" type="button">-</button>
+                  <span id="preview-zoom-label" class="zoom-readout">100%</span>
+                  <button id="btn-zoom-in" class="btn btn-sm" type="button">+</button>
+                  <button id="btn-zoom-fit" class="btn btn-sm" type="button" data-i18n="preview.fit">Ajustar à tela</button>
+                  <button id="btn-refresh-preview" class="btn btn-sm btn-primary" type="button" data-i18n="preview.refresh">Atualizar prévia</button>
+                </div>
+              </div>
+
+              <div id="preview-viewport" class="preview-viewport">
+                <div id="preview-stage" class="preview-stage is-hidden">
+                  <img id="preview-img" class="preview-img" alt="Prévia da página" draggable="false" />
+                </div>
+                <div id="preview-empty" class="preview-empty" data-i18n="preview.empty">
+                  Digite um texto no editor e clique em "Atualizar prévia" para visualizar sua caligrafia.
+                </div>
+                <div id="preview-loading" class="preview-loading is-hidden">
+                  <span class="spinner" aria-hidden="true"></span>
+                  <span data-i18n="preview.rendering">Renderizando...</span>
+                </div>
+              </div>
+
+              <div class="preview-footer">
+                <span id="preview-status-time">—</span>
+                <span id="preview-missing-badge" class="badge-warning is-hidden"></span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Screen 2: Minha Caligrafia -->
+        <section id="view-profiles" class="view">
+          <div class="scroll-view">
+            <div class="section-bar">
+              <div class="control-inline">
+                <label class="control-label" for="inspector-profile-select" data-i18n="profiles.selectLabel">Perfil ativo:</label>
+                <select id="inspector-profile-select" class="select"></select>
+                <span id="inspector-readonly-badge" class="readonly-pill is-hidden" data-i18n="profiles.readonly">Somente leitura</span>
+              </div>
+              <button id="btn-new-profile" class="btn btn-primary" type="button" data-i18n="profiles.newProfile">+ Novo Perfil</button>
+            </div>
+
+            <div class="coverage-grid">
+              <div class="coverage-card">
+                <div class="coverage-top">
+                  <span class="coverage-title" data-i18n="profiles.covText">Texto PT-BR</span>
+                  <span id="cov-text-stats" class="coverage-stats">0 / 0 (0%)</span>
+                </div>
+                <div class="progress-track">
+                  <div id="cov-text-bar" class="progress-fill" style="width: 0%;"></div>
+                </div>
+              </div>
+
+              <div class="coverage-card">
+                <div class="coverage-top">
+                  <span class="coverage-title" data-i18n="profiles.covEn">Inglês (EN)</span>
+                  <span id="cov-en-stats" class="coverage-stats">0 / 0 (0%)</span>
+                </div>
+                <div class="progress-track">
+                  <div id="cov-en-bar" class="progress-fill" style="width: 0%;"></div>
+                </div>
+              </div>
+
+              <div class="coverage-card">
+                <div class="coverage-top">
+                  <span class="coverage-title" data-i18n="profiles.covEs">Espanhol (ES)</span>
+                  <span id="cov-es-stats" class="coverage-stats">0 / 0 (0%)</span>
+                </div>
+                <div class="progress-track">
+                  <div id="cov-es-bar" class="progress-fill" style="width: 0%;"></div>
+                </div>
+              </div>
+
+              <div class="coverage-card">
+                <div class="coverage-top">
+                  <span class="coverage-title" data-i18n="profiles.covRu">Russo (RU)</span>
+                  <span id="cov-ru-stats" class="coverage-stats">0 / 0 (0%)</span>
+                </div>
+                <div class="progress-track">
+                  <div id="cov-ru-bar" class="progress-fill" style="width: 0%;"></div>
+                </div>
+              </div>
+
+              <div class="coverage-card">
+                <div class="coverage-top">
+                  <span class="coverage-title" data-i18n="profiles.covMath">Matemática</span>
+                  <span id="cov-math-stats" class="coverage-stats">0 / 0 (0%)</span>
+                </div>
+                <div class="progress-track">
+                  <div id="cov-math-bar" class="progress-fill" style="width: 0%;"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="filter-bar">
+              <input
+                id="inspector-search"
+                class="input search-input"
+                type="search"
+                placeholder="Buscar caractere ou Unicode..."
+                data-i18n-placeholder="profiles.searchPlaceholder"
+              />
+              <div class="segmented" role="group">
+                <button id="filter-all-btn" class="segmented-btn is-active" type="button" data-filter="all" data-i18n="profiles.filterAll">Todos</button>
+                <button id="filter-missing-btn" class="segmented-btn" type="button" data-filter="missing" data-i18n="profiles.filterMissing">Faltando</button>
+              </div>
+            </div>
+
+            <div id="inspector-glyph-grid" class="glyph-grid"></div>
+            <div id="inspector-missing-grid" class="missing-grid is-hidden"></div>
+          </div>
+        </section>
+
+        <!-- Screen 3: Folha-Guia & Scan -->
+        <section id="view-sheets" class="view">
+          <div class="scroll-view">
+            <div class="sheets-grid">
+              <!-- Bloco 1: Gerar Folha-Guia -->
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title" data-i18n="sheets.guideTitle">1. Gerar Folha-Guia A4</h2>
+                </div>
+                <div class="card-body">
+                  <div class="field-row">
+                    <label class="control-label" for="guide-type-select" data-i18n="sheets.guideType">Tipo de folha</label>
+                    <select id="guide-type-select" class="select">
+                      <option value="pt" data-i18n="sheets.typePt">Português (PT-BR)</option>
+                      <option value="en" data-i18n="sheets.typeEn">Inglês (EN)</option>
+                      <option value="es" data-i18n="sheets.typeEs">Espanhol (ES)</option>
+                      <option value="ru" data-i18n="sheets.typeRu">Russo (RU)</option>
+                      <option value="matematica" data-i18n="sheets.typeMath">Matemática e Física</option>
+                    </select>
+                  </div>
+
+                  <div class="field-row">
+                    <label class="control-label" for="guide-variations-input" data-i18n="sheets.variations">Variações por caractere</label>
+                    <input id="guide-variations-input" class="input" type="number" min="1" max="10" value="3" />
+                  </div>
+
+                  <div class="field-row">
+                    <label class="control-label" for="guide-output-dir" data-i18n="sheets.outputDir">Pasta de saída</label>
+                    <div class="path-picker-row">
+                      <input id="guide-output-dir" class="input" type="text" readonly />
+                      <button id="btn-pick-guide-dir" class="btn" type="button" data-i18n="common.choose">Escolher...</button>
+                    </div>
+                  </div>
+
+                  <div class="actions-row">
+                    <button id="btn-generate-guide" class="btn btn-primary" type="button" data-i18n="sheets.generateBtn">Gerar Folha-Guia</button>
+                    <button id="btn-open-guide-pdf" class="btn" type="button" disabled data-i18n="sheets.openPdf">Abrir PDF</button>
+                  </div>
+
+                  <div id="guide-status-box" class="status-box" data-i18n="sheets.guideReady">Pronto para gerar a folha-guia.</div>
+                </div>
+              </div>
+
+              <!-- Bloco 2: Importar Scan -->
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title" data-i18n="sheets.scanTitle">2. Importar Scan e Extrair Glifos</h2>
+                </div>
+                <div class="card-body">
+                  <div class="field-row">
+                    <label class="control-label" data-i18n="sheets.scanFiles">Folha escaneada (PDF ou imagens)</label>
+                    <div class="path-picker-row">
+                      <input id="scan-files-display" class="input" type="text" readonly placeholder="Nenhum arquivo selecionado." data-i18n-placeholder="sheets.noFiles" />
+                      <button id="btn-pick-scan-files" class="btn" type="button" data-i18n="sheets.selectFiles">Selecionar...</button>
+                    </div>
+                  </div>
+
+                  <div class="field-row">
+                    <label class="control-label" for="scan-layout-input" data-i18n="sheets.layoutFile">Arquivo layout.json</label>
+                    <div class="path-picker-row">
+                      <input id="scan-layout-input" class="input" type="text" readonly />
+                      <button id="btn-pick-layout-file" class="btn" type="button" data-i18n="common.choose">Escolher...</button>
+                    </div>
+                  </div>
+
+                  <div class="field-row">
+                    <label class="control-label" for="scan-profile-select" data-i18n="sheets.destProfile">Perfil de destino</label>
+                    <select id="scan-profile-select" class="select"></select>
+                  </div>
+
+                  <label class="check-row">
+                    <input id="chk-accumulate-glyphs" type="checkbox" checked />
+                    <span data-i18n="sheets.accumulate">Acumular variações (manter glifos já existentes)</span>
+                  </label>
+
+                  <div class="actions-row">
+                    <button id="btn-extract-glyphs" class="btn btn-primary" type="button" data-i18n="sheets.extractBtn">Extrair Glifos</button>
+                  </div>
+
+                  <div id="scan-progress-bar" class="indeterminate-bar is-hidden"></div>
+                  <div id="scan-status-box" class="status-box" data-i18n="sheets.scanReady">Selecione um PDF escaneado ou imagens das páginas.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Screen 4: Configurações -->
+        <section id="view-settings" class="view">
+          <div class="scroll-view">
+            <div class="settings-wrap">
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title" data-i18n="settings.title">Configurações</h2>
+                </div>
+                <div class="card-body">
+                  <div class="settings-row">
+                    <div class="settings-row-info">
+                      <span class="settings-row-title" data-i18n="settings.languageTitle">Idioma</span>
+                      <span class="settings-row-desc" data-i18n="settings.languageDesc">Define o idioma da interface do aplicativo.</span>
+                    </div>
+                    <select id="settings-language-select" class="select">
+                      <option value="pt-BR">Português (PT-BR)</option>
+                      <option value="en">English (EN)</option>
+                      <option value="es">Español (ES)</option>
+                      <option value="ru">Русский (RU)</option>
+                    </select>
+                  </div>
+
+                  <div class="settings-row">
+                    <div class="settings-row-info">
+                      <span class="settings-row-title" data-i18n="settings.themeTitle">Tema</span>
+                      <span class="settings-row-desc" data-i18n="settings.themeDesc">Escolha entre o tema do sistema, claro ou escuro.</span>
+                    </div>
+                    <select id="settings-theme-select" class="select">
+                      <option value="system" data-i18n="theme.system">Sistema</option>
+                      <option value="light" data-i18n="theme.light">Claro</option>
+                      <option value="dark" data-i18n="theme.dark">Escuro</option>
+                    </select>
+                  </div>
+
+                  <div class="settings-row">
+                    <div class="settings-row-info">
+                      <span class="settings-row-title" data-i18n="settings.seedTitle">Seed de aleatoriedade (opcional)</span>
+                      <span class="settings-row-desc" data-i18n="settings.seedDesc">Informe um número inteiro para resultados reproduzíveis ou deixe vazio para aleatório.</span>
+                    </div>
+                    <input id="settings-seed-input" class="input" type="text" placeholder="Aleatório" data-i18n-placeholder="settings.seedPlaceholder" style="width: 140px;" />
+                  </div>
+
+                  <div class="settings-row">
+                    <div class="settings-row-info">
+                      <span class="settings-row-title" data-i18n="settings.foldersTitle">Pastas do sistema</span>
+                      <span class="settings-row-desc" data-i18n="settings.foldersDesc">Abra rapidamente o diretório do aplicativo ou dos perfis salvos.</span>
+                    </div>
+                    <div class="actions-row">
+                      <button id="btn-open-app-dir" class="btn" type="button" data-i18n="settings.openAppDir">Pasta do app</button>
+                      <button id="btn-open-profiles-dir" class="btn" type="button" data-i18n="settings.openProfilesDir">Pasta de perfis</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Modal: Novo Perfil -->
+  <div id="modal-new-profile" class="modal-backdrop is-hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3 class="modal-title" data-i18n="modals.newProfileTitle">Criar novo perfil</h3>
+      <div class="field-row">
+        <label class="control-label" for="input-new-profile-name" data-i18n="modals.profileName">Nome do perfil</label>
+        <input id="input-new-profile-name" class="input" type="text" placeholder="Ex.: Caderno de Cálculo" data-i18n-placeholder="modals.profileNamePlaceholder" />
+      </div>
+      <div class="field-row">
+        <label class="control-label" for="select-clone-profile" data-i18n="modals.cloneFrom">Copiar glifos de (opcional)</label>
+        <select id="select-clone-profile" class="select"></select>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-cancel-new-profile" class="btn" type="button" data-i18n="common.cancel">Cancelar</button>
+        <button id="btn-confirm-new-profile" class="btn btn-primary" type="button" data-i18n="common.create">Criar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Confirmação -->
+  <div id="modal-confirm" class="modal-backdrop is-hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3 id="modal-confirm-title" class="modal-title">Confirmar</h3>
+      <p id="modal-confirm-message" style="margin: 0; color: var(--text-secondary);"></p>
+      <div class="modal-actions">
+        <button id="btn-confirm-no" class="btn" type="button" data-i18n="common.cancel">Cancelar</button>
+        <button id="btn-confirm-yes" class="btn btn-primary" type="button" data-i18n="common.confirm">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

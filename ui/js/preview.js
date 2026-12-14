@@ -1,0 +1,240 @@
+import { t } from "./i18n.js";
+
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 3.0;
+const ZOOM_STEP = 0.15;
+
+export function createPreview({
+  viewportEl,
+  stageEl,
+  imgEl,
+  emptyEl,
+  loadingEl,
+  pageLabelEl,
+  prevBtn,
+  nextBtn,
+  zoomOutBtn,
+  zoomInBtn,
+  zoomLabelEl,
+  fitBtn,
+  refreshBtn,
+  statusTimeEl,
+  missingBadgeEl,
+  onRefresh,
+}) {
+  let pages = [];
+  let currentIndex = 0;
+  let zoom = 1.0;
+  let fitScale = 1.0;
+  let panX = 0;
+  let panY = 0;
+  let isDragging = false;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let dragOriginPanX = 0;
+  let dragOriginPanY = 0;
+  let lastElapsedMs = null;
+  let lastMissing = [];
+
+  function clampZoom(val) {
+    return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, val));
+  }
+
+  function updateTransform() {
+    stageEl.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+    zoomLabelEl.textContent = `${Math.round(zoom * 100)}%`;
+
+    const imgW = (imgEl.naturalWidth || 0) * zoom;
+    const imgH = (imgEl.naturalHeight || 0) * zoom;
+    const overflows =
+      pages.length > 0 &&
+      (imgW > viewportEl.clientWidth + 4 || imgH > viewportEl.clientHeight + 4);
+    viewportEl.classList.toggle("is-pannable", overflows);
+  }
+
+  function fitToViewport() {
+    if (!imgEl.naturalWidth || !imgEl.naturalHeight) return;
+    const pad = 28;
+    const availW = Math.max(120, viewportEl.clientWidth - pad);
+    const availH = Math.max(120, viewportEl.clientHeight - pad);
+    const ratio = Math.min(availW / imgEl.naturalWidth, availH / imgEl.naturalHeight);
+    fitScale = clampZoom(ratio);
+    zoom = fitScale;
+    panX = 0;
+    panY = 0;
+    updateTransform();
+  }
+
+  function renderPage() {
+    const total = pages.length;
+    if (total === 0) {
+      stageEl.classList.add("is-hidden");
+      emptyEl.classList.remove("is-hidden");
+      pageLabelEl.textContent = t("preview.pageCounter", { current: 0, total: 0 });
+      prevBtn.disabled = true;
+      nextBtn.disabled = true;
+      viewportEl.classList.remove("is-pannable");
+      return;
+    }
+
+    currentIndex = Math.max(0, Math.min(currentIndex, total - 1));
+    emptyEl.classList.add("is-hidden");
+    stageEl.classList.remove("is-hidden");
+
+    const src = pages[currentIndex];
+    if (imgEl.src !== src) {
+      imgEl.onload = () => {
+        fitToViewport();
+      };
+      imgEl.src = src;
+    } else {
+      updateTransform();
+    }
+
+    pageLabelEl.textContent = t("preview.pageCounter", {
+      current: currentIndex + 1,
+      total,
+    });
+    prevBtn.disabled = currentIndex <= 0;
+    nextBtn.disabled = currentIndex >= total - 1;
+  }
+
+  function updateFooter() {
+    statusTimeEl.textContent =
+      lastElapsedMs !== null
+        ? t("preview.elapsed", { ms: Math.round(lastElapsedMs) })
+        : "—";
+
+    if (lastMissing.length > 0) {
+      const sample = lastMissing.slice(0, 8).join(" ");
+      const suffix = lastMissing.length > 8 ? "…" : "";
+      missingBadgeEl.textContent = t("preview.missingChars", {
+        count: lastMissing.length,
+        chars: `${sample}${suffix}`,
+      });
+      missingBadgeEl.title = lastMissing.join(" ");
+      missingBadgeEl.classList.remove("is-hidden");
+    } else {
+      missingBadgeEl.classList.add("is-hidden");
+    }
+  }
+
+  function setLoading(loading) {
+    loadingEl.classList.toggle("is-hidden", !loading);
+    refreshBtn.disabled = loading;
+  }
+
+  function setResult(result) {
+    pages = Array.isArray(result?.pages) ? result.pages : [];
+    currentIndex = 0;
+    lastElapsedMs =
+      typeof result?.elapsed_ms === "number" ? result.elapsed_ms : null;
+    lastMissing = Array.isArray(result?.ausentes) ? result.ausentes : [];
+    renderPage();
+    updateFooter();
+  }
+
+  function clear(message = null) {
+    pages = [];
+    currentIndex = 0;
+    lastElapsedMs = null;
+    lastMissing = [];
+    if (message) {
+      emptyEl.textContent = message;
+    } else {
+      emptyEl.textContent = t("preview.empty");
+    }
+    renderPage();
+    updateFooter();
+  }
+
+  function setZoom(nextZoom) {
+    if (pages.length === 0) return;
+    zoom = clampZoom(nextZoom);
+    if (zoom <= fitScale * 1.02) {
+      panX = 0;
+      panY = 0;
+    }
+    updateTransform();
+  }
+
+  // Controls
+  prevBtn.addEventListener("click", () => {
+    if (currentIndex > 0) {
+      currentIndex -= 1;
+      renderPage();
+    }
+  });
+
+  nextBtn.addEventListener("click", () => {
+    if (currentIndex < pages.length - 1) {
+      currentIndex += 1;
+      renderPage();
+    }
+  });
+
+  zoomOutBtn.addEventListener("click", () => setZoom(zoom - ZOOM_STEP));
+  zoomInBtn.addEventListener("click", () => setZoom(zoom + ZOOM_STEP));
+  fitBtn.addEventListener("click", () => fitToViewport());
+  refreshBtn.addEventListener("click", () => onRefresh?.());
+
+  // Ctrl + mouse wheel zoom
+  viewportEl.addEventListener(
+    "wheel",
+    (e) => {
+      if (!e.ctrlKey || pages.length === 0) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP;
+      setZoom(zoom + delta);
+    },
+    { passive: false }
+  );
+
+  // Drag to pan when zoomed
+  viewportEl.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || pages.length === 0) return;
+    if (!viewportEl.classList.contains("is-pannable")) return;
+    isDragging = true;
+    dragStartX = e.clientX;
+    dragStartY = e.clientY;
+    dragOriginPanX = panX;
+    dragOriginPanY = panY;
+    viewportEl.classList.add("is-dragging");
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    if (!isDragging) return;
+    panX = dragOriginPanX + (e.clientX - dragStartX);
+    panY = dragOriginPanY + (e.clientY - dragStartY);
+    updateTransform();
+  });
+
+  window.addEventListener("mouseup", () => {
+    if (!isDragging) return;
+    isDragging = false;
+    viewportEl.classList.remove("is-dragging");
+  });
+
+  window.addEventListener("resize", () => {
+    if (pages.length > 0 && Math.abs(zoom - fitScale) < 0.03) {
+      fitToViewport();
+    }
+  });
+
+  return {
+    setLoading,
+    setResult,
+    clear,
+    fitToViewport,
+    refreshLabels: () => {
+      if (pages.length === 0) {
+        emptyEl.textContent = t("preview.empty");
+      }
+      pageLabelEl.textContent = t("preview.pageCounter", {
+        current: pages.length > 0 ? currentIndex + 1 : 0,
+        total: pages.length,
+      });
+      updateFooter();
+    },
+  };
+}

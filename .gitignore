@@ -1,0 +1,48 @@
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python cache & artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# PyInstaller & build outputs
+build/
+dist/
+*.spec
+
+# Privacy: personal handwriting profiles, generated outputs, and projects
+glifos/
+perfis/
+saida/
+*.hwpy
+
+# Scans, temporary files, and personal documents
+fotos/
+scans/
+entrada.txt
+*.pdf
+/*.png
+/*.jpg
+/*.jpeg
+/*.webp
+/*.tif
+/*.tiff
+/*.bmp
+*.tmp
+*.bak
+*.log
+*.swp
+.DS_Store
+Thumbs.db
+
+# Keep built-in Demo profile tracked
+!assets/demo_profile/
+!assets/demo_profile/**

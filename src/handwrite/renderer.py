@@ -1,0 +1,1828 @@
+"""Renderizador de texto UTF-8 com glifos extraidos em paginas A4 (PNG e PDF)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import statistics
+import warnings
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+from PIL import Image
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen.canvas import Canvas
+
+from handwrite.latex import (
+    FractionToken,
+    RenderItem,
+    RenderToken,
+    SqrtToken,
+    TallOpToken,
+    _ESCALA_FRACAO,
+    _ESCALA_OPERADOR_ALTO,
+    _eh_escapado_stream,
+    tokenizar_latex_paragrafo,
+)
+from handwrite.paper import (
+    ESCALA_PAUTA_REF,
+    MARGIN_BOTTOM_PX,
+    MARGIN_LEFT_PX,
+    MARGIN_RIGHT_PX,
+    MARGIN_TOP_PX,
+    PAGE_H_PX,
+    PAGE_W_PX,
+    _carregar_fundo_personalizado,
+    _criar_pagina_a4,
+)
+from handwrite.scanner import _finalizar_pagina_escaneada
+
+ALPHA_GAIN_LUT = [
+    0 if v == 0 else min(255, int(round(((v / 255.0) ** 0.78) * 1.15 * 255.0)))
+    for v in range(256)
+]
+
+
+def parse_hex_color(cor_hex: str) -> tuple[int, int, int]:
+    """Converte cor hexadecimal (#RGB ou #RRGGBB) para tupla RGB."""
+    s = cor_hex.strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(ch * 2 for ch in s)
+    if len(s) != 6:
+        raise ValueError(f"Cor hexadecimal invalida: {cor_hex!r}")
+    try:
+        return int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+    except ValueError as exc:
+        raise ValueError(f"Cor hexadecimal invalida: {cor_hex!r}") from exc
+
+
+def _carregar_glifos(
+    glifos_dir: Path,
+) -> tuple[dict[str, Any], dict[str, list[tuple[dict[str, Any], Image.Image]]]]:
+    """Carrega metadados.json e canais alfa dos glifos em memoria."""
+    meta_path = glifos_dir / "metadados.json"
+    if not meta_path.is_file():
+        raise FileNotFoundError(f"Arquivo metadados.json nao encontrado em: {glifos_dir}")
+
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    cache: dict[str, list[tuple[dict[str, Any], Image.Image]]] = {}
+    for ch, variacoes in meta.get("glifos", {}).items():
+        lista: list[tuple[dict[str, Any], Image.Image]] = []
+        for item in variacoes:
+            img_path = glifos_dir / item["arquivo"]
+            if not img_path.is_file():
+                continue
+            with Image.open(img_path) as im:
+                alpha = im.convert("RGBA").getchannel("A")
+                alpha.load()
+            lista.append((item, alpha))
+        if lista:
+            cache[ch] = lista
+    return meta, cache
+
+
+def _compor_glifo(
+    pagina: Image.Image,
+    glifo_rgba: Image.Image,
+    dest_x: int,
+    dest_y: int,
+) -> None:
+    """Compoe um glifo RGBA na pagina respeitando os limites da imagem."""
+    pw, ph = pagina.size
+    gw, gh = glifo_rgba.size
+
+    x0 = max(0, dest_x)
+    y0 = max(0, dest_y)
+    x1 = min(pw, dest_x + gw)
+    y1 = min(ph, dest_y + gh)
+    if x0 >= x1 or y0 >= y1:
+        return
+
+    crop_box = (x0 - dest_x, y0 - dest_y, x1 - dest_x, y1 - dest_y)
+    patch = glifo_rgba.crop(crop_box)
+    bg_patch = pagina.crop((x0, y0, x1, y1))
+    composited = Image.alpha_composite(bg_patch, patch)
+    pagina.paste(composited, (x0, y0))
+
+
+def _estimar_largura_char(
+    ch: str,
+    cache: dict[str, list[tuple[dict[str, Any], Image.Image]]],
+    escala: float,
+    space_w: float,
+    fallback_w: float,
+    base_tracking: float,
+) -> float:
+    """Estima avanco horizontal medio de um caractere para quebra de linha."""
+    if ch == " ":
+        return space_w
+    if ch in cache:
+        larguras = [item["largura"] for item, _ in cache[ch]]
+        return statistics.median(larguras) * escala + base_tracking
+    return fallback_w + base_tracking
+
+
+def _quebrar_paragrafo(
+    paragrafo: str,
+    max_width: float,
+    cache: dict[str, list[tuple[dict[str, Any], Image.Image]]],
+    escala: float,
+    space_w: float,
+    fallback_w: float,
+    base_tracking: float,
+) -> list[str]:
+    """Quebra um paragrafo em linhas respeitando a largura maxima disponivel."""
+    paragrafo = paragrafo.replace("\t", "    ")
+    if not paragrafo:
+        return [""]
+
+    tokens = paragrafo.split(" ")
+    linhas: list[str] = []
+    linha_atual = ""
+    largura_atual = 0.0
+
+    for idx, palavra in enumerate(tokens):
+        largura_palavra = sum(
+            _estimar_largura_char(c, cache, escala, space_w, fallback_w, base_tracking)
+            for c in palavra
+        )
+        prefixo_espaco = space_w if idx > 0 and linha_atual else 0.0
+
+        if linha_atual and (largura_atual + prefixo_espaco + largura_palavra <= max_width):
+            linha_atual += " " + palavra
+            largura_atual += prefixo_espaco + largura_palavra
+            continue
+
+        if linha_atual:
+            linhas.append(linha_atual)
+            linha_atual = ""
+            largura_atual = 0.0
+
+        if largura_palavra <= max_width:
+            linha_atual = palavra
+            largura_atual = largura_palavra
+        else:
+            # Palavra maior que a largura util: quebra caractere a caractere
+            for c in palavra:
+                cw = _estimar_largura_char(
+                    c, cache, escala, space_w, fallback_w, base_tracking
+                )
+                if linha_atual and (largura_atual + cw > max_width):
+                    linhas.append(linha_atual)
+                    linha_atual = c
+                    largura_atual = cw
+                else:
+                    linha_atual += c
+                    largura_atual += cw
+
+    if linha_atual or not linhas:
+        linhas.append(linha_atual)
+    return linhas
+
+
+def _normalizar_segmentos_em_paragrafos(
+    texto: str | list[tuple[str, str]],
+    cor_padrao: str,
+    segmentos: list[tuple[str, str]] | None = None,
+) -> list[list[tuple[str, tuple[int, int, int]]]]:
+    """Converte texto simples ou segmentos coloridos em paragrafos de (char, rgb)."""
+    default_rgb = parse_hex_color(cor_padrao)
+
+    if segmentos is not None:
+        brutos = segmentos
+    elif not isinstance(texto, str):
+        brutos = texto
+    else:
+        brutos = [(texto, cor_padrao)]
+
+    cores_cache: dict[str, tuple[int, int, int]] = {}
+    paragrafos: list[list[tuple[str, tuple[int, int, int]]]] = [[]]
+    prev_was_cr = False
+    inicio_paragrafo = True
+
+    for trecho, seg_cor in brutos:
+        if not trecho:
+            continue
+        if seg_cor is None or not str(seg_cor).strip():
+            seg_rgb = default_rgb
+        else:
+            chave = str(seg_cor).strip()
+            if chave not in cores_cache:
+                cores_cache[chave] = parse_hex_color(chave)
+            seg_rgb = cores_cache[chave]
+
+        for ch in trecho:
+            if ch == "\r":
+                paragrafos.append([])
+                prev_was_cr = True
+                inicio_paragrafo = True
+                continue
+            if ch == "\n":
+                if prev_was_cr:
+                    prev_was_cr = False
+                    continue
+                paragrafos.append([])
+                inicio_paragrafo = True
+                continue
+            prev_was_cr = False
+
+            if ch == "\t":
+                if inicio_paragrafo:
+                    paragrafos[-1].append(("\t", seg_rgb))
+                else:
+                    paragrafos[-1].extend([(" ", seg_rgb)] * 4)
+            else:
+                if ch != " ":
+                    inicio_paragrafo = False
+                paragrafos[-1].append((ch, seg_rgb))
+
+    return paragrafos
+
+
+def _quebrar_paragrafo_colorido(
+    paragrafo: list[tuple[str, tuple[int, int, int]]],
+    max_width: float,
+    cache: dict[str, list[tuple[dict[str, Any], Image.Image]]],
+    escala: float,
+    space_w: float,
+    fallback_w: float,
+    base_tracking: float,
+    default_rgb: tuple[int, int, int],
+) -> list[list[tuple[str, tuple[int, int, int]]]]:
+    """Quebra um paragrafo colorido em linhas preservando cor por caractere."""
+    if not paragrafo:
+        return [[]]
+
+    tokens: list[list[tuple[str, tuple[int, int, int]]]] = []
+    atual: list[tuple[str, tuple[int, int, int]]] = []
+    for item in paragrafo:
+        if item[0] == " ":
+            tokens.append(atual)
+            atual = []
+        else:
+            atual.append(item)
+    tokens.append(atual)
+
+    linhas: list[list[tuple[str, tuple[int, int, int]]]] = []
+    linha_atual: list[tuple[str, tuple[int, int, int]]] = []
+    largura_atual = 0.0
+
+    for idx, palavra in enumerate(tokens):
+        largura_palavra = sum(
+            _estimar_largura_char(c, cache, escala, space_w, fallback_w, base_tracking)
+            for c, _ in palavra
+        )
+        prefixo_espaco = space_w if idx > 0 and linha_atual else 0.0
+
+        if linha_atual and (largura_atual + prefixo_espaco + largura_palavra <= max_width):
+            linha_atual.append((" ", default_rgb))
+            linha_atual.extend(palavra)
+            largura_atual += prefixo_espaco + largura_palavra
+            continue
+
+        if linha_atual:
+            linhas.append(linha_atual)
+            linha_atual = []
+            largura_atual = 0.0
+
+        if largura_palavra <= max_width:
+            linha_atual = list(palavra)
+            largura_atual = largura_palavra
+        else:
+            # Palavra maior que a largura util: quebra caractere a caractere
+            for item in palavra:
+                cw = _estimar_largura_char(
+                    item[0], cache, escala, space_w, fallback_w, base_tracking
+                )
+                if linha_atual and (largura_atual + cw > max_width):
+                    linhas.append(linha_atual)
+                    linha_atual = [item]
+                    largura_atual = cw
+                else:
+                    linha_atual.append(item)
+                    largura_atual += cw
+
+    if linha_atual or not linhas:
+        linhas.append(linha_atual)
+    return linhas
+
+
+def _normalizar_segmentos_em_blocos(
+    texto: str | list[tuple[str, str]],
+    cor_padrao: str,
+    segmentos: list[tuple[str, str]] | None = None,
+    latex: bool = True,
+) -> list[tuple[bool, list[tuple[str, tuple[int, int, int]]]]]:
+    """Converte texto/segmentos em lista de (eh_bloco_equacao, itens[(char, rgb)])."""
+    if not latex:
+        return [
+            (False, p)
+            for p in _normalizar_segmentos_em_paragrafos(texto, cor_padrao, segmentos)
+        ]
+
+    default_rgb = parse_hex_color(cor_padrao)
+    if segmentos is not None:
+        brutos = segmentos
+    elif not isinstance(texto, str):
+        brutos = texto
+    else:
+        brutos = [(texto, cor_padrao)]
+
+    cores_cache: dict[str, tuple[int, int, int]] = {}
+    stream: list[tuple[str, tuple[int, int, int]]] = []
+    prev_was_cr = False
+    inicio_paragrafo = True
+
+    for trecho, seg_cor in brutos:
+        if not trecho:
+            continue
+        if seg_cor is None or not str(seg_cor).strip():
+            seg_rgb = default_rgb
+        else:
+            chave = str(seg_cor).strip()
+            if chave not in cores_cache:
+                cores_cache[chave] = parse_hex_color(chave)
+            seg_rgb = cores_cache[chave]
+
+        for ch in trecho:
+            if ch == "\r":
+                stream.append(("\n", seg_rgb))
+                prev_was_cr = True
+                inicio_paragrafo = True
+                continue
+            if ch == "\n":
+                if prev_was_cr:
+                    prev_was_cr = False
+                    continue
+                stream.append(("\n", seg_rgb))
+                inicio_paragrafo = True
+                continue
+            prev_was_cr = False
+
+            if ch == "\t":
+                if inicio_paragrafo:
+                    stream.append(("\t", seg_rgb))
+                else:
+                    stream.extend([(" ", seg_rgb)] * 4)
+            else:
+                if ch != " ":
+                    inicio_paragrafo = False
+                stream.append((ch, seg_rgb))
+
+    blocos: list[tuple[bool, list[tuple[str, tuple[int, int, int]]]]] = []
+    inline_buf: list[tuple[str, tuple[int, int, int]]] = []
+
+    def _flush_inline(antes_de_bloco: bool = False) -> None:
+        nonlocal inline_buf
+        if antes_de_bloco:
+            while inline_buf and inline_buf[-1][0] in (" ", "\t"):
+                inline_buf.pop()
+            if inline_buf and inline_buf[-1][0] == "\n":
+                inline_buf.pop()
+            if not inline_buf:
+                return
+        linha_atual: list[tuple[str, tuple[int, int, int]]] = []
+        for item in inline_buf:
+            if item[0] == "\n":
+                blocos.append((False, linha_atual))
+                linha_atual = []
+            else:
+                linha_atual.append(item)
+        blocos.append((False, linha_atual))
+        inline_buf = []
+
+    n = len(stream)
+    i = 0
+    while i < n:
+        ch = stream[i][0]
+        if not _eh_escapado_stream(stream, i):
+            close_pos: int | None = None
+            if ch == "$" and i + 1 < n and stream[i + 1][0] == "$":
+                j = i + 2
+                while j + 1 < n:
+                    if (
+                        stream[j][0] == "$"
+                        and stream[j + 1][0] == "$"
+                        and not _eh_escapado_stream(stream, j)
+                    ):
+                        close_pos = j
+                        break
+                    j += 1
+            elif ch == "\\" and i + 1 < n and stream[i + 1][0] == "[":
+                j = i + 2
+                while j + 1 < n:
+                    if (
+                        stream[j][0] == "\\"
+                        and stream[j + 1][0] == "]"
+                        and not _eh_escapado_stream(stream, j)
+                    ):
+                        close_pos = j
+                        break
+                    j += 1
+
+            if close_pos is not None:
+                _flush_inline(antes_de_bloco=True)
+                inner = [
+                    (" ", item[1]) if item[0] in ("\n", "\t") else item
+                    for item in stream[i + 2 : close_pos]
+                ]
+                while inner and inner[0][0] == " ":
+                    inner.pop(0)
+                while inner and inner[-1][0] == " ":
+                    inner.pop()
+                if inner:
+                    blocos.append((True, inner))
+                i = close_pos + 2
+                while i < n and stream[i][0] == " ":
+                    i += 1
+                if i < n and stream[i][0] == "\n":
+                    i += 1
+                continue
+
+        inline_buf.append(stream[i])
+        i += 1
+
+    if inline_buf or not blocos:
+        _flush_inline(antes_de_bloco=False)
+
+    return blocos
+
+
+def _resolver_char_token(
+    token: RenderToken,
+    cache: dict[str, list[tuple[dict[str, Any], Image.Image]]],
+) -> str:
+    """Retorna o caractere do glifo (usando fallback_char se necessario)."""
+    if token.char in cache:
+        return token.char
+    if token.fallback_char is not None and token.fallback_char in cache:
+        return token.fallback_char
+    return token.char
+
+
+def _estimar_largura_token(
+    token: RenderItem,
+    cache: dict[str, list[tuple[dict[str, Any], Image.Image]]],
+    escala: float,
+    space_w: float,
+    fallback_w: float,
+    base_tracking: float,
+) -> float:
+    """Estima avanco horizontal medio de um RenderItem para quebra de linha."""
+    if isinstance(token, TallOpToken):
+        op_escala = escala * _ESCALA_OPERADOR_ALTO
+        if token.char in cache:
+            larguras = [item["largura"] for item, _ in cache[token.char]]
+            op_w = statistics.median(larguras) * op_escala
+        else:
+            op_w = fallback_w * _ESCALA_OPERADOR_ALTO
+        sub_w = sum(
+            _estimar_largura_token(t, cache, escala, space_w, fallback_w, base_tracking)
+            for t in token.sub
+        )
+        sup_w = sum(
+            _estimar_largura_token(t, cache, escala, space_w, fallback_w, base_tracking)
+            for t in token.sup
+        )
+        return op_w + max(sub_w, sup_w) + base_tracking
+
+    if isinstance(token, FractionToken):
+        escala_frac = escala * _ESCALA_FRACAO
+        space_frac = space_w * _ESCALA_FRACAO
+        fallback_frac = fallback_w * _ESCALA_FRACAO
+        tracking_frac = base_tracking * _ESCALA_FRACAO
+        num_w = sum(
+            _estimar_largura_token(
+                t, cache, escala_frac, space_frac, fallback_frac, tracking_frac
+            )
+            for t in token.numerador
+        )
+        den_w = sum(
+            _estimar_largura_token(
+                t, cache, escala_frac, space_frac, fallback_frac, tracking_frac
+            )
+            for t in token.denominador
+        )
+        pad_bar = max(6.0, fallback_w * 0.20)
+        return max(num_w, den_w, fallback_w * 0.9) + 2.0 * pad_bar + base_tracking
+
+    if isinstance(token, SqrtToken):
+        is_script = token.modo in ("sup", "sub")
+        mult = 0.60 if is_script else 1.0
+        escala_s = escala * mult
+        space_s = space_w * mult
+        fallback_s = fallback_w * mult
+        tracking_s = base_tracking * (0.65 if is_script else 1.0)
+        if "√" in cache:
+            larguras = [item["largura"] for item, _ in cache["√"]]
+            rad_w = statistics.median(larguras) * escala_s
+        else:
+            rad_w = fallback_s
+        inner_w = sum(
+            _estimar_largura_token(
+                t, cache, escala_s, space_s, fallback_s, tracking_s
+            )
+            for t in token.conteudo
+        )
+        return rad_w + inner_w + max(8.0, fallback_s * 0.35) + tracking_s + 10.0 * (0.6 if is_script else 1.0)
+
+    is_script = token.modo in ("sup", "sub")
+    mult = token.escala_mult * (0.60 if is_script else 1.0)
+    escala_tok = escala * mult
+    tracking_tok = base_tracking * (0.65 if is_script else token.escala_mult)
+    if token.char == "\t":
+        return space_w * 4.5 * mult
+    if token.char == " ":
+        return space_w * mult
+    ch_eff = _resolver_char_token(token, cache)
+    if ch_eff in cache:
+        larguras = [item["largura"] for item, _ in cache[ch_eff]]
+        return statistics.median(larguras) * escala_tok + tracking_tok
+    fallback_tok = fallback_w * mult
+    return fallback_tok + tracking_tok
+
+
+def _quebrar_paragrafo_tokens(
+    paragrafo: list[RenderItem],
+    max_width: float,
+    cache: dict[str, list[tuple[dict[str, Any], Image.Image]]],
+    escala: float,
+    space_w: float,
+    fallback_w: float,
+    base_tracking: float,
+    default_rgb: tuple[int, int, int],
+    recuo: list[RenderItem] | tuple[RenderItem, ...] = (),
+    tab_w: float | None = None,
+) -> list[list[RenderItem]]:
+    """Quebra um paragrafo de RenderItems em linhas preservando cor, modo e blocos."""
+    if not paragrafo:
+        return [[]]
+
+    tab_eff = (4.0 * space_w) if tab_w is None else tab_w
+    recuo_w = min(
+        sum(
+            tab_eff if isinstance(t, RenderToken) and t.char == "\t" else space_w
+            for t in recuo
+        ),
+        max_width * 0.5,
+    )
+
+    palavras: list[list[RenderItem]] = []
+    atual: list[RenderItem] = []
+    for tok in paragrafo:
+        if isinstance(tok, RenderToken) and tok.char == " " and tok.modo == "normal":
+            palavras.append(atual)
+            atual = []
+        else:
+            atual.append(tok)
+    palavras.append(atual)
+
+    linhas: list[list[RenderItem]] = []
+    linha_atual: list[RenderItem] = []
+    largura_atual = 0.0
+
+    for idx, palavra in enumerate(palavras):
+        limite = max_width - (recuo_w if not linhas else 0.0)
+        largura_palavra = sum(
+            _estimar_largura_token(
+                tok, cache, escala, space_w, fallback_w, base_tracking
+            )
+            for tok in palavra
+        )
+        prefixo_espaco = space_w if idx > 0 and linha_atual else 0.0
+
+        if linha_atual and (largura_atual + prefixo_espaco + largura_palavra <= limite):
+            linha_atual.append(RenderToken(" ", default_rgb))
+            linha_atual.extend(palavra)
+            largura_atual += prefixo_espaco + largura_palavra
+            continue
+
+        if linha_atual:
+            linhas.append(linha_atual)
+            linha_atual = []
+            largura_atual = 0.0
+            limite = max_width
+
+        if largura_palavra <= limite:
+            linha_atual = list(palavra)
+            largura_atual = largura_palavra
+        else:
+            for tok in palavra:
+                cw = _estimar_largura_token(
+                    tok, cache, escala, space_w, fallback_w, base_tracking
+                )
+                limite_char = max_width - (recuo_w if not linhas else 0.0)
+                if linha_atual and (largura_atual + cw > limite_char):
+                    linhas.append(linha_atual)
+                    linha_atual = [tok]
+                    largura_atual = cw
+                else:
+                    linha_atual.append(tok)
+                    largura_atual += cw
+
+    if linha_atual or not linhas:
+        linhas.append(linha_atual)
+    if recuo:
+        linhas[0] = list(recuo) + linhas[0]
+    return linhas
+
+
+def _espessura_traco(escala: float) -> float:
+    """Espessura base de traco de caneta esferografica proporcional a escala."""
+    return max(2.6, 4.8 * escala)
+
+
+def _criar_patch_barra_fracao(
+    largura_util: float,
+    rgb: tuple[int, int, int],
+    escala: float,
+    rng: random.Random,
+    pressao: float = 1.0,
+) -> tuple[Image.Image, float, float]:
+    """Cria patch RGBA vetorizado da barra de fracao relativo a (x0, eixo_y)."""
+    span = max(8, int(math.ceil(largura_util)))
+    pad_x = 2
+    largura = span + 2 * pad_x
+    espessura = _espessura_traco(escala)
+    altura_patch = max(14, int(math.ceil(espessura * 4.5)))
+    cy = altura_patch / 2.0
+
+    inclinacao = rng.uniform(-0.7, 0.7)
+    fase1 = rng.uniform(0.0, math.tau)
+    fase2 = rng.uniform(0.0, math.tau)
+    freq1 = rng.uniform(0.05, 0.09)
+    freq2 = rng.uniform(0.14, 0.22)
+    amp1 = min(1.0, 1.15 * escala)
+    amp2 = min(0.45, 0.55 * escala)
+
+    xs = np.arange(span, dtype=np.float32)
+    t = xs / max(1.0, float(span - 1))
+    y_center = (
+        cy
+        + (t - 0.5) * inclinacao
+        + amp1 * np.sin(xs * freq1 + fase1)
+        + amp2 * np.sin(xs * freq2 + fase2)
+    )
+    if span > 16:
+        taper = np.minimum(1.0, np.minimum(t / 0.06, (1.0 - t) / 0.06))
+    else:
+        taper = np.ones_like(t)
+
+    half_w = (espessura * 0.5) * (0.88 + 0.12 * taper)
+    pressure_curve = 0.94 + 0.06 * np.sin(xs * 0.27 + fase1)
+    ys = np.arange(altura_patch, dtype=np.float32)[:, None]
+    dist = np.abs(ys - y_center[None, :])
+    cov = np.clip(half_w[None, :] + 0.65 - dist, 0.0, 1.0)
+    base_alpha = 244.0 * max(0.92, min(1.0, pressao))
+    alpha_span = np.clip(
+        np.rint(
+            base_alpha * cov * pressure_curve[None, :] * (0.78 + 0.22 * taper[None, :])
+        ),
+        0,
+        255,
+    ).astype(np.uint8)
+
+    rgba = np.zeros((altura_patch, largura, 4), dtype=np.uint8)
+    rgba[:, :, 0] = rgb[0]
+    rgba[:, :, 1] = rgb[1]
+    rgba[:, :, 2] = rgb[2]
+    rgba[:, pad_x : pad_x + span, 3] = alpha_span
+    return Image.fromarray(rgba, mode="RGBA"), float(-pad_x), float(-cy)
+
+
+def _criar_patch_vinculum_e_gancho(
+    comprimento: float,
+    altura_expr: float,
+    rgb: tuple[int, int, int],
+    escala: float,
+    rng: random.Random,
+    pressao: float = 1.0,
+) -> tuple[Image.Image, float, float]:
+    """Cria patch RGBA vetorizado de barra superior da raiz + ganchinho final."""
+    span = max(8, int(math.ceil(comprimento)))
+    espessura = _espessura_traco(escala)
+    hook_len = max(6.0, espessura * 2.5, altura_expr * rng.uniform(0.22, 0.28))
+    dx_hook = rng.uniform(-0.06, 0.12) * hook_len
+
+    pad_x = 2
+    extra_right = max(4, int(math.ceil(abs(dx_hook) + espessura + 4.0)))
+    largura = span + pad_x + extra_right
+
+    inclinacao = rng.uniform(-0.6, 0.6)
+    fase1 = rng.uniform(0.0, math.tau)
+    fase2 = rng.uniform(0.0, math.tau)
+    freq1 = rng.uniform(0.04, 0.08)
+    freq2 = rng.uniform(0.13, 0.21)
+    amp1 = min(0.9, 1.05 * escala)
+    amp2 = min(0.4, 0.50 * escala)
+
+    xs = np.arange(span, dtype=np.float32)
+    t = xs / max(1.0, float(span - 1))
+    wave = amp1 * np.sin(xs * freq1 + fase1) + amp2 * np.sin(xs * freq2 + fase2)
+    y_rel_bar = t * inclinacao + (wave - float(wave[0]))
+
+    y_min_bar = float(y_rel_bar.min())
+    y_end_rel = float(y_rel_bar[-1])
+    top_pad = int(math.ceil(espessura + abs(min(0.0, y_min_bar)) + 4.0))
+    y_start = float(top_pad)
+    y_bar = y_start + y_rel_bar
+    altura_patch = max(
+        16,
+        int(math.ceil(y_start + max(0.0, y_end_rel) + hook_len + espessura + 4.0)),
+    )
+
+    half_w_bar = (espessura * 0.5) * (0.94 + 0.06 * np.sin(xs * 0.21 + fase2))
+    pressure_bar = 0.94 + 0.06 * np.sin(xs * 0.27 + fase1)
+    ys = np.arange(altura_patch, dtype=np.float32)[:, None]
+    dist_bar = np.abs(ys - y_bar[None, :])
+    cov_bar = np.clip(half_w_bar[None, :] + 0.65 - dist_bar, 0.0, 1.0)
+    base_alpha = 244.0 * max(0.92, min(1.0, pressao))
+    alpha_bar_span = np.clip(
+        np.rint(base_alpha * cov_bar * pressure_bar[None, :]), 0, 255
+    ).astype(np.uint8)
+
+    alpha_total = np.zeros((altura_patch, largura), dtype=np.uint8)
+    alpha_total[:, pad_x : pad_x + span] = alpha_bar_span
+
+    hx0 = float(pad_x + span - 1)
+    hy0 = float(y_bar[-1])
+    y_h0 = max(0, int(math.floor(hy0 - espessura - 1.0)))
+    y_h1 = min(altura_patch, int(math.ceil(hy0 + hook_len + espessura + 2.0)))
+    x_h0 = max(0, int(math.floor(min(hx0, hx0 + dx_hook) - espessura - 2.0)))
+    x_h1 = min(largura, int(math.ceil(max(hx0, hx0 + dx_hook) + espessura + 3.0)))
+
+    if x_h1 > x_h0 and y_h1 > y_h0:
+        s_pts = np.linspace(
+            0.0, 1.0, max(16, int(math.ceil(hook_len * 2.0))), dtype=np.float32
+        )
+        px_pts = hx0 + s_pts * dx_hook + min(0.55, 0.6 * escala) * np.sin(s_pts * math.pi)
+        py_pts = hy0 + s_pts * hook_len
+        half_w_pts = (espessura * 0.5) * np.where(
+            s_pts > 0.75, 1.0 - 0.35 * ((s_pts - 0.75) / 0.25), 1.0
+        )
+        taper_pts = np.where(
+            s_pts > 0.75, 1.0 - 0.30 * ((s_pts - 0.75) / 0.25), 1.0
+        )
+        xg = np.arange(x_h0, x_h1, dtype=np.float32)[None, :, None]
+        yg = np.arange(y_h0, y_h1, dtype=np.float32)[:, None, None]
+        d = np.sqrt(
+            (xg - px_pts[None, None, :]) ** 2 + (yg - py_pts[None, None, :]) ** 2
+        )
+        cov_pts = (
+            np.clip(half_w_pts[None, None, :] + 0.65 - d, 0.0, 1.0)
+            * taper_pts[None, None, :]
+        )
+        alpha_hook = np.clip(
+            np.rint(base_alpha * cov_pts.max(axis=2)), 0, 255
+        ).astype(np.uint8)
+        alpha_total[y_h0:y_h1, x_h0:x_h1] = np.maximum(
+            alpha_total[y_h0:y_h1, x_h0:x_h1], alpha_hook
+        )
+
+    rgba = np.zeros((altura_patch, largura, 4), dtype=np.uint8)
+    rgba[:, :, 0] = rgb[0]
+    rgba[:, :, 1] = rgb[1]
+    rgba[:, :, 2] = rgb[2]
+    rgba[:, :, 3] = alpha_total
+    return Image.fromarray(rgba, mode="RGBA"), float(-pad_x), float(-y_start)
+
+
+def _criar_patch_radical_fallback(
+    largura: int,
+    altura: int,
+    rgb: tuple[int, int, int],
+    escala: float,
+    pressao: float = 1.0,
+) -> tuple[Image.Image, float, float]:
+    """Desenha radical sintetico seguro quando o glifo '√' nao existe em glifos/."""
+    espessura = _espessura_traco(escala)
+    w = max(14, int(largura))
+    h = max(20, int(altura))
+    alpha = np.zeros((h, w), dtype=np.uint8)
+    tip_x = float(w - 2)
+    tip_y = espessura * 0.5 + 1.5
+    pts = np.array(
+        [
+            [2, int(round(h * 0.56))],
+            [int(round(w * 0.22)), int(round(h * 0.50))],
+            [int(round(w * 0.44)), int(round(max(2.0, h - espessura - 1.0)))],
+            [int(round(tip_x)), int(round(tip_y))],
+        ],
+        dtype=np.int32,
+    )
+    ink_alpha = int(round(240 * max(0.88, min(1.0, pressao))))
+    cv2.polylines(
+        alpha,
+        [pts],
+        False,
+        ink_alpha,
+        max(2, int(round(espessura))),
+        lineType=cv2.LINE_AA,
+    )
+    rgba = np.zeros((h, w, 4), dtype=np.uint8)
+    rgba[:, :, 0] = rgb[0]
+    rgba[:, :, 1] = rgb[1]
+    rgba[:, :, 2] = rgb[2]
+    rgba[:, :, 3] = alpha
+    return Image.fromarray(rgba, mode="RGBA"), tip_x, tip_y
+
+
+def _detectar_ponta_superior_direita(
+    alpha_img: Image.Image, espessura: float
+) -> tuple[float, float, float, float, float]:
+    """Localiza a ponta superior direita real do glifo '√' para ancorar o vinculum."""
+    arr = np.asarray(alpha_img)
+    mask = arr > 40
+    if not np.any(mask):
+        mask = arr > 0
+    if not np.any(mask):
+        w, h = alpha_img.size
+        return float(w - 1), 0.0, float(w - 1), 0.0, float(h - 1)
+
+    ys, xs = np.nonzero(mask)
+    y_top = int(ys.min())
+    y_bot = int(ys.max())
+    ink_h = max(1, y_bot - y_top)
+    upper = ys <= (y_top + 0.45 * ink_h)
+    x_max_upper = int(xs[upper].max())
+    tol_x = max(2, int(round(0.06 * arr.shape[1])))
+    near_right = upper & (xs >= x_max_upper - tol_x)
+    ys_tip = ys[near_right]
+    tip_x = float(x_max_upper) - 0.5
+    tip_y = float(ys_tip.min()) + min(
+        0.5 * float(ys_tip.max() - ys_tip.min()), espessura * 0.45
+    )
+    return tip_x, tip_y, float(xs.max()), float(y_top), float(y_bot)
+
+
+def _resolver_caminhos_saida(
+    saida: str | Path,
+    num_paginas: int,
+) -> tuple[Path, list[Path]]:
+    """Resolve os caminhos finais do PDF e dos PNGs a partir de --saida."""
+    destino = Path(saida)
+    sufixo = destino.suffix.lower()
+
+    if sufixo == ".pdf":
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        pngs = [
+            destino.parent / f"{destino.stem}_pagina_{i + 1:03d}.png"
+            for i in range(num_paginas)
+        ]
+        return destino, pngs
+
+    if sufixo == ".png":
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        pdf_path = destino.with_suffix(".pdf")
+        if num_paginas == 1:
+            pngs = [destino]
+        else:
+            pngs = [
+                destino.parent / f"{destino.stem}_pagina_{i + 1:03d}.png"
+                for i in range(num_paginas)
+            ]
+        return pdf_path, pngs
+
+    destino.mkdir(parents=True, exist_ok=True)
+    pdf_path = destino / "documento.pdf"
+    pngs = [destino / f"pagina_{i + 1:03d}.png" for i in range(num_paginas)]
+    return pdf_path, pngs
+
+
+def renderizar_paginas(
+    texto: str | list[tuple[str, str]] = "",
+    glifos_dir: str | Path = "glifos",
+    pauta: bool = False,
+    cor: str = "#1A1A1A",
+    escala: float = 0.5,
+    espacamento: float = 1.0,
+    seed: int | None = None,
+    max_paginas: int | None = None,
+    segmentos: list[tuple[str, str]] | None = None,
+    latex: bool = True,
+    ritmo_humano: bool = True,
+    modo_escaneado: bool = False,
+    centralizar_equacoes: bool = True,
+    pauta_mm: float | None = None,
+    fundo_personalizado: str | Path | None = None,
+    pular_primeira_linha: bool = False,
+) -> tuple[list[Image.Image], list[str]]:
+    """Renderiza texto em memoria para uma lista de paginas PIL RGBA."""
+    if escala <= 0:
+        raise ValueError("A escala deve ser maior que zero.")
+
+    default_rgb = parse_hex_color(cor)
+    meta, cache = _carregar_glifos(Path(glifos_dir))
+
+    can_w, can_h = [int(v) for v in meta.get("canonical_size_px", [PAGE_W_PX, PAGE_H_PX])]
+    cell_height_px = float(meta.get("cell_height_px", 195.0))
+    if pauta_mm is not None:
+        if float(pauta_mm) <= 0:
+            raise ValueError("pauta_mm deve ser maior que zero.")
+        line_height_px = max(24.0, float(pauta_mm) * (can_h / 297.0))
+    else:
+        line_height_px = max(24.0, cell_height_px * 0.92 * ESCALA_PAUTA_REF)
+    glyph_line_ref_px = max(24.0, cell_height_px * 0.92 * escala)
+    dpi_scale = can_w / float(PAGE_W_PX)
+
+    fundo_base_img: Image.Image | None = None
+    baselines_custom: list[float] | None = None
+    if fundo_personalizado is not None:
+        fundo_base_img, baselines_custom, x_esq, x_dir = _carregar_fundo_personalizado(
+            Path(fundo_personalizado),
+            can_w,
+            can_h,
+            line_height_fallback=line_height_px,
+        )
+        if len(baselines_custom) >= 2:
+            step_med_custom = float(
+                statistics.median(
+                    baselines_custom[i + 1] - baselines_custom[i]
+                    for i in range(len(baselines_custom) - 1)
+                )
+            )
+            if step_med_custom >= 24.0:
+                line_height_px = step_med_custom
+        margin_left_x = float(x_esq)
+        usable_w = max(200.0, float(x_dir) - float(x_esq))
+    else:
+        margin_left_x = float(MARGIN_LEFT_PX)
+        usable_w = float(can_w - MARGIN_LEFT_PX - MARGIN_RIGHT_PX)
+
+    larguras_todas = [
+        item["largura"]
+        for lista in cache.values()
+        for item, _ in lista
+    ]
+    ref_char_w = (
+        float(statistics.median(larguras_todas))
+        if larguras_todas
+        else cell_height_px * 0.42
+    )
+    space_w = ref_char_w * escala * 0.72
+    fallback_w = ref_char_w * escala * 0.75
+    base_tracking = ref_char_w * escala * 0.14 * espacamento
+    jitter_factor = max(0.25, min(1.5, abs(espacamento)))
+    recuo_tab_px = max(142.0 * dpi_scale, min(177.0 * dpi_scale, 4.5 * space_w))
+
+    first_baseline_y = (
+        baselines_custom[0]
+        if baselines_custom
+        else float(MARGIN_TOP_PX) + line_height_px * 0.72
+    )
+    start_linha_idx = (
+        1
+        if (
+            pular_primeira_linha
+            and baselines_custom is not None
+            and len(baselines_custom) > 1
+        )
+        else 0
+    )
+    start_baseline_y = (
+        first_baseline_y + line_height_px
+        if (
+            pular_primeira_linha
+            and (first_baseline_y + line_height_px) <= (can_h - MARGIN_BOTTOM_PX)
+        )
+        else first_baseline_y
+    )
+
+    blocos = _normalizar_segmentos_em_blocos(texto, cor, segmentos, latex=latex)
+    linhas_render: list[tuple[bool, list[RenderItem]]] = []
+    for eh_bloco, itens_bloco in blocos:
+        recuo_tokens: list[RenderItem] = []
+        if not eh_bloco:
+            idx_inicio = 0
+            while idx_inicio < len(itens_bloco) and itens_bloco[idx_inicio][0] in (" ", "\t"):
+                recuo_tokens.append(
+                    RenderToken(itens_bloco[idx_inicio][0], itens_bloco[idx_inicio][1])
+                )
+                idx_inicio += 1
+            itens_corpo = itens_bloco[idx_inicio:]
+        else:
+            itens_corpo = itens_bloco
+
+        if latex:
+            tokens_p = tokenizar_latex_paragrafo(itens_corpo, bloco=eh_bloco)
+        else:
+            tokens_p = [RenderToken(ch, ch_rgb) for ch, ch_rgb in itens_corpo]
+        for linha_quebrada in _quebrar_paragrafo_tokens(
+            tokens_p,
+            usable_w,
+            cache,
+            escala,
+            space_w,
+            fallback_w,
+            base_tracking,
+            default_rgb,
+            recuo=recuo_tokens,
+            tab_w=recuo_tab_px,
+        ):
+            linhas_render.append((eh_bloco, linha_quebrada))
+
+    rng = random.Random(seed)
+    ultimo_var_por_char: dict[str, int] = {}
+    ausentes: set[str] = set()
+    ausentes_avisados: set[str] = set()
+    luts_pressao: dict[int, list[int]] = {}
+
+    def _lut_pressao(pressao: float) -> list[int]:
+        chave = int(round(max(0.70, min(1.0, pressao)) * 100.0))
+        if chave not in luts_pressao:
+            fator = chave / 100.0
+            luts_pressao[chave] = [int(round(v * fator)) for v in ALPHA_GAIN_LUT]
+        return luts_pressao[chave]
+
+    def _escolher_glifo(ch_sel: str) -> tuple[dict[str, Any], Image.Image]:
+        opcoes = cache[ch_sel]
+        if len(opcoes) > 1 and ch_sel in ultimo_var_por_char:
+            candidatos = [
+                i for i in range(len(opcoes)) if i != ultimo_var_por_char[ch_sel]
+            ]
+            idx_escolhido = rng.choice(candidatos)
+        else:
+            idx_escolhido = rng.randrange(len(opcoes))
+        ultimo_var_por_char[ch_sel] = idx_escolhido
+        return opcoes[idx_escolhido]
+
+    def _registrar_ausente(ch_missing: str) -> None:
+        ausentes.add(ch_missing)
+        if ch_missing not in ausentes_avisados:
+            ausentes_avisados.add(ch_missing)
+            warnings.warn(
+                f"Caractere ausente nos glifos: {ch_missing!r} (U+{ord(ch_missing):04X}). "
+                "Inserindo espaco equivalente.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+    def _medir_bounds_ops(
+        ops_lista: list[tuple[Image.Image, float, float]], fallback_adv: float
+    ) -> tuple[float, float, float]:
+        if not ops_lista:
+            return fallback_adv, 0.0, 0.0
+        min_y = min(ry for _, _, ry in ops_lista)
+        max_y = max(ry + im.height for im, _, ry in ops_lista)
+        max_x = max(rx + im.width for im, rx, _ in ops_lista)
+        return max_x, min_y, max_y
+
+    def _preparar_glifo(
+        ch_sel: str,
+        ch_rgb: tuple[int, int, int],
+        escala_tok: float,
+        tracking_tok: float,
+        vetor: bool = False,
+        alinhar_centro: bool = False,
+        pressao: float = 1.0,
+    ) -> tuple[list[tuple[Image.Image, float, float]], float, float, float]:
+        """Prepara imagem(ns) rotacionada(s) relativas a x=0 e y=ref_y=0."""
+        item, alpha_orig = _escolher_glifo(ch_sel)
+        lut = _lut_pressao(pressao)
+        scaled_w = max(1, int(round(alpha_orig.width * escala_tok)))
+        scaled_h = max(1, int(round(alpha_orig.height * escala_tok)))
+        alpha_scaled = alpha_orig.resize(
+            (scaled_w, scaled_h), resample=Image.Resampling.LANCZOS
+        ).point(lut)
+
+        tintado = Image.new("RGBA", (scaled_w, scaled_h), (*ch_rgb, 255))
+        tintado.putalpha(alpha_scaled)
+
+        angle = rng.uniform(-1.5, 1.5)
+        rotacionado = tintado.rotate(
+            angle, resample=Image.Resampling.BICUBIC, expand=True
+        )
+        rot_w, rot_h = rotacionado.size
+        dy = rng.uniform(-1.0, 1.0) if ritmo_humano else rng.uniform(-1.5, 1.5)
+
+        rel_x = -(rot_w - scaled_w) / 2.0
+        if alinhar_centro and item.get("alinhamento") != "centro":
+            rel_y = -(rot_h / 2.0) + dy
+        else:
+            rot_bo = float(item["baseline_offset"]) * escala_tok + (rot_h - scaled_h) / 2.0
+            rel_y = -rot_bo + dy
+
+        ops: list[tuple[Image.Image, float, float]] = [(rotacionado, rel_x, rel_y)]
+        min_y = rel_y
+        max_y = rel_y + rot_h
+
+        if vetor:
+            arrow_ch = (
+                "\u20d7"
+                if "\u20d7" in cache
+                else ("→" if "→" in cache else None)
+            )
+            if arrow_ch is None:
+                _registrar_ausente("\u20d7")
+            else:
+                _arrow_item, arrow_alpha_orig = _escolher_glifo(arrow_ch)
+                arrow_escala = escala_tok * (0.75 if arrow_ch == "\u20d7" else 0.50)
+                arrow_w = max(1, int(round(arrow_alpha_orig.width * arrow_escala)))
+                arrow_h = max(1, int(round(arrow_alpha_orig.height * arrow_escala)))
+                arrow_alpha = arrow_alpha_orig.resize(
+                    (arrow_w, arrow_h), resample=Image.Resampling.LANCZOS
+                ).point(lut)
+                arrow_tint = Image.new("RGBA", (arrow_w, arrow_h), (*ch_rgb, 255))
+                arrow_tint.putalpha(arrow_alpha)
+                arrow_rot = arrow_tint.rotate(
+                    rng.uniform(-1.2, 1.2),
+                    resample=Image.Resampling.BICUBIC,
+                    expand=True,
+                )
+                ar_w, ar_h = arrow_rot.size
+                arrow_rel_x = (scaled_w / 2.0) - ar_w / 2.0
+                gap_y = max(2.0, cell_height_px * 0.03 * escala_tok)
+                arrow_rel_y = rel_y - ar_h - gap_y
+                ops.append((arrow_rot, arrow_rel_x, arrow_rel_y))
+                min_y = min(min_y, arrow_rel_y)
+
+        dx_tracking = (
+            tracking_tok
+            + rng.uniform(-1.5, 2.0) * max(0.5, escala_tok) * jitter_factor
+        )
+        advance = max(1.0, scaled_w + dx_tracking)
+        return ops, advance, min_y, max_y
+
+    def _preparar_sqrt(
+        tok: SqrtToken,
+        escala_base: float,
+        eh_bloco_ctx: bool,
+        pressao_state: list[float],
+    ) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float]:
+        """Prepara SqrtToken expansivel com glifo '√', conteudo, vinculum e ganchinho."""
+        is_script = tok.modo in ("sup", "sub")
+        mult = 0.60 if is_script else 1.0
+        escala_eff = escala_base * mult
+        fator_eff = escala_eff / escala
+        eh_bloco_inner = eh_bloco_ctx and tok.bloco and not is_script
+
+        inner_ops, inner_adv, inner_vis_w, inner_min_y, inner_max_y = _preparar_itens(
+            tok.conteudo, escala_eff, eh_bloco_inner, pressao_state
+        )
+        if not inner_ops:
+            inner_min_y = min(inner_min_y, -cell_height_px * 0.45 * escala_eff)
+            inner_max_y = max(inner_max_y, 0.10 * cell_height_px * escala_eff)
+
+        espessura_vinc = _espessura_traco(escala_eff)
+        clearance_top = (
+            max(5.0, cell_height_px * 0.05 * escala_eff)
+            + espessura_vinc * 0.5
+            + 2.0 * dpi_scale
+        )
+        clearance_bot = max(2.0, cell_height_px * 0.02 * escala_eff)
+        target_vinculum_y = inner_min_y - clearance_top
+        ref_base_y = (0.27 * line_height_px * fator_eff) if eh_bloco_inner else 0.0
+        target_bottom_y = max(inner_max_y + clearance_bot, ref_base_y)
+
+        pressao_atual = pressao_state[0]
+
+        if "√" in cache:
+            item_rad, alpha_rad_orig = _escolher_glifo("√")
+            arr_orig = np.asarray(alpha_rad_orig)
+            mask_orig = arr_orig > 20
+            if np.any(mask_orig):
+                ys_ink = np.nonzero(mask_orig)[0]
+                orig_ink_h = max(1, int(ys_ink.max() - ys_ink.min() + 1))
+            else:
+                orig_ink_h = max(1, alpha_rad_orig.height)
+
+            needed_h = max(orig_ink_h * escala_eff, target_bottom_y - target_vinculum_y)
+            scale_y = needed_h / float(orig_ink_h)
+            stretch_ratio = max(1.0, scale_y / escala_eff)
+            scale_x = escala_eff * min(1.35, stretch_ratio ** 0.32)
+
+            rad_w = max(1, int(round(alpha_rad_orig.width * scale_x)))
+            rad_h = max(1, int(round(alpha_rad_orig.height * scale_y)))
+            alpha_rad = alpha_rad_orig.resize(
+                (rad_w, rad_h), resample=Image.Resampling.LANCZOS
+            ).point(_lut_pressao(pressao_atual))
+            rad_tint = Image.new("RGBA", (rad_w, rad_h), (*tok.rgb, 255))
+            rad_tint.putalpha(alpha_rad)
+            rad_rot = rad_tint.rotate(
+                rng.uniform(-0.8, 0.8), resample=Image.Resampling.BICUBIC, expand=True
+            )
+
+            tip_x, tip_y, rad_ink_right, _, _ = _detectar_ponta_superior_direita(
+                rad_rot.getchannel("A"), espessura_vinc
+            )
+            if stretch_ratio <= 1.01:
+                rot_bo = (
+                    float(item_rad["baseline_offset"]) * scale_y
+                    + (rad_rot.height - rad_h) / 2.0
+                )
+                default_rel_y = ref_base_y - rot_bo
+                if default_rel_y + tip_y <= target_vinculum_y:
+                    rad_rel_y = default_rel_y
+                    vinculum_y = rad_rel_y + tip_y
+                else:
+                    vinculum_y = target_vinculum_y
+                    rad_rel_y = vinculum_y - tip_y
+            else:
+                vinculum_y = target_vinculum_y
+                rad_rel_y = vinculum_y - tip_y
+        else:
+            _registrar_ausente("√")
+            rad_fb_w = max(16, int(round(fallback_w * fator_eff * 1.05)))
+            rad_fb_h = max(
+                24,
+                int(round(target_bottom_y - target_vinculum_y + espessura_vinc + 3.0)),
+            )
+            rad_rot, tip_x, tip_y = _criar_patch_radical_fallback(
+                rad_fb_w, rad_fb_h, tok.rgb, escala_eff, pressao=pressao_atual
+            )
+            vinculum_y = target_vinculum_y
+            rad_rel_y = vinculum_y - tip_y
+            rad_ink_right = tip_x
+
+        gap_inner = max(3.0, fallback_w * 0.12 * fator_eff)
+        inner_x0 = max(tip_x, rad_ink_right) + gap_inner
+        folga_gancho = 10.0 * dpi_scale * max(0.8, min(1.2, escala_eff / 0.55))
+        pad_right = max(5.0, fallback_w * 0.18 * fator_eff) + folga_gancho
+        vinc_x0 = tip_x - 1.0
+        vinc_x1 = (
+            inner_x0
+            + max(inner_vis_w, fallback_w * 0.6 * fator_eff)
+            + pad_right
+        )
+        altura_expr = max(16.0, target_bottom_y - vinculum_y)
+        vinc_patch, v_ox, v_oy = _criar_patch_vinculum_e_gancho(
+            vinc_x1 - vinc_x0,
+            altura_expr,
+            tok.rgb,
+            escala_eff,
+            rng,
+            pressao=pressao_atual,
+        )
+
+        sqrt_ops: list[tuple[Image.Image, float, float]] = [(rad_rot, 0.0, rad_rel_y)]
+        for im_op, ix, iy in inner_ops:
+            sqrt_ops.append((im_op, inner_x0 + ix, iy))
+        sqrt_ops.append((vinc_patch, vinc_x0 + v_ox, vinculum_y + v_oy))
+
+        sqrt_vis_w, sqrt_min_y, sqrt_max_y = _medir_bounds_ops(
+            sqrt_ops, inner_x0 + inner_adv
+        )
+        sqrt_adv = (
+            max(vinc_x0 + v_ox + vinc_patch.width, inner_x0 + inner_adv)
+            + base_tracking * fator_eff * 0.6
+        )
+        return sqrt_ops, sqrt_adv, sqrt_vis_w, sqrt_min_y, sqrt_max_y
+
+    def _preparar_item(
+        tok: RenderItem,
+        escala_base: float,
+        eh_bloco_ctx: bool,
+        pressao_state: list[float],
+        prev_alto: bool = False,
+    ) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float, bool]:
+        """Prepara um RenderItem (RenderToken, FractionToken, TallOpToken ou SqrtToken)."""
+        fator_rel = escala_base / escala
+        space_base = space_w * fator_rel
+        fallback_base = fallback_w * fator_rel
+        tracking_base = base_tracking * fator_rel
+
+        if isinstance(tok, TallOpToken):
+            escala_op = escala_base * _ESCALA_OPERADOR_ALTO
+            tracking_op = tracking_base * 0.65
+            ops: list[tuple[Image.Image, float, float]] = []
+            cursor = 0.0
+            if tok.char not in cache:
+                _registrar_ausente(tok.char)
+                cursor += fallback_base * _ESCALA_OPERADOR_ALTO + tracking_op
+            else:
+                g_ops, adv, _, _ = _preparar_glifo(
+                    tok.char,
+                    tok.rgb,
+                    escala_op,
+                    tracking_op,
+                    vetor=False,
+                    alinhar_centro=True,
+                    pressao=pressao_state[0],
+                )
+                ops.extend(g_ops)
+                cursor += adv
+
+            lim_w = 0.0
+            if tok.sup:
+                sup_ops, sup_adv, _, _, _ = _preparar_itens(
+                    tok.sup, escala_base, False, pressao_state
+                )
+                sup_y = -0.14 * glyph_line_ref_px * fator_rel
+                for im_op, rx, ry in sup_ops:
+                    ops.append((im_op, cursor + rx, sup_y + ry))
+                lim_w = max(lim_w, sup_adv)
+            if tok.sub:
+                sub_ops, sub_adv, _, _, _ = _preparar_itens(
+                    tok.sub, escala_base, False, pressao_state
+                )
+                sub_y = 0.44 * glyph_line_ref_px * fator_rel
+                for im_op, rx, ry in sub_ops:
+                    ops.append((im_op, cursor + rx, sub_y + ry))
+                lim_w = max(lim_w, sub_adv)
+            cursor += lim_w
+            vis_w, min_y, max_y = _medir_bounds_ops(ops, cursor)
+            return ops, cursor, vis_w, min_y, max_y, True
+
+        if isinstance(tok, FractionToken):
+            escala_frac = escala_base * _ESCALA_FRACAO
+            num_ops, _, num_vis_w, _, num_max_y = _preparar_itens(
+                tok.numerador, escala_frac, False, pressao_state
+            )
+            den_ops, _, den_vis_w, den_min_y, _ = _preparar_itens(
+                tok.denominador, escala_frac, False, pressao_state
+            )
+            pad_bar = max(6.0, fallback_base * 0.20)
+            frac_w = max(num_vis_w, den_vis_w, fallback_base * 0.9) + 2.0 * pad_bar
+            gap_frac = max(4.0, cell_height_px * 0.06 * escala_base)
+
+            ops = []
+            num_base_y = -gap_frac - max(0.0, num_max_y)
+            num_start_x = (frac_w - num_vis_w) / 2.0
+            for im_op, rx, ry in num_ops:
+                ops.append((im_op, num_start_x + rx, num_base_y + ry))
+
+            bar_patch, bar_ox, bar_oy = _criar_patch_barra_fracao(
+                frac_w, tok.rgb, escala_base, rng, pressao=pressao_state[0]
+            )
+            ops.append((bar_patch, bar_ox, bar_oy))
+
+            den_base_y = gap_frac - min(
+                den_min_y, -cell_height_px * 0.45 * escala_frac
+            )
+            den_start_x = (frac_w - den_vis_w) / 2.0
+            for im_op, rx, ry in den_ops:
+                ops.append((im_op, den_start_x + rx, den_base_y + ry))
+
+            adv = frac_w + tracking_base
+            vis_w, min_y, max_y = _medir_bounds_ops(ops, frac_w)
+            return ops, adv, vis_w, min_y, max_y, True
+
+        if isinstance(tok, SqrtToken):
+            s_ops, s_adv, s_vis_w, s_min_y, s_max_y = _preparar_sqrt(
+                tok, escala_base, eh_bloco_ctx, pressao_state
+            )
+            return s_ops, s_adv, s_vis_w, s_min_y, s_max_y, True
+
+        # RenderToken
+        assert isinstance(tok, RenderToken)
+        is_script = tok.modo in ("sup", "sub")
+        mult = tok.escala_mult * (0.60 if is_script else 1.0)
+        escala_tok = escala_base * mult
+        tracking_tok = tracking_base * (0.65 if is_script else tok.escala_mult)
+
+        if tok.char == "\t":
+            adv_tab = recuo_tab_px * fator_rel
+            return [], adv_tab, adv_tab, 0.0, 0.0, False
+
+        if tok.char == " ":
+            if ritmo_humano:
+                pressao_state[0] = rng.uniform(0.88, 1.0)
+            space_tok = space_base * mult
+            adv = space_tok + rng.uniform(-2.0, 2.0) * max(0.5, escala_base)
+            return [], adv, adv, 0.0, 0.0, False
+
+        rel_baseline_eq = (0.27 * line_height_px * fator_rel) if eh_bloco_ctx else 0.0
+        if tok.alinhar_centro and eh_bloco_ctx:
+            ref_y = 0.0
+        elif tok.modo == "sup":
+            if eh_bloco_ctx and prev_alto:
+                ref_y = -0.30 * glyph_line_ref_px * fator_rel
+            else:
+                ref_y = rel_baseline_eq - cell_height_px * 0.32 * escala_base
+        elif tok.modo == "sub":
+            ref_y = rel_baseline_eq + cell_height_px * 0.18 * escala_base
+        else:
+            ref_y = rel_baseline_eq
+
+        ch_eff = _resolver_char_token(tok, cache)
+        if ch_eff not in cache:
+            _registrar_ausente(tok.char)
+            adv = fallback_base * mult + tracking_tok
+            return [], adv, adv, 0.0, 0.0, False
+
+        g_ops, adv, g_min_y, g_max_y = _preparar_glifo(
+            ch_eff,
+            tok.rgb,
+            escala_tok,
+            tracking_tok,
+            vetor=tok.vetor,
+            alinhar_centro=(tok.alinhar_centro and eh_bloco_ctx),
+            pressao=pressao_state[0],
+        )
+        ops = [(im_op, rx, ref_y + ry) for im_op, rx, ry in g_ops]
+        vis_w, min_y, max_y = _medir_bounds_ops(ops, adv)
+        if not ops:
+            min_y, max_y = ref_y + g_min_y, ref_y + g_max_y
+        eh_alto = bool(tok.alinhar_centro and tok.escala_mult > 1.0)
+        return ops, adv, vis_w, min_y, max_y, eh_alto
+
+    def _preparar_itens(
+        tokens_seq: tuple[RenderItem, ...] | list[RenderItem],
+        escala_base: float,
+        eh_bloco_ctx: bool,
+        pressao_state: list[float],
+    ) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float]:
+        """Prepara sequencia de RenderItems relativos a x=0, y=0."""
+        ops: list[tuple[Image.Image, float, float]] = []
+        cursor = 0.0
+        min_y = 0.0
+        max_y = 0.0
+        max_ink_x = 0.0
+        tem_ink = False
+        prev_alto = False
+
+        for tok in tokens_seq:
+            i_ops, adv, _, _, _, eh_alto = _preparar_item(
+                tok, escala_base, eh_bloco_ctx, pressao_state, prev_alto=prev_alto
+            )
+            for im_op, rx, ry in i_ops:
+                px_x = cursor + rx
+                ops.append((im_op, px_x, ry))
+                if not tem_ink:
+                    min_y = ry
+                    max_y = ry + im_op.height
+                    tem_ink = True
+                else:
+                    min_y = min(min_y, ry)
+                    max_y = max(max_y, ry + im_op.height)
+                max_ink_x = max(max_ink_x, px_x + im_op.width)
+            cursor += adv
+            prev_alto = eh_alto
+
+        visual_w = max_ink_x if tem_ink else cursor
+        return ops, cursor, visual_w, min_y, max_y
+
+    def _desenhar_ops(
+        pagina: Image.Image,
+        ops: list[tuple[Image.Image, float, float]],
+        origin_x: float,
+        origin_y: float,
+    ) -> None:
+        for img_op, rx, ry in ops:
+            _compor_glifo(
+                pagina,
+                img_op,
+                int(round(origin_x + rx)),
+                int(round(origin_y + ry)),
+            )
+
+    def _nova_pagina() -> Image.Image:
+        if modo_escaneado:
+            return Image.new("RGBA", (can_w, can_h), (0, 0, 0, 0))
+        if fundo_base_img is not None:
+            return fundo_base_img.convert("RGBA")
+        return _criar_pagina_a4(pauta, first_baseline_y, line_height_px, can_w, can_h)
+
+    paginas: list[Image.Image] = [_nova_pagina()]
+    baseline_y = start_baseline_y
+    linha_idx = start_linha_idx
+    margem_drift = rng.uniform(-3.0, 3.0) * dpi_scale if ritmo_humano else 0.0
+
+    for eh_bloco, linha in linhas_render:
+        if baselines_custom is not None:
+            precisa_quebra = linha_idx >= len(baselines_custom) or (
+                eh_bloco
+                and linha_idx > start_linha_idx
+                and (linha_idx + 1 >= len(baselines_custom))
+            )
+        else:
+            precisa_quebra = baseline_y > can_h - MARGIN_BOTTOM_PX or (
+                eh_bloco
+                and baseline_y > start_baseline_y
+                and (baseline_y + line_height_px > can_h - MARGIN_BOTTOM_PX)
+            )
+        if precisa_quebra:
+            if max_paginas is not None and len(paginas) >= max_paginas:
+                break
+            paginas.append(_nova_pagina())
+            baseline_y = start_baseline_y
+            linha_idx = start_linha_idx
+            margem_drift = rng.uniform(-3.0, 3.0) * dpi_scale if ritmo_humano else 0.0
+
+        if ritmo_humano:
+            margem_drift = max(
+                -6.5 * dpi_scale,
+                min(
+                    6.5 * dpi_scale,
+                    0.65 * margem_drift + rng.uniform(-3.2, 3.2) * dpi_scale,
+                ),
+            )
+            cursor_x = margin_left_x + margem_drift
+            wave_amp = rng.uniform(1.5, 2.5) * dpi_scale
+            wave_phase = rng.uniform(0.0, math.tau)
+            wave_freq = rng.uniform(1.0, 2.0) * math.tau / max(400.0, usable_w)
+            pressao_state = [rng.uniform(0.88, 1.0)]
+        else:
+            cursor_x = margin_left_x
+            wave_amp = 0.0
+            wave_phase = 0.0
+            wave_freq = 0.0
+            pressao_state = [1.0]
+
+        pagina_atual = paginas[-1]
+        if baselines_custom is not None:
+            idx_base = min(linha_idx, len(baselines_custom) - 1)
+            base_atual = baselines_custom[idx_base]
+            if eh_bloco:
+                gap_bloco = (
+                    baselines_custom[idx_base + 1] - base_atual
+                    if (idx_base + 1 < len(baselines_custom))
+                    else line_height_px
+                )
+                ref_origin_y = base_atual + 0.54 * gap_bloco
+            else:
+                ref_origin_y = base_atual
+        else:
+            ref_origin_y = (
+                baseline_y + 0.54 * line_height_px if eh_bloco else baseline_y
+            )
+        prev_alto = False
+        preparados: list[tuple[list[tuple[Image.Image, float, float]], float]] = []
+
+        for item in linha:
+            i_ops, adv, _, _, _, eh_alto = _preparar_item(
+                item, escala, eh_bloco, pressao_state, prev_alto=prev_alto
+            )
+            preparados.append((i_ops, adv))
+            prev_alto = eh_alto
+
+        if eh_bloco and centralizar_equacoes:
+            cur_rel = 0.0
+            ink_min: float | None = None
+            ink_max: float | None = None
+            for i_ops, adv in preparados:
+                for im_op, rx, _ in i_ops:
+                    x0 = cur_rel + rx
+                    x1 = x0 + im_op.width
+                    ink_min = x0 if ink_min is None else min(ink_min, x0)
+                    ink_max = x1 if ink_max is None else max(ink_max, x1)
+                cur_rel += adv
+            if ink_min is None or ink_max is None:
+                ink_min = 0.0
+                ink_max = cur_rel
+            largura_eq = ink_max - ink_min
+            if largura_eq < usable_w:
+                x_ini = margin_left_x + (usable_w - largura_eq) / 2.0
+                if ritmo_humano:
+                    x_ini += (
+                        rng.choice((-1.0, 1.0)) * rng.uniform(8.0, 18.0) * dpi_scale
+                        + margem_drift
+                    )
+                x_ini = max(
+                    margin_left_x,
+                    min(x_ini, margin_left_x + usable_w - largura_eq),
+                )
+                cursor_x = x_ini - ink_min
+
+        for i_ops, adv in preparados:
+            if i_ops:
+                onda_y = (
+                    wave_amp
+                    * math.sin((cursor_x - margin_left_x) * wave_freq + wave_phase)
+                    if wave_amp > 0.0
+                    else 0.0
+                )
+                _desenhar_ops(pagina_atual, i_ops, cursor_x, ref_origin_y + onda_y)
+            cursor_x += adv
+
+        if baselines_custom is not None:
+            linha_idx += 2 if eh_bloco else 1
+        else:
+            baseline_y += (2.0 * line_height_px) if eh_bloco else line_height_px
+
+    if modo_escaneado:
+        paginas = [
+            _finalizar_pagina_escaneada(
+                pag,
+                pauta,
+                first_baseline_y,
+                line_height_px,
+                can_w,
+                can_h,
+                rng,
+                fundo_base=fundo_base_img,
+            )
+            for pag in paginas
+        ]
+
+    return paginas, sorted(ausentes)
+
+
+def renderizar_texto(
+    texto_path: str | Path | None = None,
+    glifos_dir: str | Path = "glifos",
+    saida_path: str | Path = "saida/documento.pdf",
+    pauta: bool = False,
+    cor: str = "#1A1A1A",
+    escala: float = 0.5,
+    espacamento: float = 1.0,
+    seed: int | None = None,
+    segmentos: list[tuple[str, str]] | None = None,
+    latex: bool = True,
+    ritmo_humano: bool = True,
+    modo_escaneado: bool = False,
+    centralizar_equacoes: bool = True,
+    pauta_mm: float | None = None,
+    fundo_personalizado: str | Path | None = None,
+    pular_primeira_linha: bool = False,
+) -> dict[str, Any]:
+    """Renderiza arquivo .txt UTF-8 (ou segmentos coloridos) para PNGs e PDF A4."""
+    if segmentos is not None:
+        paginas, ausentes = renderizar_paginas(
+            texto="",
+            glifos_dir=glifos_dir,
+            pauta=pauta,
+            cor=cor,
+            escala=escala,
+            espacamento=espacamento,
+            seed=seed,
+            segmentos=segmentos,
+            latex=latex,
+            ritmo_humano=ritmo_humano,
+            modo_escaneado=modo_escaneado,
+            centralizar_equacoes=centralizar_equacoes,
+            pauta_mm=pauta_mm,
+            fundo_personalizado=fundo_personalizado,
+            pular_primeira_linha=pular_primeira_linha,
+        )
+    else:
+        if texto_path is None:
+            raise ValueError("Informe texto_path ou segmentos.")
+        texto = Path(texto_path).read_text(encoding="utf-8")
+        paginas, ausentes = renderizar_paginas(
+            texto=texto,
+            glifos_dir=glifos_dir,
+            pauta=pauta,
+            cor=cor,
+            escala=escala,
+            espacamento=espacamento,
+            seed=seed,
+            latex=latex,
+            ritmo_humano=ritmo_humano,
+            modo_escaneado=modo_escaneado,
+            centralizar_equacoes=centralizar_equacoes,
+            pauta_mm=pauta_mm,
+            fundo_personalizado=fundo_personalizado,
+            pular_primeira_linha=pular_primeira_linha,
+        )
+
+    pdf_out, png_outs = _resolver_caminhos_saida(saida_path, len(paginas))
+    for pagina_img, png_path in zip(paginas, png_outs):
+        pagina_img.convert("RGB").save(png_path, format="PNG", dpi=(300, 300))
+
+    pdf = Canvas(str(pdf_out), pagesize=A4)
+    pdf.setTitle("handwrite-py - Texto renderizado")
+    a4_w_pt, a4_h_pt = A4
+    for png_path in png_outs:
+        pdf.drawImage(str(png_path), 0, 0, width=a4_w_pt, height=a4_h_pt)
+        pdf.showPage()
+    pdf.save()
+
+    return {
+        "pdf": str(pdf_out),
+        "pngs": [str(p) for p in png_outs],
+        "num_paginas": len(png_outs),
+        "caracteres_ausentes": ausentes,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Renderiza um texto UTF-8 usando os glifos manuscritos extraidos."
+    )
+    parser.add_argument(
+        "--texto",
+        required=True,
+        help="Caminho para o arquivo .txt (UTF-8) de entrada.",
+    )
+    parser.add_argument(
+        "--glifos",
+        default="glifos",
+        help="Pasta com os glifos extraidos e metadados.json (padrao: glifos).",
+    )
+    parser.add_argument(
+        "--pauta",
+        action="store_true",
+        help="Gera fundo de folha pautada A4.",
+    )
+    parser.add_argument(
+        "--pauta-mm",
+        dest="pauta_mm",
+        type=float,
+        default=None,
+        help="Espacamento da pauta A4 em milimetros reais (ex.: 6, 7, 8, 10).",
+    )
+    parser.add_argument(
+        "--fundo",
+        dest="fundo_personalizado",
+        default=None,
+        help="Caminho opcional para PDF ou imagem (PNG/JPG) de folha pautada.",
+    )
+    parser.add_argument(
+        "--cor",
+        default="#1A1A1A",
+        help="Cor da tinta em hexadecimal (padrao: #1A1A1A).",
+    )
+    parser.add_argument(
+        "--escala",
+        type=float,
+        default=0.5,
+        help="Fator de escala dos glifos (padrao: 0.5).",
+    )
+    parser.add_argument(
+        "--espacamento",
+        type=float,
+        default=1.0,
+        help="Multiplicador de espacamento entre letras (padrao: 1.0).",
+    )
+    parser.add_argument(
+        "--saida",
+        default="saida/documento.pdf",
+        help="Caminho de saida para PDF e/ou PNGs (padrao: saida/documento.pdf).",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Semente opcional para reproducibilidade.",
+    )
+    parser.add_argument(
+        "--latex",
+        dest="latex",
+        action="store_true",
+        default=True,
+        help="Interpreta comandos LaTeX Niveis 1 e 2 (padrao: ativado).",
+    )
+    parser.add_argument(
+        "--sem-latex",
+        dest="latex",
+        action="store_false",
+        help="Desativa a interpretacao de comandos LaTeX.",
+    )
+    parser.add_argument(
+        "--ritmo-humano",
+        dest="ritmo_humano",
+        action="store_true",
+        default=True,
+        help="Aplica variacao organica de margem, linha de base e pressao (padrao: ativado).",
+    )
+    parser.add_argument(
+        "--sem-ritmo",
+        dest="ritmo_humano",
+        action="store_false",
+        help="Desativa variacao organica de ritmo humano.",
+    )
+    parser.add_argument(
+        "--escaneado",
+        dest="modo_escaneado",
+        action="store_true",
+        default=False,
+        help="Aplica acabamento visual de folha escaneada (papel off-white, textura e micro-rotacao).",
+    )
+    parser.add_argument(
+        "--centralizar-equacoes",
+        dest="centralizar_equacoes",
+        action="store_true",
+        default=True,
+        help="Centraliza equacoes em bloco na largura util da pagina (padrao: ativado).",
+    )
+    parser.add_argument(
+        "--sem-centralizar-equacoes",
+        dest="centralizar_equacoes",
+        action="store_false",
+        help="Mantem equacoes em bloco alinhadas a esquerda.",
+    )
+    parser.add_argument(
+        "--pular-primeira-linha",
+        dest="pular_primeira_linha",
+        action="store_true",
+        default=False,
+        help="Pula a primeira linha util em todas as paginas renderizadas.",
+    )
+    args = parser.parse_args(argv)
+    renderizar_texto(
+        texto_path=args.texto,
+        glifos_dir=args.glifos,
+        saida_path=args.saida,
+        pauta=args.pauta,
+        cor=args.cor,
+        escala=args.escala,
+        espacamento=args.espacamento,
+        seed=args.seed,
+        latex=args.latex,
+        ritmo_humano=args.ritmo_humano,
+        modo_escaneado=args.modo_escaneado,
+        centralizar_equacoes=args.centralizar_equacoes,
+        pauta_mm=args.pauta_mm,
+        fundo_personalizado=args.fundo_personalizado,
+        pular_primeira_linha=args.pular_primeira_linha,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

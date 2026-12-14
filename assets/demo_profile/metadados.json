@@ -1,0 +1,4913 @@
+{
+  "version": 1,
+  "nome": "Demo",
+  "readonly": true,
+  "sintetico": true,
+  "canonical_size_px": [
+    2480,
+    3508
+  ],
+  "cell_height_px": 195.0,
+  "glifos": {
+    "a": [
+      {
+        "variacao": 0,
+        "unicode": "U+0061",
+        "arquivo": "U+0061/0.png",
+        "largura": 55,
+        "altura": 63,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0061",
+        "arquivo": "U+0061/1.png",
+        "largura": 59,
+        "altura": 65,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      }
+    ],
+    "b": [
+      {
+        "variacao": 0,
+        "unicode": "U+0062",
+        "arquivo": "U+0062/0.png",
+        "largura": 58,
+        "altura": 93,
+        "baseline_offset": 89.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0062",
+        "arquivo": "U+0062/1.png",
+        "largura": 57,
+        "altura": 96,
+        "baseline_offset": 92.0,
+        "alinhamento": "base"
+      }
+    ],
+    "c": [
+      {
+        "variacao": 0,
+        "unicode": "U+0063",
+        "arquivo": "U+0063/0.png",
+        "largura": 50,
+        "altura": 64,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0063",
+        "arquivo": "U+0063/1.png",
+        "largura": 47,
+        "altura": 65,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      }
+    ],
+    "d": [
+      {
+        "variacao": 0,
+        "unicode": "U+0064",
+        "arquivo": "U+0064/0.png",
+        "largura": 66,
+        "altura": 95,
+        "baseline_offset": 90.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0064",
+        "arquivo": "U+0064/1.png",
+        "largura": 70,
+        "altura": 101,
+        "baseline_offset": 96.0,
+        "alinhamento": "base"
+      }
+    ],
+    "e": [
+      {
+        "variacao": 0,
+        "unicode": "U+0065",
+        "arquivo": "U+0065/0.png",
+        "largura": 50,
+        "altura": 66,
+        "baseline_offset": 61.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0065",
+        "arquivo": "U+0065/1.png",
+        "largura": 53,
+        "altura": 64,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      }
+    ],
+    "f": [
+      {
+        "variacao": 0,
+        "unicode": "U+0066",
+        "arquivo": "U+0066/0.png",
+        "largura": 45,
+        "altura": 96,
+        "baseline_offset": 89.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0066",
+        "arquivo": "U+0066/1.png",
+        "largura": 46,
+        "altura": 105,
+        "baseline_offset": 97.0,
+        "alinhamento": "base"
+      }
+    ],
+    "g": [
+      {
+        "variacao": 0,
+        "unicode": "U+0067",
+        "arquivo": "U+0067/0.png",
+        "largura": 71,
+        "altura": 90,
+        "baseline_offset": 54.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0067",
+        "arquivo": "U+0067/1.png",
+        "largura": 71,
+        "altura": 95,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      }
+    ],
+    "h": [
+      {
+        "variacao": 0,
+        "unicode": "U+0068",
+        "arquivo": "U+0068/0.png",
+        "largura": 68,
+        "altura": 96,
+        "baseline_offset": 92.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0068",
+        "arquivo": "U+0068/1.png",
+        "largura": 64,
+        "altura": 96,
+        "baseline_offset": 91.0,
+        "alinhamento": "base"
+      }
+    ],
+    "i": [
+      {
+        "variacao": 0,
+        "unicode": "U+0069",
+        "arquivo": "U+0069/0.png",
+        "largura": 36,
+        "altura": 92,
+        "baseline_offset": 87.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0069",
+        "arquivo": "U+0069/1.png",
+        "largura": 31,
+        "altura": 91,
+        "baseline_offset": 86.0,
+        "alinhamento": "base"
+      }
+    ],
+    "j": [
+      {
+        "variacao": 0,
+        "unicode": "U+006A",
+        "arquivo": "U+006A/0.png",
+        "largura": 54,
+        "altura": 126,
+        "baseline_offset": 89.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+006A",
+        "arquivo": "U+006A/1.png",
+        "largura": 58,
+        "altura": 121,
+        "baseline_offset": 86.0,
+        "alinhamento": "base"
+      }
+    ],
+    "k": [
+      {
+        "variacao": 0,
+        "unicode": "U+006B",
+        "arquivo": "U+006B/0.png",
+        "largura": 62,
+        "altura": 98,
+        "baseline_offset": 91.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+006B",
+        "arquivo": "U+006B/1.png",
+        "largura": 60,
+        "altura": 92,
+        "baseline_offset": 86.0,
+        "alinhamento": "base"
+      }
+    ],
+    "l": [
+      {
+        "variacao": 0,
+        "unicode": "U+006C",
+        "arquivo": "U+006C/0.png",
+        "largura": 26,
+        "altura": 94,
+        "baseline_offset": 88.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+006C",
+        "arquivo": "U+006C/1.png",
+        "largura": 26,
+        "altura": 92,
+        "baseline_offset": 85.0,
+        "alinhamento": "base"
+      }
+    ],
+    "m": [
+      {
+        "variacao": 0,
+        "unicode": "U+006D",
+        "arquivo": "U+006D/0.png",
+        "largura": 103,
+        "altura": 61,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+006D",
+        "arquivo": "U+006D/1.png",
+        "largura": 105,
+        "altura": 59,
+        "baseline_offset": 56.0,
+        "alinhamento": "base"
+      }
+    ],
+    "n": [
+      {
+        "variacao": 0,
+        "unicode": "U+006E",
+        "arquivo": "U+006E/0.png",
+        "largura": 71,
+        "altura": 58,
+        "baseline_offset": 55.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+006E",
+        "arquivo": "U+006E/1.png",
+        "largura": 68,
+        "altura": 60,
+        "baseline_offset": 56.0,
+        "alinhamento": "base"
+      }
+    ],
+    "o": [
+      {
+        "variacao": 0,
+        "unicode": "U+006F",
+        "arquivo": "U+006F/0.png",
+        "largura": 55,
+        "altura": 65,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+006F",
+        "arquivo": "U+006F/1.png",
+        "largura": 53,
+        "altura": 63,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      }
+    ],
+    "p": [
+      {
+        "variacao": 0,
+        "unicode": "U+0070",
+        "arquivo": "U+0070/0.png",
+        "largura": 69,
+        "altura": 101,
+        "baseline_offset": 61.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0070",
+        "arquivo": "U+0070/1.png",
+        "largura": 70,
+        "altura": 95,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      }
+    ],
+    "q": [
+      {
+        "variacao": 0,
+        "unicode": "U+0071",
+        "arquivo": "U+0071/0.png",
+        "largura": 57,
+        "altura": 94,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0071",
+        "arquivo": "U+0071/1.png",
+        "largura": 55,
+        "altura": 91,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      }
+    ],
+    "r": [
+      {
+        "variacao": 0,
+        "unicode": "U+0072",
+        "arquivo": "U+0072/0.png",
+        "largura": 54,
+        "altura": 65,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0072",
+        "arquivo": "U+0072/1.png",
+        "largura": 51,
+        "altura": 60,
+        "baseline_offset": 54.0,
+        "alinhamento": "base"
+      }
+    ],
+    "s": [
+      {
+        "variacao": 0,
+        "unicode": "U+0073",
+        "arquivo": "U+0073/0.png",
+        "largura": 50,
+        "altura": 69,
+        "baseline_offset": 62.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0073",
+        "arquivo": "U+0073/1.png",
+        "largura": 45,
+        "altura": 64,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      }
+    ],
+    "t": [
+      {
+        "variacao": 0,
+        "unicode": "U+0074",
+        "arquivo": "U+0074/0.png",
+        "largura": 51,
+        "altura": 76,
+        "baseline_offset": 71.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0074",
+        "arquivo": "U+0074/1.png",
+        "largura": 54,
+        "altura": 85,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      }
+    ],
+    "u": [
+      {
+        "variacao": 0,
+        "unicode": "U+0075",
+        "arquivo": "U+0075/0.png",
+        "largura": 56,
+        "altura": 60,
+        "baseline_offset": 56.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0075",
+        "arquivo": "U+0075/1.png",
+        "largura": 57,
+        "altura": 61,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      }
+    ],
+    "v": [
+      {
+        "variacao": 0,
+        "unicode": "U+0076",
+        "arquivo": "U+0076/0.png",
+        "largura": 64,
+        "altura": 63,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0076",
+        "arquivo": "U+0076/1.png",
+        "largura": 63,
+        "altura": 63,
+        "baseline_offset": 56.0,
+        "alinhamento": "base"
+      }
+    ],
+    "w": [
+      {
+        "variacao": 0,
+        "unicode": "U+0077",
+        "arquivo": "U+0077/0.png",
+        "largura": 96,
+        "altura": 63,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0077",
+        "arquivo": "U+0077/1.png",
+        "largura": 90,
+        "altura": 65,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      }
+    ],
+    "x": [
+      {
+        "variacao": 0,
+        "unicode": "U+0078",
+        "arquivo": "U+0078/0.png",
+        "largura": 59,
+        "altura": 68,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0078",
+        "arquivo": "U+0078/1.png",
+        "largura": 66,
+        "altura": 69,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      }
+    ],
+    "y": [
+      {
+        "variacao": 0,
+        "unicode": "U+0079",
+        "arquivo": "U+0079/0.png",
+        "largura": 61,
+        "altura": 91,
+        "baseline_offset": 56.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0079",
+        "arquivo": "U+0079/1.png",
+        "largura": 60,
+        "altura": 92,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      }
+    ],
+    "z": [
+      {
+        "variacao": 0,
+        "unicode": "U+007A",
+        "arquivo": "U+007A/0.png",
+        "largura": 62,
+        "altura": 60,
+        "baseline_offset": 52.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+007A",
+        "arquivo": "U+007A/1.png",
+        "largura": 64,
+        "altura": 67,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      }
+    ],
+    "A": [
+      {
+        "variacao": 0,
+        "unicode": "U+0041",
+        "arquivo": "U+0041/0.png",
+        "largura": 87,
+        "altura": 83,
+        "baseline_offset": 76.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0041",
+        "arquivo": "U+0041/1.png",
+        "largura": 87,
+        "altura": 84,
+        "baseline_offset": 76.0,
+        "alinhamento": "base"
+      }
+    ],
+    "B": [
+      {
+        "variacao": 0,
+        "unicode": "U+0042",
+        "arquivo": "U+0042/0.png",
+        "largura": 73,
+        "altura": 90,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0042",
+        "arquivo": "U+0042/1.png",
+        "largura": 70,
+        "altura": 87,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      }
+    ],
+    "C": [
+      {
+        "variacao": 0,
+        "unicode": "U+0043",
+        "arquivo": "U+0043/0.png",
+        "largura": 76,
+        "altura": 89,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0043",
+        "arquivo": "U+0043/1.png",
+        "largura": 74,
+        "altura": 87,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      }
+    ],
+    "D": [
+      {
+        "variacao": 0,
+        "unicode": "U+0044",
+        "arquivo": "U+0044/0.png",
+        "largura": 75,
+        "altura": 85,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0044",
+        "arquivo": "U+0044/1.png",
+        "largura": 76,
+        "altura": 87,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      }
+    ],
+    "E": [
+      {
+        "variacao": 0,
+        "unicode": "U+0045",
+        "arquivo": "U+0045/0.png",
+        "largura": 66,
+        "altura": 83,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0045",
+        "arquivo": "U+0045/1.png",
+        "largura": 68,
+        "altura": 82,
+        "baseline_offset": 75.0,
+        "alinhamento": "base"
+      }
+    ],
+    "F": [
+      {
+        "variacao": 0,
+        "unicode": "U+0046",
+        "arquivo": "U+0046/0.png",
+        "largura": 66,
+        "altura": 83,
+        "baseline_offset": 75.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0046",
+        "arquivo": "U+0046/1.png",
+        "largura": 64,
+        "altura": 82,
+        "baseline_offset": 74.0,
+        "alinhamento": "base"
+      }
+    ],
+    "G": [
+      {
+        "variacao": 0,
+        "unicode": "U+0047",
+        "arquivo": "U+0047/0.png",
+        "largura": 74,
+        "altura": 95,
+        "baseline_offset": 82.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0047",
+        "arquivo": "U+0047/1.png",
+        "largura": 74,
+        "altura": 100,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      }
+    ],
+    "H": [
+      {
+        "variacao": 0,
+        "unicode": "U+0048",
+        "arquivo": "U+0048/0.png",
+        "largura": 79,
+        "altura": 87,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0048",
+        "arquivo": "U+0048/1.png",
+        "largura": 76,
+        "altura": 89,
+        "baseline_offset": 82.0,
+        "alinhamento": "base"
+      }
+    ],
+    "I": [
+      {
+        "variacao": 0,
+        "unicode": "U+0049",
+        "arquivo": "U+0049/0.png",
+        "largura": 22,
+        "altura": 82,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0049",
+        "arquivo": "U+0049/1.png",
+        "largura": 22,
+        "altura": 82,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      }
+    ],
+    "J": [
+      {
+        "variacao": 0,
+        "unicode": "U+004A",
+        "arquivo": "U+004A/0.png",
+        "largura": 61,
+        "altura": 81,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+004A",
+        "arquivo": "U+004A/1.png",
+        "largura": 63,
+        "altura": 80,
+        "baseline_offset": 76.0,
+        "alinhamento": "base"
+      }
+    ],
+    "K": [
+      {
+        "variacao": 0,
+        "unicode": "U+004B",
+        "arquivo": "U+004B/0.png",
+        "largura": 74,
+        "altura": 87,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+004B",
+        "arquivo": "U+004B/1.png",
+        "largura": 77,
+        "altura": 87,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      }
+    ],
+    "L": [
+      {
+        "variacao": 0,
+        "unicode": "U+004C",
+        "arquivo": "U+004C/0.png",
+        "largura": 64,
+        "altura": 79,
+        "baseline_offset": 73.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+004C",
+        "arquivo": "U+004C/1.png",
+        "largura": 64,
+        "altura": 84,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      }
+    ],
+    "M": [
+      {
+        "variacao": 0,
+        "unicode": "U+004D",
+        "arquivo": "U+004D/0.png",
+        "largura": 94,
+        "altura": 86,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+004D",
+        "arquivo": "U+004D/1.png",
+        "largura": 92,
+        "altura": 81,
+        "baseline_offset": 75.0,
+        "alinhamento": "base"
+      }
+    ],
+    "N": [
+      {
+        "variacao": 0,
+        "unicode": "U+004E",
+        "arquivo": "U+004E/0.png",
+        "largura": 75,
+        "altura": 83,
+        "baseline_offset": 76.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+004E",
+        "arquivo": "U+004E/1.png",
+        "largura": 79,
+        "altura": 85,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      }
+    ],
+    "O": [
+      {
+        "variacao": 0,
+        "unicode": "U+004F",
+        "arquivo": "U+004F/0.png",
+        "largura": 75,
+        "altura": 83,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+004F",
+        "arquivo": "U+004F/1.png",
+        "largura": 79,
+        "altura": 82,
+        "baseline_offset": 76.0,
+        "alinhamento": "base"
+      }
+    ],
+    "P": [
+      {
+        "variacao": 0,
+        "unicode": "U+0050",
+        "arquivo": "U+0050/0.png",
+        "largura": 68,
+        "altura": 82,
+        "baseline_offset": 76.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0050",
+        "arquivo": "U+0050/1.png",
+        "largura": 68,
+        "altura": 85,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Q": [
+      {
+        "variacao": 0,
+        "unicode": "U+0051",
+        "arquivo": "U+0051/0.png",
+        "largura": 81,
+        "altura": 103,
+        "baseline_offset": 83.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0051",
+        "arquivo": "U+0051/1.png",
+        "largura": 77,
+        "altura": 100,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      }
+    ],
+    "R": [
+      {
+        "variacao": 0,
+        "unicode": "U+0052",
+        "arquivo": "U+0052/0.png",
+        "largura": 73,
+        "altura": 81,
+        "baseline_offset": 76.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0052",
+        "arquivo": "U+0052/1.png",
+        "largura": 76,
+        "altura": 86,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      }
+    ],
+    "S": [
+      {
+        "variacao": 0,
+        "unicode": "U+0053",
+        "arquivo": "U+0053/0.png",
+        "largura": 63,
+        "altura": 85,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0053",
+        "arquivo": "U+0053/1.png",
+        "largura": 61,
+        "altura": 85,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      }
+    ],
+    "T": [
+      {
+        "variacao": 0,
+        "unicode": "U+0054",
+        "arquivo": "U+0054/0.png",
+        "largura": 86,
+        "altura": 81,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0054",
+        "arquivo": "U+0054/1.png",
+        "largura": 89,
+        "altura": 84,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      }
+    ],
+    "U": [
+      {
+        "variacao": 0,
+        "unicode": "U+0055",
+        "arquivo": "U+0055/0.png",
+        "largura": 74,
+        "altura": 84,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0055",
+        "arquivo": "U+0055/1.png",
+        "largura": 72,
+        "altura": 81,
+        "baseline_offset": 76.0,
+        "alinhamento": "base"
+      }
+    ],
+    "V": [
+      {
+        "variacao": 0,
+        "unicode": "U+0056",
+        "arquivo": "U+0056/0.png",
+        "largura": 79,
+        "altura": 80,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0056",
+        "arquivo": "U+0056/1.png",
+        "largura": 80,
+        "altura": 78,
+        "baseline_offset": 75.0,
+        "alinhamento": "base"
+      }
+    ],
+    "W": [
+      {
+        "variacao": 0,
+        "unicode": "U+0057",
+        "arquivo": "U+0057/0.png",
+        "largura": 109,
+        "altura": 85,
+        "baseline_offset": 76.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0057",
+        "arquivo": "U+0057/1.png",
+        "largura": 104,
+        "altura": 84,
+        "baseline_offset": 75.0,
+        "alinhamento": "base"
+      }
+    ],
+    "X": [
+      {
+        "variacao": 0,
+        "unicode": "U+0058",
+        "arquivo": "U+0058/0.png",
+        "largura": 78,
+        "altura": 89,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0058",
+        "arquivo": "U+0058/1.png",
+        "largura": 77,
+        "altura": 86,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Y": [
+      {
+        "variacao": 0,
+        "unicode": "U+0059",
+        "arquivo": "U+0059/0.png",
+        "largura": 80,
+        "altura": 89,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0059",
+        "arquivo": "U+0059/1.png",
+        "largura": 80,
+        "altura": 84,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Z": [
+      {
+        "variacao": 0,
+        "unicode": "U+005A",
+        "arquivo": "U+005A/0.png",
+        "largura": 85,
+        "altura": 85,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+005A",
+        "arquivo": "U+005A/1.png",
+        "largura": 83,
+        "altura": 82,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      }
+    ],
+    "0": [
+      {
+        "variacao": 0,
+        "unicode": "U+0030",
+        "arquivo": "U+0030/0.png",
+        "largura": 76,
+        "altura": 77,
+        "baseline_offset": 73.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0030",
+        "arquivo": "U+0030/1.png",
+        "largura": 80,
+        "altura": 73,
+        "baseline_offset": 69.0,
+        "alinhamento": "base"
+      }
+    ],
+    "1": [
+      {
+        "variacao": 0,
+        "unicode": "U+0031",
+        "arquivo": "U+0031/0.png",
+        "largura": 68,
+        "altura": 72,
+        "baseline_offset": 68.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0031",
+        "arquivo": "U+0031/1.png",
+        "largura": 66,
+        "altura": 76,
+        "baseline_offset": 72.0,
+        "alinhamento": "base"
+      }
+    ],
+    "2": [
+      {
+        "variacao": 0,
+        "unicode": "U+0032",
+        "arquivo": "U+0032/0.png",
+        "largura": 75,
+        "altura": 76,
+        "baseline_offset": 69.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0032",
+        "arquivo": "U+0032/1.png",
+        "largura": 80,
+        "altura": 84,
+        "baseline_offset": 75.0,
+        "alinhamento": "base"
+      }
+    ],
+    "3": [
+      {
+        "variacao": 0,
+        "unicode": "U+0033",
+        "arquivo": "U+0033/0.png",
+        "largura": 66,
+        "altura": 72,
+        "baseline_offset": 70.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0033",
+        "arquivo": "U+0033/1.png",
+        "largura": 71,
+        "altura": 73,
+        "baseline_offset": 70.0,
+        "alinhamento": "base"
+      }
+    ],
+    "4": [
+      {
+        "variacao": 0,
+        "unicode": "U+0034",
+        "arquivo": "U+0034/0.png",
+        "largura": 74,
+        "altura": 80,
+        "baseline_offset": 72.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0034",
+        "arquivo": "U+0034/1.png",
+        "largura": 74,
+        "altura": 82,
+        "baseline_offset": 76.0,
+        "alinhamento": "base"
+      }
+    ],
+    "5": [
+      {
+        "variacao": 0,
+        "unicode": "U+0035",
+        "arquivo": "U+0035/0.png",
+        "largura": 81,
+        "altura": 74,
+        "baseline_offset": 70.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0035",
+        "arquivo": "U+0035/1.png",
+        "largura": 79,
+        "altura": 75,
+        "baseline_offset": 70.0,
+        "alinhamento": "base"
+      }
+    ],
+    "6": [
+      {
+        "variacao": 0,
+        "unicode": "U+0036",
+        "arquivo": "U+0036/0.png",
+        "largura": 72,
+        "altura": 74,
+        "baseline_offset": 71.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0036",
+        "arquivo": "U+0036/1.png",
+        "largura": 67,
+        "altura": 75,
+        "baseline_offset": 73.0,
+        "alinhamento": "base"
+      }
+    ],
+    "7": [
+      {
+        "variacao": 0,
+        "unicode": "U+0037",
+        "arquivo": "U+0037/0.png",
+        "largura": 68,
+        "altura": 76,
+        "baseline_offset": 72.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0037",
+        "arquivo": "U+0037/1.png",
+        "largura": 66,
+        "altura": 78,
+        "baseline_offset": 72.0,
+        "alinhamento": "base"
+      }
+    ],
+    "8": [
+      {
+        "variacao": 0,
+        "unicode": "U+0038",
+        "arquivo": "U+0038/0.png",
+        "largura": 58,
+        "altura": 75,
+        "baseline_offset": 70.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0038",
+        "arquivo": "U+0038/1.png",
+        "largura": 53,
+        "altura": 72,
+        "baseline_offset": 68.0,
+        "alinhamento": "base"
+      }
+    ],
+    "9": [
+      {
+        "variacao": 0,
+        "unicode": "U+0039",
+        "arquivo": "U+0039/0.png",
+        "largura": 58,
+        "altura": 72,
+        "baseline_offset": 69.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0039",
+        "arquivo": "U+0039/1.png",
+        "largura": 59,
+        "altura": 71,
+        "baseline_offset": 68.0,
+        "alinhamento": "base"
+      }
+    ],
+    "á": [
+      {
+        "variacao": 0,
+        "unicode": "U+00E1",
+        "arquivo": "U+00E1/0.png",
+        "largura": 58,
+        "altura": 92,
+        "baseline_offset": 86.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00E1",
+        "arquivo": "U+00E1/1.png",
+        "largura": 64,
+        "altura": 94,
+        "baseline_offset": 87.0,
+        "alinhamento": "base"
+      }
+    ],
+    "à": [
+      {
+        "variacao": 0,
+        "unicode": "U+00E0",
+        "arquivo": "U+00E0/0.png",
+        "largura": 59,
+        "altura": 97,
+        "baseline_offset": 91.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00E0",
+        "arquivo": "U+00E0/1.png",
+        "largura": 56,
+        "altura": 94,
+        "baseline_offset": 90.0,
+        "alinhamento": "base"
+      }
+    ],
+    "â": [
+      {
+        "variacao": 0,
+        "unicode": "U+00E2",
+        "arquivo": "U+00E2/0.png",
+        "largura": 63,
+        "altura": 97,
+        "baseline_offset": 91.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00E2",
+        "arquivo": "U+00E2/1.png",
+        "largura": 59,
+        "altura": 93,
+        "baseline_offset": 89.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ã": [
+      {
+        "variacao": 0,
+        "unicode": "U+00E3",
+        "arquivo": "U+00E3/0.png",
+        "largura": 67,
+        "altura": 87,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00E3",
+        "arquivo": "U+00E3/1.png",
+        "largura": 63,
+        "altura": 83,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      }
+    ],
+    "é": [
+      {
+        "variacao": 0,
+        "unicode": "U+00E9",
+        "arquivo": "U+00E9/0.png",
+        "largura": 52,
+        "altura": 91,
+        "baseline_offset": 87.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00E9",
+        "arquivo": "U+00E9/1.png",
+        "largura": 50,
+        "altura": 89,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ê": [
+      {
+        "variacao": 0,
+        "unicode": "U+00EA",
+        "arquivo": "U+00EA/0.png",
+        "largura": 50,
+        "altura": 89,
+        "baseline_offset": 85.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00EA",
+        "arquivo": "U+00EA/1.png",
+        "largura": 56,
+        "altura": 98,
+        "baseline_offset": 92.0,
+        "alinhamento": "base"
+      }
+    ],
+    "í": [
+      {
+        "variacao": 0,
+        "unicode": "U+00ED",
+        "arquivo": "U+00ED/0.png",
+        "largura": 45,
+        "altura": 88,
+        "baseline_offset": 83.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00ED",
+        "arquivo": "U+00ED/1.png",
+        "largura": 44,
+        "altura": 93,
+        "baseline_offset": 87.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ó": [
+      {
+        "variacao": 0,
+        "unicode": "U+00F3",
+        "arquivo": "U+00F3/0.png",
+        "largura": 58,
+        "altura": 92,
+        "baseline_offset": 86.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00F3",
+        "arquivo": "U+00F3/1.png",
+        "largura": 58,
+        "altura": 91,
+        "baseline_offset": 85.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ô": [
+      {
+        "variacao": 0,
+        "unicode": "U+00F4",
+        "arquivo": "U+00F4/0.png",
+        "largura": 58,
+        "altura": 93,
+        "baseline_offset": 89.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00F4",
+        "arquivo": "U+00F4/1.png",
+        "largura": 60,
+        "altura": 92,
+        "baseline_offset": 86.0,
+        "alinhamento": "base"
+      }
+    ],
+    "õ": [
+      {
+        "variacao": 0,
+        "unicode": "U+00F5",
+        "arquivo": "U+00F5/0.png",
+        "largura": 61,
+        "altura": 82,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00F5",
+        "arquivo": "U+00F5/1.png",
+        "largura": 59,
+        "altura": 86,
+        "baseline_offset": 82.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ú": [
+      {
+        "variacao": 0,
+        "unicode": "U+00FA",
+        "arquivo": "U+00FA/0.png",
+        "largura": 55,
+        "altura": 88,
+        "baseline_offset": 83.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00FA",
+        "arquivo": "U+00FA/1.png",
+        "largura": 56,
+        "altura": 94,
+        "baseline_offset": 90.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ç": [
+      {
+        "variacao": 0,
+        "unicode": "U+00E7",
+        "arquivo": "U+00E7/0.png",
+        "largura": 48,
+        "altura": 91,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00E7",
+        "arquivo": "U+00E7/1.png",
+        "largura": 52,
+        "altura": 92,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Á": [
+      {
+        "variacao": 0,
+        "unicode": "U+00C1",
+        "arquivo": "U+00C1/0.png",
+        "largura": 89,
+        "altura": 120,
+        "baseline_offset": 113.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00C1",
+        "arquivo": "U+00C1/1.png",
+        "largura": 84,
+        "altura": 117,
+        "baseline_offset": 110.0,
+        "alinhamento": "base"
+      }
+    ],
+    "À": [
+      {
+        "variacao": 0,
+        "unicode": "U+00C0",
+        "arquivo": "U+00C0/0.png",
+        "largura": 87,
+        "altura": 117,
+        "baseline_offset": 111.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00C0",
+        "arquivo": "U+00C0/1.png",
+        "largura": 84,
+        "altura": 119,
+        "baseline_offset": 114.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Â": [
+      {
+        "variacao": 0,
+        "unicode": "U+00C2",
+        "arquivo": "U+00C2/0.png",
+        "largura": 90,
+        "altura": 118,
+        "baseline_offset": 111.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00C2",
+        "arquivo": "U+00C2/1.png",
+        "largura": 83,
+        "altura": 114,
+        "baseline_offset": 105.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ã": [
+      {
+        "variacao": 0,
+        "unicode": "U+00C3",
+        "arquivo": "U+00C3/0.png",
+        "largura": 86,
+        "altura": 110,
+        "baseline_offset": 103.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00C3",
+        "arquivo": "U+00C3/1.png",
+        "largura": 88,
+        "altura": 111,
+        "baseline_offset": 104.0,
+        "alinhamento": "base"
+      }
+    ],
+    "É": [
+      {
+        "variacao": 0,
+        "unicode": "U+00C9",
+        "arquivo": "U+00C9/0.png",
+        "largura": 68,
+        "altura": 121,
+        "baseline_offset": 115.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00C9",
+        "arquivo": "U+00C9/1.png",
+        "largura": 68,
+        "altura": 114,
+        "baseline_offset": 108.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ê": [
+      {
+        "variacao": 0,
+        "unicode": "U+00CA",
+        "arquivo": "U+00CA/0.png",
+        "largura": 66,
+        "altura": 112,
+        "baseline_offset": 106.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00CA",
+        "arquivo": "U+00CA/1.png",
+        "largura": 70,
+        "altura": 122,
+        "baseline_offset": 115.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Í": [
+      {
+        "variacao": 0,
+        "unicode": "U+00CD",
+        "arquivo": "U+00CD/0.png",
+        "largura": 46,
+        "altura": 116,
+        "baseline_offset": 111.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00CD",
+        "arquivo": "U+00CD/1.png",
+        "largura": 43,
+        "altura": 119,
+        "baseline_offset": 114.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ó": [
+      {
+        "variacao": 0,
+        "unicode": "U+00D3",
+        "arquivo": "U+00D3/0.png",
+        "largura": 79,
+        "altura": 121,
+        "baseline_offset": 115.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00D3",
+        "arquivo": "U+00D3/1.png",
+        "largura": 81,
+        "altura": 113,
+        "baseline_offset": 107.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ô": [
+      {
+        "variacao": 0,
+        "unicode": "U+00D4",
+        "arquivo": "U+00D4/0.png",
+        "largura": 79,
+        "altura": 116,
+        "baseline_offset": 109.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00D4",
+        "arquivo": "U+00D4/1.png",
+        "largura": 83,
+        "altura": 116,
+        "baseline_offset": 109.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Õ": [
+      {
+        "variacao": 0,
+        "unicode": "U+00D5",
+        "arquivo": "U+00D5/0.png",
+        "largura": 82,
+        "altura": 110,
+        "baseline_offset": 103.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00D5",
+        "arquivo": "U+00D5/1.png",
+        "largura": 86,
+        "altura": 116,
+        "baseline_offset": 109.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ú": [
+      {
+        "variacao": 0,
+        "unicode": "U+00DA",
+        "arquivo": "U+00DA/0.png",
+        "largura": 71,
+        "altura": 118,
+        "baseline_offset": 112.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00DA",
+        "arquivo": "U+00DA/1.png",
+        "largura": 72,
+        "altura": 119,
+        "baseline_offset": 112.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ç": [
+      {
+        "variacao": 0,
+        "unicode": "U+00C7",
+        "arquivo": "U+00C7/0.png",
+        "largura": 72,
+        "altura": 118,
+        "baseline_offset": 83.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00C7",
+        "arquivo": "U+00C7/1.png",
+        "largura": 74,
+        "altura": 121,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      }
+    ],
+    ".": [
+      {
+        "variacao": 0,
+        "unicode": "U+002E",
+        "arquivo": "U+002E/0.png",
+        "largura": 18,
+        "altura": 18,
+        "baseline_offset": 18.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+002E",
+        "arquivo": "U+002E/1.png",
+        "largura": 18,
+        "altura": 19,
+        "baseline_offset": 18.0,
+        "alinhamento": "base"
+      }
+    ],
+    ",": [
+      {
+        "variacao": 0,
+        "unicode": "U+002C",
+        "arquivo": "U+002C/0.png",
+        "largura": 31,
+        "altura": 34,
+        "baseline_offset": 18.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+002C",
+        "arquivo": "U+002C/1.png",
+        "largura": 30,
+        "altura": 34,
+        "baseline_offset": 18.0,
+        "alinhamento": "base"
+      }
+    ],
+    ";": [
+      {
+        "variacao": 0,
+        "unicode": "U+003B",
+        "arquivo": "U+003B/0.png",
+        "largura": 31,
+        "altura": 69,
+        "baseline_offset": 53.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+003B",
+        "arquivo": "U+003B/1.png",
+        "largura": 34,
+        "altura": 72,
+        "baseline_offset": 56.0,
+        "alinhamento": "base"
+      }
+    ],
+    ":": [
+      {
+        "variacao": 0,
+        "unicode": "U+003A",
+        "arquivo": "U+003A/0.png",
+        "largura": 19,
+        "altura": 57,
+        "baseline_offset": 55.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+003A",
+        "arquivo": "U+003A/1.png",
+        "largura": 20,
+        "altura": 55,
+        "baseline_offset": 53.0,
+        "alinhamento": "base"
+      }
+    ],
+    "!": [
+      {
+        "variacao": 0,
+        "unicode": "U+0021",
+        "arquivo": "U+0021/0.png",
+        "largura": 23,
+        "altura": 76,
+        "baseline_offset": 75.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0021",
+        "arquivo": "U+0021/1.png",
+        "largura": 22,
+        "altura": 78,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      }
+    ],
+    "?": [
+      {
+        "variacao": 0,
+        "unicode": "U+003F",
+        "arquivo": "U+003F/0.png",
+        "largura": 57,
+        "altura": 89,
+        "baseline_offset": 83.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+003F",
+        "arquivo": "U+003F/1.png",
+        "largura": 50,
+        "altura": 82,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      }
+    ],
+    "(": [
+      {
+        "variacao": 0,
+        "unicode": "U+0028",
+        "arquivo": "U+0028/0.png",
+        "largura": 39,
+        "altura": 107,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0028",
+        "arquivo": "U+0028/1.png",
+        "largura": 43,
+        "altura": 110,
+        "baseline_offset": 82.0,
+        "alinhamento": "base"
+      }
+    ],
+    ")": [
+      {
+        "variacao": 0,
+        "unicode": "U+0029",
+        "arquivo": "U+0029/0.png",
+        "largura": 35,
+        "altura": 116,
+        "baseline_offset": 86.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0029",
+        "arquivo": "U+0029/1.png",
+        "largura": 38,
+        "altura": 113,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      }
+    ],
+    "-": [
+      {
+        "variacao": 0,
+        "unicode": "U+002D",
+        "arquivo": "U+002D/0.png",
+        "largura": 51,
+        "altura": 14,
+        "baseline_offset": 37.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+002D",
+        "arquivo": "U+002D/1.png",
+        "largura": 54,
+        "altura": 16,
+        "baseline_offset": 37.0,
+        "alinhamento": "base"
+      }
+    ],
+    "/": [
+      {
+        "variacao": 0,
+        "unicode": "U+002F",
+        "arquivo": "U+002F/0.png",
+        "largura": 66,
+        "altura": 95,
+        "baseline_offset": 85.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+002F",
+        "arquivo": "U+002F/1.png",
+        "largura": 61,
+        "altura": 89,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      }
+    ],
+    "\"": [
+      {
+        "variacao": 0,
+        "unicode": "U+0022",
+        "arquivo": "U+0022/0.png",
+        "largura": 37,
+        "altura": 42,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0022",
+        "arquivo": "U+0022/1.png",
+        "largura": 39,
+        "altura": 42,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      }
+    ],
+    "'": [
+      {
+        "variacao": 0,
+        "unicode": "U+0027",
+        "arquivo": "U+0027/0.png",
+        "largura": 18,
+        "altura": 40,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0027",
+        "arquivo": "U+0027/1.png",
+        "largura": 19,
+        "altura": 43,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ª": [
+      {
+        "variacao": 0,
+        "unicode": "U+00AA",
+        "arquivo": "U+00AA/0.png",
+        "largura": 45,
+        "altura": 47,
+        "baseline_offset": 82.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00AA",
+        "arquivo": "U+00AA/1.png",
+        "largura": 40,
+        "altura": 44,
+        "baseline_offset": 75.0,
+        "alinhamento": "base"
+      }
+    ],
+    "º": [
+      {
+        "variacao": 0,
+        "unicode": "U+00BA",
+        "arquivo": "U+00BA/0.png",
+        "largura": 41,
+        "altura": 47,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00BA",
+        "arquivo": "U+00BA/1.png",
+        "largura": 38,
+        "altura": 46,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      }
+    ],
+    "&": [
+      {
+        "variacao": 0,
+        "unicode": "U+0026",
+        "arquivo": "U+0026/0.png",
+        "largura": 91,
+        "altura": 87,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0026",
+        "arquivo": "U+0026/1.png",
+        "largura": 86,
+        "altura": 81,
+        "baseline_offset": 75.0,
+        "alinhamento": "base"
+      }
+    ],
+    "#": [
+      {
+        "variacao": 0,
+        "unicode": "U+0023",
+        "arquivo": "U+0023/0.png",
+        "largura": 82,
+        "altura": 76,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0023",
+        "arquivo": "U+0023/1.png",
+        "largura": 80,
+        "altura": 82,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      }
+    ],
+    "*": [
+      {
+        "variacao": 0,
+        "unicode": "U+002A",
+        "arquivo": "U+002A/0.png",
+        "largura": 56,
+        "altura": 49,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+002A",
+        "arquivo": "U+002A/1.png",
+        "largura": 57,
+        "altura": 48,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      }
+    ],
+    "@": [
+      {
+        "variacao": 0,
+        "unicode": "U+0040",
+        "arquivo": "U+0040/0.png",
+        "largura": 82,
+        "altura": 83,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0040",
+        "arquivo": "U+0040/1.png",
+        "largura": 82,
+        "altura": 82,
+        "baseline_offset": 76.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ü": [
+      {
+        "variacao": 0,
+        "unicode": "U+00FC",
+        "arquivo": "U+00FC/0.png",
+        "largura": 55,
+        "altura": 77,
+        "baseline_offset": 74.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00FC",
+        "arquivo": "U+00FC/1.png",
+        "largura": 59,
+        "altura": 84,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ñ": [
+      {
+        "variacao": 0,
+        "unicode": "U+00F1",
+        "arquivo": "U+00F1/0.png",
+        "largura": 67,
+        "altura": 81,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00F1",
+        "arquivo": "U+00F1/1.png",
+        "largura": 69,
+        "altura": 81,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ü": [
+      {
+        "variacao": 0,
+        "unicode": "U+00DC",
+        "arquivo": "U+00DC/0.png",
+        "largura": 76,
+        "altura": 103,
+        "baseline_offset": 96.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00DC",
+        "arquivo": "U+00DC/1.png",
+        "largura": 72,
+        "altura": 102,
+        "baseline_offset": 95.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ñ": [
+      {
+        "variacao": 0,
+        "unicode": "U+00D1",
+        "arquivo": "U+00D1/0.png",
+        "largura": 76,
+        "altura": 111,
+        "baseline_offset": 104.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00D1",
+        "arquivo": "U+00D1/1.png",
+        "largura": 79,
+        "altura": 110,
+        "baseline_offset": 102.0,
+        "alinhamento": "base"
+      }
+    ],
+    "¿": [
+      {
+        "variacao": 0,
+        "unicode": "U+00BF",
+        "arquivo": "U+00BF/0.png",
+        "largura": 54,
+        "altura": 98,
+        "baseline_offset": 70.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00BF",
+        "arquivo": "U+00BF/1.png",
+        "largura": 50,
+        "altura": 91,
+        "baseline_offset": 64.0,
+        "alinhamento": "base"
+      }
+    ],
+    "¡": [
+      {
+        "variacao": 0,
+        "unicode": "U+00A1",
+        "arquivo": "U+00A1/0.png",
+        "largura": 20,
+        "altura": 95,
+        "baseline_offset": 70.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00A1",
+        "arquivo": "U+00A1/1.png",
+        "largura": 25,
+        "altura": 91,
+        "baseline_offset": 67.0,
+        "alinhamento": "base"
+      }
+    ],
+    "а": [
+      {
+        "variacao": 0,
+        "unicode": "U+0430",
+        "arquivo": "U+0430/0.png",
+        "largura": 56,
+        "altura": 61,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0430",
+        "arquivo": "U+0430/1.png",
+        "largura": 58,
+        "altura": 64,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      }
+    ],
+    "б": [
+      {
+        "variacao": 0,
+        "unicode": "U+0431",
+        "arquivo": "U+0431/0.png",
+        "largura": 63,
+        "altura": 101,
+        "baseline_offset": 96.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0431",
+        "arquivo": "U+0431/1.png",
+        "largura": 64,
+        "altura": 97,
+        "baseline_offset": 92.0,
+        "alinhamento": "base"
+      }
+    ],
+    "в": [
+      {
+        "variacao": 0,
+        "unicode": "U+0432",
+        "arquivo": "U+0432/0.png",
+        "largura": 51,
+        "altura": 96,
+        "baseline_offset": 91.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0432",
+        "arquivo": "U+0432/1.png",
+        "largura": 50,
+        "altura": 92,
+        "baseline_offset": 88.0,
+        "alinhamento": "base"
+      }
+    ],
+    "г": [
+      {
+        "variacao": 0,
+        "unicode": "U+0433",
+        "arquivo": "U+0433/0.png",
+        "largura": 47,
+        "altura": 61,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0433",
+        "arquivo": "U+0433/1.png",
+        "largura": 47,
+        "altura": 66,
+        "baseline_offset": 61.0,
+        "alinhamento": "base"
+      }
+    ],
+    "д": [
+      {
+        "variacao": 0,
+        "unicode": "U+0434",
+        "arquivo": "U+0434/0.png",
+        "largura": 54,
+        "altura": 90,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0434",
+        "arquivo": "U+0434/1.png",
+        "largura": 54,
+        "altura": 96,
+        "baseline_offset": 90.0,
+        "alinhamento": "base"
+      }
+    ],
+    "е": [
+      {
+        "variacao": 0,
+        "unicode": "U+0435",
+        "arquivo": "U+0435/0.png",
+        "largura": 50,
+        "altura": 66,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0435",
+        "arquivo": "U+0435/1.png",
+        "largura": 48,
+        "altura": 64,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ё": [
+      {
+        "variacao": 0,
+        "unicode": "U+0451",
+        "arquivo": "U+0451/0.png",
+        "largura": 50,
+        "altura": 79,
+        "baseline_offset": 74.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0451",
+        "arquivo": "U+0451/1.png",
+        "largura": 52,
+        "altura": 83,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ж": [
+      {
+        "variacao": 0,
+        "unicode": "U+0436",
+        "arquivo": "U+0436/0.png",
+        "largura": 92,
+        "altura": 69,
+        "baseline_offset": 62.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0436",
+        "arquivo": "U+0436/1.png",
+        "largura": 89,
+        "altura": 67,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      }
+    ],
+    "з": [
+      {
+        "variacao": 0,
+        "unicode": "U+0437",
+        "arquivo": "U+0437/0.png",
+        "largura": 49,
+        "altura": 65,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0437",
+        "arquivo": "U+0437/1.png",
+        "largura": 50,
+        "altura": 66,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      }
+    ],
+    "и": [
+      {
+        "variacao": 0,
+        "unicode": "U+0438",
+        "arquivo": "U+0438/0.png",
+        "largura": 58,
+        "altura": 61,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0438",
+        "arquivo": "U+0438/1.png",
+        "largura": 54,
+        "altura": 60,
+        "baseline_offset": 54.0,
+        "alinhamento": "base"
+      }
+    ],
+    "й": [
+      {
+        "variacao": 0,
+        "unicode": "U+0439",
+        "arquivo": "U+0439/0.png",
+        "largura": 55,
+        "altura": 82,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0439",
+        "arquivo": "U+0439/1.png",
+        "largura": 58,
+        "altura": 85,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      }
+    ],
+    "к": [
+      {
+        "variacao": 0,
+        "unicode": "U+043A",
+        "arquivo": "U+043A/0.png",
+        "largura": 59,
+        "altura": 62,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+043A",
+        "arquivo": "U+043A/1.png",
+        "largura": 57,
+        "altura": 63,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      }
+    ],
+    "л": [
+      {
+        "variacao": 0,
+        "unicode": "U+043B",
+        "arquivo": "U+043B/0.png",
+        "largura": 64,
+        "altura": 65,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+043B",
+        "arquivo": "U+043B/1.png",
+        "largura": 63,
+        "altura": 65,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      }
+    ],
+    "м": [
+      {
+        "variacao": 0,
+        "unicode": "U+043C",
+        "arquivo": "U+043C/0.png",
+        "largura": 91,
+        "altura": 71,
+        "baseline_offset": 63.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+043C",
+        "arquivo": "U+043C/1.png",
+        "largura": 88,
+        "altura": 71,
+        "baseline_offset": 63.0,
+        "alinhamento": "base"
+      }
+    ],
+    "н": [
+      {
+        "variacao": 0,
+        "unicode": "U+043D",
+        "arquivo": "U+043D/0.png",
+        "largura": 56,
+        "altura": 64,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+043D",
+        "arquivo": "U+043D/1.png",
+        "largura": 57,
+        "altura": 63,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      }
+    ],
+    "о": [
+      {
+        "variacao": 0,
+        "unicode": "U+043E",
+        "arquivo": "U+043E/0.png",
+        "largura": 54,
+        "altura": 62,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+043E",
+        "arquivo": "U+043E/1.png",
+        "largura": 54,
+        "altura": 62,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      }
+    ],
+    "п": [
+      {
+        "variacao": 0,
+        "unicode": "U+043F",
+        "arquivo": "U+043F/0.png",
+        "largura": 71,
+        "altura": 56,
+        "baseline_offset": 54.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+043F",
+        "arquivo": "U+043F/1.png",
+        "largura": 68,
+        "altura": 57,
+        "baseline_offset": 53.0,
+        "alinhamento": "base"
+      }
+    ],
+    "р": [
+      {
+        "variacao": 0,
+        "unicode": "U+0440",
+        "arquivo": "U+0440/0.png",
+        "largura": 66,
+        "altura": 95,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0440",
+        "arquivo": "U+0440/1.png",
+        "largura": 67,
+        "altura": 94,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      }
+    ],
+    "с": [
+      {
+        "variacao": 0,
+        "unicode": "U+0441",
+        "arquivo": "U+0441/0.png",
+        "largura": 47,
+        "altura": 65,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0441",
+        "arquivo": "U+0441/1.png",
+        "largura": 49,
+        "altura": 62,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      }
+    ],
+    "т": [
+      {
+        "variacao": 0,
+        "unicode": "U+0442",
+        "arquivo": "U+0442/0.png",
+        "largura": 108,
+        "altura": 62,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0442",
+        "arquivo": "U+0442/1.png",
+        "largura": 106,
+        "altura": 60,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      }
+    ],
+    "у": [
+      {
+        "variacao": 0,
+        "unicode": "U+0443",
+        "arquivo": "U+0443/0.png",
+        "largura": 56,
+        "altura": 89,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0443",
+        "arquivo": "U+0443/1.png",
+        "largura": 60,
+        "altura": 89,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ф": [
+      {
+        "variacao": 0,
+        "unicode": "U+0444",
+        "arquivo": "U+0444/0.png",
+        "largura": 92,
+        "altura": 131,
+        "baseline_offset": 91.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0444",
+        "arquivo": "U+0444/1.png",
+        "largura": 88,
+        "altura": 133,
+        "baseline_offset": 92.0,
+        "alinhamento": "base"
+      }
+    ],
+    "х": [
+      {
+        "variacao": 0,
+        "unicode": "U+0445",
+        "arquivo": "U+0445/0.png",
+        "largura": 64,
+        "altura": 69,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0445",
+        "arquivo": "U+0445/1.png",
+        "largura": 62,
+        "altura": 68,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ц": [
+      {
+        "variacao": 0,
+        "unicode": "U+0446",
+        "arquivo": "U+0446/0.png",
+        "largura": 60,
+        "altura": 82,
+        "baseline_offset": 56.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0446",
+        "arquivo": "U+0446/1.png",
+        "largura": 59,
+        "altura": 81,
+        "baseline_offset": 55.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ч": [
+      {
+        "variacao": 0,
+        "unicode": "U+0447",
+        "arquivo": "U+0447/0.png",
+        "largura": 53,
+        "altura": 67,
+        "baseline_offset": 61.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0447",
+        "arquivo": "U+0447/1.png",
+        "largura": 51,
+        "altura": 63,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ш": [
+      {
+        "variacao": 0,
+        "unicode": "U+0448",
+        "arquivo": "U+0448/0.png",
+        "largura": 90,
+        "altura": 65,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0448",
+        "arquivo": "U+0448/1.png",
+        "largura": 87,
+        "altura": 62,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      }
+    ],
+    "щ": [
+      {
+        "variacao": 0,
+        "unicode": "U+0449",
+        "arquivo": "U+0449/0.png",
+        "largura": 93,
+        "altura": 79,
+        "baseline_offset": 56.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0449",
+        "arquivo": "U+0449/1.png",
+        "largura": 92,
+        "altura": 81,
+        "baseline_offset": 56.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ъ": [
+      {
+        "variacao": 0,
+        "unicode": "U+044A",
+        "arquivo": "U+044A/0.png",
+        "largura": 69,
+        "altura": 66,
+        "baseline_offset": 62.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+044A",
+        "arquivo": "U+044A/1.png",
+        "largura": 74,
+        "altura": 63,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ы": [
+      {
+        "variacao": 0,
+        "unicode": "U+044B",
+        "arquivo": "U+044B/0.png",
+        "largura": 73,
+        "altura": 66,
+        "baseline_offset": 62.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+044B",
+        "arquivo": "U+044B/1.png",
+        "largura": 71,
+        "altura": 66,
+        "baseline_offset": 63.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ь": [
+      {
+        "variacao": 0,
+        "unicode": "U+044C",
+        "arquivo": "U+044C/0.png",
+        "largura": 55,
+        "altura": 66,
+        "baseline_offset": 63.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+044C",
+        "arquivo": "U+044C/1.png",
+        "largura": 51,
+        "altura": 61,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      }
+    ],
+    "э": [
+      {
+        "variacao": 0,
+        "unicode": "U+044D",
+        "arquivo": "U+044D/0.png",
+        "largura": 55,
+        "altura": 59,
+        "baseline_offset": 54.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+044D",
+        "arquivo": "U+044D/1.png",
+        "largura": 54,
+        "altura": 64,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ю": [
+      {
+        "variacao": 0,
+        "unicode": "U+044E",
+        "arquivo": "U+044E/0.png",
+        "largura": 87,
+        "altura": 64,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+044E",
+        "arquivo": "U+044E/1.png",
+        "largura": 87,
+        "altura": 68,
+        "baseline_offset": 63.0,
+        "alinhamento": "base"
+      }
+    ],
+    "я": [
+      {
+        "variacao": 0,
+        "unicode": "U+044F",
+        "arquivo": "U+044F/0.png",
+        "largura": 54,
+        "altura": 62,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+044F",
+        "arquivo": "U+044F/1.png",
+        "largura": 54,
+        "altura": 67,
+        "baseline_offset": 62.0,
+        "alinhamento": "base"
+      }
+    ],
+    "А": [
+      {
+        "variacao": 0,
+        "unicode": "U+0410",
+        "arquivo": "U+0410/0.png",
+        "largura": 91,
+        "altura": 89,
+        "baseline_offset": 82.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0410",
+        "arquivo": "U+0410/1.png",
+        "largura": 95,
+        "altura": 95,
+        "baseline_offset": 86.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Б": [
+      {
+        "variacao": 0,
+        "unicode": "U+0411",
+        "arquivo": "U+0411/0.png",
+        "largura": 70,
+        "altura": 95,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0411",
+        "arquivo": "U+0411/1.png",
+        "largura": 70,
+        "altura": 91,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      }
+    ],
+    "В": [
+      {
+        "variacao": 0,
+        "unicode": "U+0412",
+        "arquivo": "U+0412/0.png",
+        "largura": 69,
+        "altura": 86,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0412",
+        "arquivo": "U+0412/1.png",
+        "largura": 70,
+        "altura": 90,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Г": [
+      {
+        "variacao": 0,
+        "unicode": "U+0413",
+        "arquivo": "U+0413/0.png",
+        "largura": 75,
+        "altura": 82,
+        "baseline_offset": 75.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0413",
+        "arquivo": "U+0413/1.png",
+        "largura": 75,
+        "altura": 89,
+        "baseline_offset": 82.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Д": [
+      {
+        "variacao": 0,
+        "unicode": "U+0414",
+        "arquivo": "U+0414/0.png",
+        "largura": 101,
+        "altura": 116,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0414",
+        "arquivo": "U+0414/1.png",
+        "largura": 99,
+        "altura": 114,
+        "baseline_offset": 83.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Е": [
+      {
+        "variacao": 0,
+        "unicode": "U+0415",
+        "arquivo": "U+0415/0.png",
+        "largura": 61,
+        "altura": 82,
+        "baseline_offset": 74.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0415",
+        "arquivo": "U+0415/1.png",
+        "largura": 65,
+        "altura": 87,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ё": [
+      {
+        "variacao": 0,
+        "unicode": "U+0401",
+        "arquivo": "U+0401/0.png",
+        "largura": 67,
+        "altura": 105,
+        "baseline_offset": 97.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0401",
+        "arquivo": "U+0401/1.png",
+        "largura": 59,
+        "altura": 97,
+        "baseline_offset": 90.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ж": [
+      {
+        "variacao": 0,
+        "unicode": "U+0416",
+        "arquivo": "U+0416/0.png",
+        "largura": 110,
+        "altura": 97,
+        "baseline_offset": 87.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0416",
+        "arquivo": "U+0416/1.png",
+        "largura": 112,
+        "altura": 97,
+        "baseline_offset": 87.0,
+        "alinhamento": "base"
+      }
+    ],
+    "З": [
+      {
+        "variacao": 0,
+        "unicode": "U+0417",
+        "arquivo": "U+0417/0.png",
+        "largura": 64,
+        "altura": 93,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0417",
+        "arquivo": "U+0417/1.png",
+        "largura": 65,
+        "altura": 96,
+        "baseline_offset": 86.0,
+        "alinhamento": "base"
+      }
+    ],
+    "И": [
+      {
+        "variacao": 0,
+        "unicode": "U+0418",
+        "arquivo": "U+0418/0.png",
+        "largura": 81,
+        "altura": 92,
+        "baseline_offset": 87.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0418",
+        "arquivo": "U+0418/1.png",
+        "largura": 81,
+        "altura": 92,
+        "baseline_offset": 87.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Й": [
+      {
+        "variacao": 0,
+        "unicode": "U+0419",
+        "arquivo": "U+0419/0.png",
+        "largura": 82,
+        "altura": 112,
+        "baseline_offset": 108.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0419",
+        "arquivo": "U+0419/1.png",
+        "largura": 80,
+        "altura": 113,
+        "baseline_offset": 108.0,
+        "alinhamento": "base"
+      }
+    ],
+    "К": [
+      {
+        "variacao": 0,
+        "unicode": "U+041A",
+        "arquivo": "U+041A/0.png",
+        "largura": 90,
+        "altura": 84,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+041A",
+        "arquivo": "U+041A/1.png",
+        "largura": 86,
+        "altura": 85,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Л": [
+      {
+        "variacao": 0,
+        "unicode": "U+041B",
+        "arquivo": "U+041B/0.png",
+        "largura": 90,
+        "altura": 92,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+041B",
+        "arquivo": "U+041B/1.png",
+        "largura": 90,
+        "altura": 88,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      }
+    ],
+    "М": [
+      {
+        "variacao": 0,
+        "unicode": "U+041C",
+        "arquivo": "U+041C/0.png",
+        "largura": 100,
+        "altura": 90,
+        "baseline_offset": 83.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+041C",
+        "arquivo": "U+041C/1.png",
+        "largura": 96,
+        "altura": 96,
+        "baseline_offset": 88.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Н": [
+      {
+        "variacao": 0,
+        "unicode": "U+041D",
+        "arquivo": "U+041D/0.png",
+        "largura": 78,
+        "altura": 87,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+041D",
+        "arquivo": "U+041D/1.png",
+        "largura": 77,
+        "altura": 85,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      }
+    ],
+    "О": [
+      {
+        "variacao": 0,
+        "unicode": "U+041E",
+        "arquivo": "U+041E/0.png",
+        "largura": 84,
+        "altura": 88,
+        "baseline_offset": 83.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+041E",
+        "arquivo": "U+041E/1.png",
+        "largura": 82,
+        "altura": 86,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      }
+    ],
+    "П": [
+      {
+        "variacao": 0,
+        "unicode": "U+041F",
+        "arquivo": "U+041F/0.png",
+        "largura": 76,
+        "altura": 89,
+        "baseline_offset": 83.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+041F",
+        "arquivo": "U+041F/1.png",
+        "largura": 79,
+        "altura": 85,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Р": [
+      {
+        "variacao": 0,
+        "unicode": "U+0420",
+        "arquivo": "U+0420/0.png",
+        "largura": 69,
+        "altura": 87,
+        "baseline_offset": 82.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0420",
+        "arquivo": "U+0420/1.png",
+        "largura": 68,
+        "altura": 82,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      }
+    ],
+    "С": [
+      {
+        "variacao": 0,
+        "unicode": "U+0421",
+        "arquivo": "U+0421/0.png",
+        "largura": 72,
+        "altura": 85,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0421",
+        "arquivo": "U+0421/1.png",
+        "largura": 70,
+        "altura": 88,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Т": [
+      {
+        "variacao": 0,
+        "unicode": "U+0422",
+        "arquivo": "U+0422/0.png",
+        "largura": 87,
+        "altura": 83,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0422",
+        "arquivo": "U+0422/1.png",
+        "largura": 83,
+        "altura": 78,
+        "baseline_offset": 74.0,
+        "alinhamento": "base"
+      }
+    ],
+    "У": [
+      {
+        "variacao": 0,
+        "unicode": "U+0423",
+        "arquivo": "U+0423/0.png",
+        "largura": 79,
+        "altura": 87,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0423",
+        "arquivo": "U+0423/1.png",
+        "largura": 83,
+        "altura": 85,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ф": [
+      {
+        "variacao": 0,
+        "unicode": "U+0424",
+        "arquivo": "U+0424/0.png",
+        "largura": 90,
+        "altura": 104,
+        "baseline_offset": 91.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0424",
+        "arquivo": "U+0424/1.png",
+        "largura": 89,
+        "altura": 104,
+        "baseline_offset": 90.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Х": [
+      {
+        "variacao": 0,
+        "unicode": "U+0425",
+        "arquivo": "U+0425/0.png",
+        "largura": 82,
+        "altura": 83,
+        "baseline_offset": 74.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0425",
+        "arquivo": "U+0425/1.png",
+        "largura": 83,
+        "altura": 87,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ц": [
+      {
+        "variacao": 0,
+        "unicode": "U+0426",
+        "arquivo": "U+0426/0.png",
+        "largura": 87,
+        "altura": 113,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0426",
+        "arquivo": "U+0426/1.png",
+        "largura": 85,
+        "altura": 109,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ч": [
+      {
+        "variacao": 0,
+        "unicode": "U+0427",
+        "arquivo": "U+0427/0.png",
+        "largura": 70,
+        "altura": 89,
+        "baseline_offset": 82.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0427",
+        "arquivo": "U+0427/1.png",
+        "largura": 73,
+        "altura": 92,
+        "baseline_offset": 85.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ш": [
+      {
+        "variacao": 0,
+        "unicode": "U+0428",
+        "arquivo": "U+0428/0.png",
+        "largura": 108,
+        "altura": 82,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0428",
+        "arquivo": "U+0428/1.png",
+        "largura": 114,
+        "altura": 80,
+        "baseline_offset": 75.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Щ": [
+      {
+        "variacao": 0,
+        "unicode": "U+0429",
+        "arquivo": "U+0429/0.png",
+        "largura": 120,
+        "altura": 103,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0429",
+        "arquivo": "U+0429/1.png",
+        "largura": 131,
+        "altura": 107,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ъ": [
+      {
+        "variacao": 0,
+        "unicode": "U+042A",
+        "arquivo": "U+042A/0.png",
+        "largura": 88,
+        "altura": 91,
+        "baseline_offset": 83.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+042A",
+        "arquivo": "U+042A/1.png",
+        "largura": 85,
+        "altura": 92,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ы": [
+      {
+        "variacao": 0,
+        "unicode": "U+042B",
+        "arquivo": "U+042B/0.png",
+        "largura": 92,
+        "altura": 86,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+042B",
+        "arquivo": "U+042B/1.png",
+        "largura": 85,
+        "altura": 86,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ь": [
+      {
+        "variacao": 0,
+        "unicode": "U+042C",
+        "arquivo": "U+042C/0.png",
+        "largura": 71,
+        "altura": 87,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+042C",
+        "arquivo": "U+042C/1.png",
+        "largura": 72,
+        "altura": 87,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Э": [
+      {
+        "variacao": 0,
+        "unicode": "U+042D",
+        "arquivo": "U+042D/0.png",
+        "largura": 67,
+        "altura": 89,
+        "baseline_offset": 85.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+042D",
+        "arquivo": "U+042D/1.png",
+        "largura": 68,
+        "altura": 89,
+        "baseline_offset": 85.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ю": [
+      {
+        "variacao": 0,
+        "unicode": "U+042E",
+        "arquivo": "U+042E/0.png",
+        "largura": 102,
+        "altura": 88,
+        "baseline_offset": 83.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+042E",
+        "arquivo": "U+042E/1.png",
+        "largura": 103,
+        "altura": 88,
+        "baseline_offset": 82.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Я": [
+      {
+        "variacao": 0,
+        "unicode": "U+042F",
+        "arquivo": "U+042F/0.png",
+        "largura": 75,
+        "altura": 91,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+042F",
+        "arquivo": "U+042F/1.png",
+        "largura": 79,
+        "altura": 94,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      }
+    ],
+    "+": [
+      {
+        "variacao": 0,
+        "unicode": "U+002B",
+        "arquivo": "U+002B/0.png",
+        "largura": 54,
+        "altura": 53,
+        "baseline_offset": 54.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+002B",
+        "arquivo": "U+002B/1.png",
+        "largura": 55,
+        "altura": 56,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      }
+    ],
+    "=": [
+      {
+        "variacao": 0,
+        "unicode": "U+003D",
+        "arquivo": "U+003D/0.png",
+        "largura": 56,
+        "altura": 42,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+003D",
+        "arquivo": "U+003D/1.png",
+        "largura": 54,
+        "altura": 41,
+        "baseline_offset": 55.0,
+        "alinhamento": "base"
+      }
+    ],
+    "±": [
+      {
+        "variacao": 0,
+        "unicode": "U+00B1",
+        "arquivo": "U+00B1/0.png",
+        "largura": 55,
+        "altura": 69,
+        "baseline_offset": 65.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00B1",
+        "arquivo": "U+00B1/1.png",
+        "largura": 55,
+        "altura": 69,
+        "baseline_offset": 66.0,
+        "alinhamento": "base"
+      }
+    ],
+    "×": [
+      {
+        "variacao": 0,
+        "unicode": "U+00D7",
+        "arquivo": "U+00D7/0.png",
+        "largura": 47,
+        "altura": 47,
+        "baseline_offset": 47.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00D7",
+        "arquivo": "U+00D7/1.png",
+        "largura": 50,
+        "altura": 49,
+        "baseline_offset": 50.0,
+        "alinhamento": "base"
+      }
+    ],
+    "·": [
+      {
+        "variacao": 0,
+        "unicode": "U+00B7",
+        "arquivo": "U+00B7/0.png",
+        "largura": 18,
+        "altura": 17,
+        "baseline_offset": 42.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00B7",
+        "arquivo": "U+00B7/1.png",
+        "largura": 18,
+        "altura": 17,
+        "baseline_offset": 40.0,
+        "alinhamento": "base"
+      }
+    ],
+    "÷": [
+      {
+        "variacao": 0,
+        "unicode": "U+00F7",
+        "arquivo": "U+00F7/0.png",
+        "largura": 55,
+        "altura": 55,
+        "baseline_offset": 55.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00F7",
+        "arquivo": "U+00F7/1.png",
+        "largura": 54,
+        "altura": 56,
+        "baseline_offset": 56.0,
+        "alinhamento": "base"
+      }
+    ],
+    "<": [
+      {
+        "variacao": 0,
+        "unicode": "U+003C",
+        "arquivo": "U+003C/0.png",
+        "largura": 48,
+        "altura": 61,
+        "baseline_offset": 65.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+003C",
+        "arquivo": "U+003C/1.png",
+        "largura": 49,
+        "altura": 62,
+        "baseline_offset": 68.0,
+        "alinhamento": "base"
+      }
+    ],
+    ">": [
+      {
+        "variacao": 0,
+        "unicode": "U+003E",
+        "arquivo": "U+003E/0.png",
+        "largura": 52,
+        "altura": 64,
+        "baseline_offset": 65.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+003E",
+        "arquivo": "U+003E/1.png",
+        "largura": 53,
+        "altura": 62,
+        "baseline_offset": 63.0,
+        "alinhamento": "base"
+      }
+    ],
+    "≤": [
+      {
+        "variacao": 0,
+        "unicode": "U+2264",
+        "arquivo": "U+2264/0.png",
+        "largura": 55,
+        "altura": 72,
+        "baseline_offset": 69.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+2264",
+        "arquivo": "U+2264/1.png",
+        "largura": 55,
+        "altura": 70,
+        "baseline_offset": 66.0,
+        "alinhamento": "base"
+      }
+    ],
+    "≥": [
+      {
+        "variacao": 0,
+        "unicode": "U+2265",
+        "arquivo": "U+2265/0.png",
+        "largura": 57,
+        "altura": 72,
+        "baseline_offset": 69.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+2265",
+        "arquivo": "U+2265/1.png",
+        "largura": 54,
+        "altura": 70,
+        "baseline_offset": 66.0,
+        "alinhamento": "base"
+      }
+    ],
+    "≠": [
+      {
+        "variacao": 0,
+        "unicode": "U+2260",
+        "arquivo": "U+2260/0.png",
+        "largura": 54,
+        "altura": 63,
+        "baseline_offset": 66.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+2260",
+        "arquivo": "U+2260/1.png",
+        "largura": 55,
+        "altura": 63,
+        "baseline_offset": 65.0,
+        "alinhamento": "base"
+      }
+    ],
+    "≈": [
+      {
+        "variacao": 0,
+        "unicode": "U+2248",
+        "arquivo": "U+2248/0.png",
+        "largura": 71,
+        "altura": 45,
+        "baseline_offset": 55.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+2248",
+        "arquivo": "U+2248/1.png",
+        "largura": 73,
+        "altura": 45,
+        "baseline_offset": 56.0,
+        "alinhamento": "base"
+      }
+    ],
+    "≡": [
+      {
+        "variacao": 0,
+        "unicode": "U+2261",
+        "arquivo": "U+2261/0.png",
+        "largura": 56,
+        "altura": 61,
+        "baseline_offset": 67.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+2261",
+        "arquivo": "U+2261/1.png",
+        "largura": 53,
+        "altura": 60,
+        "baseline_offset": 65.0,
+        "alinhamento": "base"
+      }
+    ],
+    "∝": [
+      {
+        "variacao": 0,
+        "unicode": "U+221D",
+        "arquivo": "U+221D/0.png",
+        "largura": 65,
+        "altura": 47,
+        "baseline_offset": 53.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+221D",
+        "arquivo": "U+221D/1.png",
+        "largura": 66,
+        "altura": 45,
+        "baseline_offset": 53.0,
+        "alinhamento": "base"
+      }
+    ],
+    "°": [
+      {
+        "variacao": 0,
+        "unicode": "U+00B0",
+        "arquivo": "U+00B0/0.png",
+        "largura": 41,
+        "altura": 35,
+        "baseline_offset": 71.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+00B0",
+        "arquivo": "U+00B0/1.png",
+        "largura": 40,
+        "altura": 36,
+        "baseline_offset": 73.0,
+        "alinhamento": "base"
+      }
+    ],
+    "[": [
+      {
+        "variacao": 0,
+        "unicode": "U+005B",
+        "arquivo": "U+005B/0.png",
+        "largura": 38,
+        "altura": 113,
+        "baseline_offset": 82.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+005B",
+        "arquivo": "U+005B/1.png",
+        "largura": 39,
+        "altura": 105,
+        "baseline_offset": 76.0,
+        "alinhamento": "base"
+      }
+    ],
+    "]": [
+      {
+        "variacao": 0,
+        "unicode": "U+005D",
+        "arquivo": "U+005D/0.png",
+        "largura": 51,
+        "altura": 109,
+        "baseline_offset": 82.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+005D",
+        "arquivo": "U+005D/1.png",
+        "largura": 44,
+        "altura": 113,
+        "baseline_offset": 85.0,
+        "alinhamento": "base"
+      }
+    ],
+    "{": [
+      {
+        "variacao": 0,
+        "unicode": "U+007B",
+        "arquivo": "U+007B/0.png",
+        "largura": 51,
+        "altura": 110,
+        "baseline_offset": 82.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+007B",
+        "arquivo": "U+007B/1.png",
+        "largura": 47,
+        "altura": 108,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      }
+    ],
+    "}": [
+      {
+        "variacao": 0,
+        "unicode": "U+007D",
+        "arquivo": "U+007D/0.png",
+        "largura": 45,
+        "altura": 110,
+        "baseline_offset": 82.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+007D",
+        "arquivo": "U+007D/1.png",
+        "largura": 52,
+        "altura": 116,
+        "baseline_offset": 88.0,
+        "alinhamento": "base"
+      }
+    ],
+    "|": [
+      {
+        "variacao": 0,
+        "unicode": "U+007C",
+        "arquivo": "U+007C/0.png",
+        "largura": 14,
+        "altura": 156,
+        "baseline_offset": 103.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+007C",
+        "arquivo": "U+007C/1.png",
+        "largura": 18,
+        "altura": 157,
+        "baseline_offset": 104.0,
+        "alinhamento": "base"
+      }
+    ],
+    "%": [
+      {
+        "variacao": 0,
+        "unicode": "U+0025",
+        "arquivo": "U+0025/0.png",
+        "largura": 69,
+        "altura": 71,
+        "baseline_offset": 70.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0025",
+        "arquivo": "U+0025/1.png",
+        "largura": 65,
+        "altura": 71,
+        "baseline_offset": 70.0,
+        "alinhamento": "base"
+      }
+    ],
+    "∂": [
+      {
+        "variacao": 0,
+        "unicode": "U+2202",
+        "arquivo": "U+2202/0.png",
+        "largura": 56,
+        "altura": 85,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+2202",
+        "arquivo": "U+2202/1.png",
+        "largura": 54,
+        "altura": 82,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      }
+    ],
+    "∇": [
+      {
+        "variacao": 0,
+        "unicode": "U+2207",
+        "arquivo": "U+2207/0.png",
+        "largura": 70,
+        "altura": 83,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+2207",
+        "arquivo": "U+2207/1.png",
+        "largura": 71,
+        "altura": 86,
+        "baseline_offset": 82.0,
+        "alinhamento": "base"
+      }
+    ],
+    "∫": [
+      {
+        "variacao": 0,
+        "unicode": "U+222B",
+        "arquivo": "U+222B/0.png",
+        "largura": 51,
+        "altura": 144,
+        "baseline_offset": 72.0,
+        "alinhamento": "centro"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+222B",
+        "arquivo": "U+222B/1.png",
+        "largura": 52,
+        "altura": 140,
+        "baseline_offset": 70.0,
+        "alinhamento": "centro"
+      }
+    ],
+    "∬": [
+      {
+        "variacao": 0,
+        "unicode": "U+222C",
+        "arquivo": "U+222C/0.png",
+        "largura": 73,
+        "altura": 136,
+        "baseline_offset": 68.0,
+        "alinhamento": "centro"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+222C",
+        "arquivo": "U+222C/1.png",
+        "largura": 82,
+        "altura": 143,
+        "baseline_offset": 71.5,
+        "alinhamento": "centro"
+      }
+    ],
+    "∭": [
+      {
+        "variacao": 0,
+        "unicode": "U+222D",
+        "arquivo": "U+222D/0.png",
+        "largura": 108,
+        "altura": 148,
+        "baseline_offset": 74.0,
+        "alinhamento": "centro"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+222D",
+        "arquivo": "U+222D/1.png",
+        "largura": 112,
+        "altura": 151,
+        "baseline_offset": 75.5,
+        "alinhamento": "centro"
+      }
+    ],
+    "∮": [
+      {
+        "variacao": 0,
+        "unicode": "U+222E",
+        "arquivo": "U+222E/0.png",
+        "largura": 66,
+        "altura": 134,
+        "baseline_offset": 67.0,
+        "alinhamento": "centro"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+222E",
+        "arquivo": "U+222E/1.png",
+        "largura": 67,
+        "altura": 144,
+        "baseline_offset": 72.0,
+        "alinhamento": "centro"
+      }
+    ],
+    "∑": [
+      {
+        "variacao": 0,
+        "unicode": "U+2211",
+        "arquivo": "U+2211/0.png",
+        "largura": 85,
+        "altura": 131,
+        "baseline_offset": 65.5,
+        "alinhamento": "centro"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+2211",
+        "arquivo": "U+2211/1.png",
+        "largura": 85,
+        "altura": 130,
+        "baseline_offset": 65.0,
+        "alinhamento": "centro"
+      }
+    ],
+    "∏": [
+      {
+        "variacao": 0,
+        "unicode": "U+220F",
+        "arquivo": "U+220F/0.png",
+        "largura": 79,
+        "altura": 130,
+        "baseline_offset": 65.0,
+        "alinhamento": "centro"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+220F",
+        "arquivo": "U+220F/1.png",
+        "largura": 78,
+        "altura": 133,
+        "baseline_offset": 66.5,
+        "alinhamento": "centro"
+      }
+    ],
+    "√": [
+      {
+        "variacao": 0,
+        "unicode": "U+221A",
+        "arquivo": "U+221A/0.png",
+        "largura": 76,
+        "altura": 90,
+        "baseline_offset": 89.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+221A",
+        "arquivo": "U+221A/1.png",
+        "largura": 78,
+        "altura": 84,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      }
+    ],
+    "∞": [
+      {
+        "variacao": 0,
+        "unicode": "U+221E",
+        "arquivo": "U+221E/0.png",
+        "largura": 64,
+        "altura": 39,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+221E",
+        "arquivo": "U+221E/1.png",
+        "largura": 65,
+        "altura": 39,
+        "baseline_offset": 55.0,
+        "alinhamento": "base"
+      }
+    ],
+    "→": [
+      {
+        "variacao": 0,
+        "unicode": "U+2192",
+        "arquivo": "U+2192/0.png",
+        "largura": 78,
+        "altura": 41,
+        "baseline_offset": 54.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+2192",
+        "arquivo": "U+2192/1.png",
+        "largura": 79,
+        "altura": 39,
+        "baseline_offset": 48.0,
+        "alinhamento": "base"
+      }
+    ],
+    "⇒": [
+      {
+        "variacao": 0,
+        "unicode": "U+21D2",
+        "arquivo": "U+21D2/0.png",
+        "largura": 79,
+        "altura": 52,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+21D2",
+        "arquivo": "U+21D2/1.png",
+        "largura": 76,
+        "altura": 52,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      }
+    ],
+    "⃗": [
+      {
+        "variacao": 0,
+        "unicode": "U+20D7",
+        "arquivo": "U+20D7/0.png",
+        "largura": 56,
+        "altura": 19,
+        "baseline_offset": 19.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+20D7",
+        "arquivo": "U+20D7/1.png",
+        "largura": 52,
+        "altura": 19,
+        "baseline_offset": 19.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ℝ": [
+      {
+        "variacao": 0,
+        "unicode": "U+211D",
+        "arquivo": "U+211D/0.png",
+        "largura": 64,
+        "altura": 81,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+211D",
+        "arquivo": "U+211D/1.png",
+        "largura": 61,
+        "altura": 80,
+        "baseline_offset": 76.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ℕ": [
+      {
+        "variacao": 0,
+        "unicode": "U+2115",
+        "arquivo": "U+2115/0.png",
+        "largura": 72,
+        "altura": 83,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+2115",
+        "arquivo": "U+2115/1.png",
+        "largura": 74,
+        "altura": 79,
+        "baseline_offset": 75.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ℤ": [
+      {
+        "variacao": 0,
+        "unicode": "U+2124",
+        "arquivo": "U+2124/0.png",
+        "largura": 62,
+        "altura": 82,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+2124",
+        "arquivo": "U+2124/1.png",
+        "largura": 68,
+        "altura": 83,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      }
+    ],
+    "∈": [
+      {
+        "variacao": 0,
+        "unicode": "U+2208",
+        "arquivo": "U+2208/0.png",
+        "largura": 56,
+        "altura": 58,
+        "baseline_offset": 62.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+2208",
+        "arquivo": "U+2208/1.png",
+        "largura": 62,
+        "altura": 59,
+        "baseline_offset": 62.0,
+        "alinhamento": "base"
+      }
+    ],
+    "∪": [
+      {
+        "variacao": 0,
+        "unicode": "U+222A",
+        "arquivo": "U+222A/0.png",
+        "largura": 58,
+        "altura": 58,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+222A",
+        "arquivo": "U+222A/1.png",
+        "largura": 57,
+        "altura": 57,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      }
+    ],
+    "∩": [
+      {
+        "variacao": 0,
+        "unicode": "U+2229",
+        "arquivo": "U+2229/0.png",
+        "largura": 66,
+        "altura": 82,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+2229",
+        "arquivo": "U+2229/1.png",
+        "largura": 68,
+        "altura": 82,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      }
+    ],
+    "α": [
+      {
+        "variacao": 0,
+        "unicode": "U+03B1",
+        "arquivo": "U+03B1/0.png",
+        "largura": 73,
+        "altura": 71,
+        "baseline_offset": 62.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03B1",
+        "arquivo": "U+03B1/1.png",
+        "largura": 69,
+        "altura": 71,
+        "baseline_offset": 64.0,
+        "alinhamento": "base"
+      }
+    ],
+    "β": [
+      {
+        "variacao": 0,
+        "unicode": "U+03B2",
+        "arquivo": "U+03B2/0.png",
+        "largura": 61,
+        "altura": 118,
+        "baseline_offset": 90.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03B2",
+        "arquivo": "U+03B2/1.png",
+        "largura": 61,
+        "altura": 122,
+        "baseline_offset": 93.0,
+        "alinhamento": "base"
+      }
+    ],
+    "γ": [
+      {
+        "variacao": 0,
+        "unicode": "U+03B3",
+        "arquivo": "U+03B3/0.png",
+        "largura": 85,
+        "altura": 97,
+        "baseline_offset": 65.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03B3",
+        "arquivo": "U+03B3/1.png",
+        "largura": 86,
+        "altura": 90,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      }
+    ],
+    "δ": [
+      {
+        "variacao": 0,
+        "unicode": "U+03B4",
+        "arquivo": "U+03B4/0.png",
+        "largura": 67,
+        "altura": 97,
+        "baseline_offset": 92.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03B4",
+        "arquivo": "U+03B4/1.png",
+        "largura": 62,
+        "altura": 94,
+        "baseline_offset": 89.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ε": [
+      {
+        "variacao": 0,
+        "unicode": "U+03B5",
+        "arquivo": "U+03B5/0.png",
+        "largura": 54,
+        "altura": 67,
+        "baseline_offset": 62.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03B5",
+        "arquivo": "U+03B5/1.png",
+        "largura": 54,
+        "altura": 64,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      }
+    ],
+    "η": [
+      {
+        "variacao": 0,
+        "unicode": "U+03B7",
+        "arquivo": "U+03B7/0.png",
+        "largura": 78,
+        "altura": 89,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03B7",
+        "arquivo": "U+03B7/1.png",
+        "largura": 77,
+        "altura": 86,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      }
+    ],
+    "θ": [
+      {
+        "variacao": 0,
+        "unicode": "U+03B8",
+        "arquivo": "U+03B8/0.png",
+        "largura": 63,
+        "altura": 95,
+        "baseline_offset": 90.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03B8",
+        "arquivo": "U+03B8/1.png",
+        "largura": 64,
+        "altura": 90,
+        "baseline_offset": 85.0,
+        "alinhamento": "base"
+      }
+    ],
+    "λ": [
+      {
+        "variacao": 0,
+        "unicode": "U+03BB",
+        "arquivo": "U+03BB/0.png",
+        "largura": 63,
+        "altura": 94,
+        "baseline_offset": 88.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03BB",
+        "arquivo": "U+03BB/1.png",
+        "largura": 67,
+        "altura": 97,
+        "baseline_offset": 91.0,
+        "alinhamento": "base"
+      }
+    ],
+    "μ": [
+      {
+        "variacao": 0,
+        "unicode": "U+03BC",
+        "arquivo": "U+03BC/0.png",
+        "largura": 82,
+        "altura": 82,
+        "baseline_offset": 51.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03BC",
+        "arquivo": "U+03BC/1.png",
+        "largura": 81,
+        "altura": 83,
+        "baseline_offset": 52.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ν": [
+      {
+        "variacao": 0,
+        "unicode": "U+03BD",
+        "arquivo": "U+03BD/0.png",
+        "largura": 66,
+        "altura": 67,
+        "baseline_offset": 61.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03BD",
+        "arquivo": "U+03BD/1.png",
+        "largura": 65,
+        "altura": 62,
+        "baseline_offset": 56.0,
+        "alinhamento": "base"
+      }
+    ],
+    "π": [
+      {
+        "variacao": 0,
+        "unicode": "U+03C0",
+        "arquivo": "U+03C0/0.png",
+        "largura": 88,
+        "altura": 62,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03C0",
+        "arquivo": "U+03C0/1.png",
+        "largura": 84,
+        "altura": 58,
+        "baseline_offset": 53.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ρ": [
+      {
+        "variacao": 0,
+        "unicode": "U+03C1",
+        "arquivo": "U+03C1/0.png",
+        "largura": 54,
+        "altura": 88,
+        "baseline_offset": 57.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03C1",
+        "arquivo": "U+03C1/1.png",
+        "largura": 56,
+        "altura": 91,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      }
+    ],
+    "σ": [
+      {
+        "variacao": 0,
+        "unicode": "U+03C3",
+        "arquivo": "U+03C3/0.png",
+        "largura": 70,
+        "altura": 63,
+        "baseline_offset": 58.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03C3",
+        "arquivo": "U+03C3/1.png",
+        "largura": 69,
+        "altura": 64,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      }
+    ],
+    "τ": [
+      {
+        "variacao": 0,
+        "unicode": "U+03C4",
+        "arquivo": "U+03C4/0.png",
+        "largura": 70,
+        "altura": 63,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03C4",
+        "arquivo": "U+03C4/1.png",
+        "largura": 68,
+        "altura": 63,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      }
+    ],
+    "φ": [
+      {
+        "variacao": 0,
+        "unicode": "U+03C6",
+        "arquivo": "U+03C6/0.png",
+        "largura": 74,
+        "altura": 111,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03C6",
+        "arquivo": "U+03C6/1.png",
+        "largura": 76,
+        "altura": 108,
+        "baseline_offset": 80.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ψ": [
+      {
+        "variacao": 0,
+        "unicode": "U+03C8",
+        "arquivo": "U+03C8/0.png",
+        "largura": 80,
+        "altura": 95,
+        "baseline_offset": 60.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03C8",
+        "arquivo": "U+03C8/1.png",
+        "largura": 84,
+        "altura": 94,
+        "baseline_offset": 61.0,
+        "alinhamento": "base"
+      }
+    ],
+    "ω": [
+      {
+        "variacao": 0,
+        "unicode": "U+03C9",
+        "arquivo": "U+03C9/0.png",
+        "largura": 88,
+        "altura": 64,
+        "baseline_offset": 59.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03C9",
+        "arquivo": "U+03C9/1.png",
+        "largura": 89,
+        "altura": 68,
+        "baseline_offset": 64.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Δ": [
+      {
+        "variacao": 0,
+        "unicode": "U+0394",
+        "arquivo": "U+0394/0.png",
+        "largura": 92,
+        "altura": 91,
+        "baseline_offset": 86.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+0394",
+        "arquivo": "U+0394/1.png",
+        "largura": 91,
+        "altura": 85,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Σ": [
+      {
+        "variacao": 0,
+        "unicode": "U+03A3",
+        "arquivo": "U+03A3/0.png",
+        "largura": 75,
+        "altura": 90,
+        "baseline_offset": 83.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03A3",
+        "arquivo": "U+03A3/1.png",
+        "largura": 79,
+        "altura": 79,
+        "baseline_offset": 74.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Φ": [
+      {
+        "variacao": 0,
+        "unicode": "U+03A6",
+        "arquivo": "U+03A6/0.png",
+        "largura": 94,
+        "altura": 94,
+        "baseline_offset": 84.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03A6",
+        "arquivo": "U+03A6/1.png",
+        "largura": 88,
+        "altura": 94,
+        "baseline_offset": 87.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ψ": [
+      {
+        "variacao": 0,
+        "unicode": "U+03A8",
+        "arquivo": "U+03A8/0.png",
+        "largura": 83,
+        "altura": 84,
+        "baseline_offset": 78.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03A8",
+        "arquivo": "U+03A8/1.png",
+        "largura": 86,
+        "altura": 83,
+        "baseline_offset": 77.0,
+        "alinhamento": "base"
+      }
+    ],
+    "Ω": [
+      {
+        "variacao": 0,
+        "unicode": "U+03A9",
+        "arquivo": "U+03A9/0.png",
+        "largura": 107,
+        "altura": 87,
+        "baseline_offset": 81.0,
+        "alinhamento": "base"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+03A9",
+        "arquivo": "U+03A9/1.png",
+        "largura": 104,
+        "altura": 85,
+        "baseline_offset": 79.0,
+        "alinhamento": "base"
+      }
+    ],
+    "": [
+      {
+        "variacao": 0,
+        "unicode": "U+E001",
+        "arquivo": "U+E001/0.png",
+        "largura": 52,
+        "altura": 171,
+        "baseline_offset": 85.5,
+        "alinhamento": "centro"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+E001",
+        "arquivo": "U+E001/1.png",
+        "largura": 49,
+        "altura": 176,
+        "baseline_offset": 88.0,
+        "alinhamento": "centro"
+      }
+    ],
+    "": [
+      {
+        "variacao": 0,
+        "unicode": "U+E002",
+        "arquivo": "U+E002/0.png",
+        "largura": 46,
+        "altura": 171,
+        "baseline_offset": 85.5,
+        "alinhamento": "centro"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+E002",
+        "arquivo": "U+E002/1.png",
+        "largura": 41,
+        "altura": 174,
+        "baseline_offset": 87.0,
+        "alinhamento": "centro"
+      }
+    ],
+    "": [
+      {
+        "variacao": 0,
+        "unicode": "U+E003",
+        "arquivo": "U+E003/0.png",
+        "largura": 45,
+        "altura": 183,
+        "baseline_offset": 91.5,
+        "alinhamento": "centro"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+E003",
+        "arquivo": "U+E003/1.png",
+        "largura": 44,
+        "altura": 179,
+        "baseline_offset": 89.5,
+        "alinhamento": "centro"
+      }
+    ],
+    "": [
+      {
+        "variacao": 0,
+        "unicode": "U+E004",
+        "arquivo": "U+E004/0.png",
+        "largura": 60,
+        "altura": 183,
+        "baseline_offset": 91.5,
+        "alinhamento": "centro"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+E004",
+        "arquivo": "U+E004/1.png",
+        "largura": 60,
+        "altura": 169,
+        "baseline_offset": 84.5,
+        "alinhamento": "centro"
+      }
+    ],
+    "": [
+      {
+        "variacao": 0,
+        "unicode": "U+E005",
+        "arquivo": "U+E005/0.png",
+        "largura": 59,
+        "altura": 177,
+        "baseline_offset": 88.5,
+        "alinhamento": "centro"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+E005",
+        "arquivo": "U+E005/1.png",
+        "largura": 64,
+        "altura": 161,
+        "baseline_offset": 80.5,
+        "alinhamento": "centro"
+      }
+    ],
+    "": [
+      {
+        "variacao": 0,
+        "unicode": "U+E006",
+        "arquivo": "U+E006/0.png",
+        "largura": 57,
+        "altura": 176,
+        "baseline_offset": 88.0,
+        "alinhamento": "centro"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+E006",
+        "arquivo": "U+E006/1.png",
+        "largura": 55,
+        "altura": 164,
+        "baseline_offset": 82.0,
+        "alinhamento": "centro"
+      }
+    ],
+    "": [
+      {
+        "variacao": 0,
+        "unicode": "U+E007",
+        "arquivo": "U+E007/0.png",
+        "largura": 29,
+        "altura": 249,
+        "baseline_offset": 124.5,
+        "alinhamento": "centro"
+      },
+      {
+        "variacao": 1,
+        "unicode": "U+E007",
+        "arquivo": "U+E007/1.png",
+        "largura": 26,
+        "altura": 240,
+        "baseline_offset": 120.0,
+        "alinhamento": "centro"
+      }
+    ]
+  }
+}

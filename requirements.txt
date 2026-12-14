@@ -1,0 +1,8 @@
+opencv-python-headless
+pillow
+reportlab
+numpy
+pytest
+customtkinter
+pymupdf
+pyinstaller

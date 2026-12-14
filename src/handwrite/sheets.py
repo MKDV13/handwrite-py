@@ -749,10 +749,12 @@ def gerar_folha(
     pdf = Canvas(str(pdf_out), pagesize=A4)
     titulo_tipo = _TITULOS_TIPO_FOLHA.get(tipo_norm, "PT-BR")
     pdf.setTitle(f"handwrite-py - Folha-guia {titulo_tipo}")
+    emitir_omr = (not isinstance(variacoes, bool)) and variacoes == 3 and caracteres is None
 
     for page_idx in range(num_pages):
         _desenhar_fiduciais(pdf)
-        _desenhar_marcador_omr(pdf, tipo_norm, page_idx + 1)
+        if emitir_omr:
+            _desenhar_marcador_omr(pdf, tipo_norm, page_idx + 1)
         _desenhar_cabecalho(pdf, page_idx, num_pages, tipo=tipo_norm)
 
         start = page_idx * cells_per_page

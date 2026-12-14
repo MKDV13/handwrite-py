@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -23,6 +26,7 @@ from handwrite.bridge import (  # noqa: E402
     EDITOR_SPLIT_RATIO_MAX,
     EDITOR_SPLIT_RATIO_MIN,
     HandwriteBridge,
+    _decode_dropped_base64,
 )
 
 
@@ -222,13 +226,18 @@ def test_receive_dropped_files_scan_layout_paper_and_cleanup(tmp_path: Path) -> 
         kind="paper",
     )
     assert paper_res["ok"] is True
-    assert Path(paper_res["path"]).is_file()
+    paper_path = Path(paper_res["path"]).resolve()
+    assert paper_path.is_file()
+    dropped_papers_dir = (tmp_path / "dropped_papers").resolve()
+    assert paper_path.is_relative_to(dropped_papers_dir)
 
     temp_root = bridge._drop_temp_dir
     assert temp_root is not None and temp_root.is_dir()
+    assert not paper_path.is_relative_to(temp_root)
     cleaned = bridge.cleanup_dropped_temp_files()
     assert cleaned["ok"] is True
     assert not temp_root.exists()
+    assert paper_path.is_file()
 
 
 def test_validate_dropped_paths_and_native_event(tmp_path: Path) -> None:
@@ -287,6 +296,8 @@ def test_i18n_split_and_dnd_keys_parity_and_html_elements() -> None:
     required_new_keys = (
         "write.resizerAria",
         "write.resizerHint",
+        "sheets.clearFiles",
+        "sheets.clearFilesTitle",
         "dnd.overlayTitle",
         "dnd.overlayHintWrite",
         "dnd.overlayHintSheets",
@@ -296,6 +307,8 @@ def test_i18n_split_and_dnd_keys_parity_and_html_elements() -> None:
         "dnd.paperSelected",
         "dnd.unsupportedFormat",
         "dnd.fileTooLarge",
+        "dnd.tooManyFiles",
+        "dnd.batchTooLarge",
     )
 
     base_keys = set(dicts["pt-BR"].keys())
@@ -308,7 +321,124 @@ def test_i18n_split_and_dnd_keys_parity_and_html_elements() -> None:
     html = (ROOT_DIR / "ui" / "index.html").read_text(encoding="utf-8")
     assert 'id="split-resizer"' in html
     assert 'id="drop-overlay"' in html
+    assert 'id="btn-clear-scan-files"' in html
     write_idx = html.index('id="view-write"')
     profiles_idx = html.index('id="view-profiles"')
     resizer_idx = html.index('id="split-resizer"')
     assert write_idx < resizer_idx < profiles_idx
+
+    app_js = (ROOT_DIR / "ui" / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'addEventListener("lostpointercapture"' in app_js
+    assert 'window.addEventListener("blur", () => finishSplitDrag())' in app_js
+    assert "DND_MAX_FILES" in app_js
+    assert "DND_MAX_BATCH_BYTES" in app_js
+    assert "Promise.all" not in app_js
+
+    sheets_js = (ROOT_DIR / "ui" / "js" / "sheets.js").read_text(encoding="utf-8")
+    assert "clearScanFiles" in sheets_js
+    assert "handwrite_drop_" in sheets_js
+
+
+def test_orphan_drop_temp_cleanup_and_sequential_batches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_temp = tmp_path / "fake_temp"
+    fake_temp.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(fake_temp))
+
+    orphan_old = fake_temp / "handwrite_drop_old_orphan"
+    orphan_old.mkdir()
+    (orphan_old / "stale.png").write_bytes(b"stale")
+    old_ts = time.time() - 7200.0
+    os.utime(orphan_old, (old_ts, old_ts))
+
+    other_dir = fake_temp / "unrelated_temp_dir"
+    other_dir.mkdir()
+    os.utime(other_dir, (old_ts, old_ts))
+
+    active_bridge = HandwriteBridge(base_dir=tmp_path / "app1")
+    r1 = active_bridge.receive_dropped_files(
+        [
+            {
+                "name": "p1.png",
+                "data_b64": base64.b64encode(b"\x89PNG\r\n\x1a\np1").decode("ascii"),
+            }
+        ],
+        kind="scan",
+        batch_id="seq_batch_1",
+    )
+    r2 = active_bridge.receive_dropped_files(
+        [
+            {
+                "name": "p2.png",
+                "data_b64": base64.b64encode(b"\x89PNG\r\n\x1a\np2").decode("ascii"),
+            }
+        ],
+        kind="scan",
+        batch_id="seq_batch_1",
+    )
+    assert r1["ok"] is True and r2["ok"] is True
+    assert Path(r1["files"][0]).is_file()
+    assert Path(r2["files"][0]).is_file()
+    assert Path(r1["files"][0]).parent == Path(r2["files"][0]).parent
+
+    assert active_bridge._drop_temp_dir is not None
+    os.utime(active_bridge._drop_temp_dir, (old_ts, old_ts))
+
+    # Nova instancia deve limpar orfao antigo, mantendo diretorio ativo e pastas de terceiros
+    second_bridge = HandwriteBridge(base_dir=tmp_path / "app2")
+    assert not orphan_old.exists()
+    assert other_dir.is_dir()
+    assert active_bridge._drop_temp_dir.is_dir()
+    assert Path(r1["files"][0]).is_file()
+    assert Path(r2["files"][0]).is_file()
+
+    # Layout substitui lote anterior de layout, sem apagar scans ativos
+    l1 = active_bridge.receive_dropped_files(
+        [
+            {
+                "name": "layout1.json",
+                "data_b64": base64.b64encode(b'{"cells": []}').decode("ascii"),
+            }
+        ],
+        kind="layout",
+    )
+    l2 = active_bridge.receive_dropped_files(
+        [
+            {
+                "name": "layout2.json",
+                "data_b64": base64.b64encode(b'{"cells": []}').decode("ascii"),
+            }
+        ],
+        kind="layout",
+    )
+    assert l1["ok"] is True and l2["ok"] is True
+    assert not Path(l1["path"]).exists()
+    assert Path(l2["path"]).is_file()
+    assert Path(r1["files"][0]).is_file()
+
+    active_bridge.clear_dropped_temp_files("scan")
+    assert not Path(r1["files"][0]).exists()
+    assert not Path(r2["files"][0]).exists()
+    assert Path(l2["path"]).is_file()
+
+    active_bridge.cleanup_dropped_temp_files()
+    second_bridge.cleanup_dropped_temp_files()
+
+
+def test_decode_dropped_base64_skips_regex_without_whitespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = b"hello-handwrite-v1.0.1"
+    clean_b64 = base64.b64encode(payload).decode("ascii")
+
+    class _FailRegex:
+        def sub(self, *args, **kwargs):
+            raise AssertionError("Nao deveria chamar regex.sub sem whitespace")
+
+    monkeypatch.setattr(bridge_mod, "_WHITESPACE_RE", _FailRegex())
+    assert _decode_dropped_base64(clean_b64) == payload
+
+    monkeypatch.undo()
+    spaced_b64 = f"{clean_b64[:8]}\n {clean_b64[8:]}"
+    assert _decode_dropped_base64(spaced_b64) == payload

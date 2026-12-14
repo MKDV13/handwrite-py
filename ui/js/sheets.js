@@ -14,6 +14,14 @@ function sortScanFilesNaturally(files) {
   });
 }
 
+function isDropTempPath(filePath) {
+  return /(?:^|[\\/])handwrite_drop_[^\\/]*(?:[\\/]|$)/i.test(String(filePath || ""));
+}
+
+function getPathBaseNameLower(filePath) {
+  return (String(filePath || "").split(/[\\/]/).pop() || "").trim().toLowerCase();
+}
+
 export function createSheets({
   elements,
   api,
@@ -110,6 +118,10 @@ export function createSheets({
   function updateScanFilesDisplay() {
     if (selectedScanFiles.length === 0) {
       elements.scanFilesDisplay.value = "";
+      elements.scanFilesDisplay.title = "";
+      if (elements.clearScanFilesBtn) {
+        elements.clearScanFilesBtn.classList.add("is-hidden");
+      }
       return;
     }
     const names = selectedScanFiles
@@ -122,6 +134,18 @@ export function createSheets({
       count: selectedScanFiles.length,
       names: `${names}${suffix}`,
     });
+    elements.scanFilesDisplay.title = selectedScanFiles.join("\n");
+    if (elements.clearScanFilesBtn) {
+      elements.clearScanFilesBtn.classList.remove("is-hidden");
+    }
+  }
+
+  function clearScanFiles({ cleanupTemp = true } = {}) {
+    selectedScanFiles = [];
+    updateScanFilesDisplay();
+    if (cleanupTemp && typeof api()?.clear_dropped_temp_files === "function") {
+      api().clear_dropped_temp_files("scan").catch(() => {});
+    }
   }
 
   function refreshLabels() {
@@ -138,15 +162,37 @@ export function createSheets({
     if (incoming.length === 0) return 0;
 
     const existingLower = new Set(selectedScanFiles.map((p) => p.toLowerCase()));
+    const existingBaseNames = new Set(
+      selectedScanFiles.map(getPathBaseNameLower).filter(Boolean)
+    );
+    const existingTempBaseNames = new Set(
+      selectedScanFiles
+        .filter(isDropTempPath)
+        .map(getPathBaseNameLower)
+        .filter(Boolean)
+    );
     let added = 0;
     const merged = [...selectedScanFiles];
     for (const filePath of incoming) {
       const key = filePath.toLowerCase();
-      if (!existingLower.has(key)) {
-        existingLower.add(key);
-        merged.push(filePath);
-        added += 1;
+      if (existingLower.has(key)) continue;
+
+      const baseName = getPathBaseNameLower(filePath);
+      const fromTemp = isDropTempPath(filePath);
+      if (baseName) {
+        if (fromTemp && existingBaseNames.has(baseName)) continue;
+        if (!fromTemp && existingTempBaseNames.has(baseName)) continue;
       }
+
+      existingLower.add(key);
+      if (baseName) {
+        existingBaseNames.add(baseName);
+        if (fromTemp) {
+          existingTempBaseNames.add(baseName);
+        }
+      }
+      merged.push(filePath);
+      added += 1;
     }
     selectedScanFiles = sortScanFilesNaturally(merged);
     updateScanFilesDisplay();
@@ -165,6 +211,9 @@ export function createSheets({
     elements.scanLayoutInput.value = "";
     setLayoutHighlight(false);
     updateLayoutModeUI();
+    if (typeof api()?.clear_dropped_temp_files === "function") {
+      api().clear_dropped_temp_files("layout").catch(() => {});
+    }
   }
 
   // Bloco 1: Gerar Folha-Guia
@@ -253,6 +302,9 @@ export function createSheets({
         return;
       }
       if (!res.cancelled && Array.isArray(res.files) && res.files.length > 0) {
+        if (typeof api()?.clear_dropped_temp_files === "function") {
+          api().clear_dropped_temp_files("scan").catch(() => {});
+        }
         selectedScanFiles = sortScanFilesNaturally(res.files);
         updateScanFilesDisplay();
       }
@@ -260,6 +312,13 @@ export function createSheets({
       showToast(err?.message || t("common.error"), "error");
     }
   });
+
+  if (elements.clearScanFilesBtn) {
+    elements.clearScanFilesBtn.addEventListener("click", () => {
+      clearScanFiles({ cleanupTemp: true });
+      setScanStatusKey("sheets.scanReady");
+    });
+  }
 
   elements.pickLayoutFileBtn.addEventListener("click", async () => {
     try {
@@ -269,6 +328,9 @@ export function createSheets({
         return;
       }
       if (!res.cancelled && res.path) {
+        if (typeof api()?.clear_dropped_temp_files === "function") {
+          api().clear_dropped_temp_files("layout").catch(() => {});
+        }
         setLayoutFile(res.path);
       }
     } catch (err) {
@@ -354,6 +416,7 @@ export function createSheets({
         );
       }
       await onProfilesChanged?.(res.profile_dir || profile);
+      clearScanFiles({ cleanupTemp: true });
     } catch (err) {
       const msg = err?.message || t("common.error");
       setScanStatusRaw(msg, "error");
@@ -371,6 +434,7 @@ export function createSheets({
     setProfiles,
     refreshLabels,
     addScanFiles,
+    clearScanFiles,
     setLayoutFile,
     clearLayoutFile,
   };

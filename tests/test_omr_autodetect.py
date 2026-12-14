@@ -441,3 +441,69 @@ def test_i18n_omr_autodetect_paridade_e_ui_html() -> None:
     assert 'id="scan-layout-field"' in html
     assert 'id="btn-clear-layout-file"' in html
     assert 'data-i18n-placeholder="sheets.layoutAutoPlaceholder"' in html
+
+
+def test_omr_restrito_a_variacoes_3_e_caracteres_padrao(tmp_path: Path) -> None:
+    casos_sem_omr = [
+        ("matematica", 2, None, "math_v2"),
+        ("en", 4, None, "en_v4"),
+        ("pt-BR", 3, "abc123", "pt_custom"),
+    ]
+    perfil = create_profile(tmp_path, "OmrRestrito")
+    bridge = HandwriteBridge(base_dir=tmp_path)
+
+    for tipo_req, variacoes, caracteres, tag in casos_sem_omr:
+        pdf_path = tmp_path / f"guia_{tag}.pdf"
+        layout_path = tmp_path / f"layout_{tag}.json"
+        layout = gerar_folha(
+            pdf_path=pdf_path,
+            layout_path=layout_path,
+            variacoes=variacoes,
+            caracteres=caracteres,
+            tipo=tipo_req,
+        )
+        pngs = _rasterizar_pdf_para_pngs(pdf_path, tmp_path / f"pages_{tag}")
+        assert len(pngs) == int(layout["num_pages"])
+
+        for png_path in pngs:
+            img_bgr = _ler_bgr(png_path)
+            warped = retificar_pagina(img_bgr, detectar_fiduciais(img_bgr))
+            assert detect_sheet_omr(warped) is None
+
+        res_auto = bridge.import_scan(
+            [str(p) for p in pngs],
+            None,
+            perfil["id"],
+            acumular=False,
+        )
+        assert res_auto["ok"] is False
+        assert res_auto.get("auto_detect_failed") is True
+        assert res_auto.get("omr_error_code") == "detection_failed"
+
+        res_manual = bridge.import_scan(
+            [str(p) for p in pngs],
+            str(layout_path),
+            perfil["id"],
+            acumular=False,
+        )
+        assert res_manual["ok"] is True
+        assert res_manual["auto_detected"] is False
+
+    # Padrao (variacoes=3, caracteres=None) continua emitindo OMR
+    pdf_en = tmp_path / "guia_en_v3.pdf"
+    layout_en = gerar_folha(
+        pdf_path=pdf_en,
+        layout_path=tmp_path / "layout_en_v3.json",
+        variacoes=3,
+        caracteres=None,
+        tipo="en",
+    )
+    pngs_en = _rasterizar_pdf_para_pngs(pdf_en, tmp_path / "pages_en_v3")
+    assert len(pngs_en) == int(layout_en["num_pages"])
+    for expected_page, png_path in enumerate(pngs_en, start=1):
+        img_bgr = _ler_bgr(png_path)
+        warped = retificar_pagina(img_bgr, detectar_fiduciais(img_bgr))
+        assert detect_sheet_omr(warped) == {
+            "sheet_type": "en",
+            "page_index": expected_page,
+        }

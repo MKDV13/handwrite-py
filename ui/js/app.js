@@ -23,6 +23,9 @@ const SPLIT_MIN_EDITOR_PX = 220;
 const SPLIT_MIN_PREVIEW_PX = 240;
 
 const DND_MAX_FILE_BYTES = 50 * 1024 * 1024;
+const DND_MAX_FILES = 64;
+const DND_MAX_BATCH_BYTES = 200 * 1024 * 1024;
+const DND_DEDUP_WINDOW_MS = 2500;
 const DND_PROJECT_EXTS = new Set([".hwpy"]);
 const DND_LAYOUT_EXTS = new Set([".json"]);
 const DND_MEDIA_EXTS = new Set([
@@ -128,7 +131,7 @@ async function initApp() {
   }
 
   const state = {
-    appVersion: initRes.app_version || initRes.app?.version || "1.0.0",
+    appVersion: initRes.app_version || initRes.app?.version || "1.0.1",
     updateInfo: null,
     baseDir: initRes.app?.base_dir || "",
     profiles: initRes.profiles || [],
@@ -278,7 +281,7 @@ async function initApp() {
 
   function formatVersion(raw) {
     const cleaned = String(raw ?? "").trim();
-    if (!cleaned) return "v1.0.0";
+    if (!cleaned) return "v1.0.1";
     return /^v/i.test(cleaned) ? `v${cleaned.slice(1)}` : `v${cleaned}`;
   }
 
@@ -527,6 +530,7 @@ async function initApp() {
       guideStatusBox: document.getElementById("guide-status-box"),
       scanFilesDisplay: document.getElementById("scan-files-display"),
       pickScanFilesBtn: document.getElementById("btn-pick-scan-files"),
+      clearScanFilesBtn: document.getElementById("btn-clear-scan-files"),
       scanLayoutField: document.getElementById("scan-layout-field"),
       scanLayoutInput: document.getElementById("scan-layout-input"),
       pickLayoutFileBtn: document.getElementById("btn-pick-layout-file"),
@@ -873,11 +877,19 @@ async function initApp() {
   if (splitResizer && writeGrid && writeEditorPanel && writePreviewPanel) {
     let splitDrag = null;
 
-    const finishSplitDrag = (pointerId) => {
-      if (!splitDrag || splitDrag.pointerId !== pointerId) return;
+    const finishSplitDrag = (pointerId = null) => {
+      if (!splitDrag) return;
+      if (
+        pointerId !== null &&
+        pointerId !== undefined &&
+        splitDrag.pointerId !== pointerId
+      ) {
+        return;
+      }
+      const activePointerId = splitDrag.pointerId;
       try {
-        if (splitResizer.hasPointerCapture?.(pointerId)) {
-          splitResizer.releasePointerCapture(pointerId);
+        if (splitResizer.hasPointerCapture?.(activePointerId)) {
+          splitResizer.releasePointerCapture(activePointerId);
         }
       } catch {
         // Ignore release errors
@@ -902,7 +914,11 @@ async function initApp() {
         startEditorW: editorRect.width,
         totalFlexW,
       };
-      splitResizer.setPointerCapture?.(e.pointerId);
+      try {
+        splitResizer.setPointerCapture?.(e.pointerId);
+      } catch {
+        // Ignore capture errors
+      }
       splitResizer.classList.add("is-dragging");
       document.body.classList.add("is-col-resizing");
     });
@@ -932,6 +948,10 @@ async function initApp() {
     splitResizer.addEventListener("pointercancel", (e) =>
       finishSplitDrag(e.pointerId)
     );
+    splitResizer.addEventListener("lostpointercapture", (e) =>
+      finishSplitDrag(e.pointerId)
+    );
+    window.addEventListener("blur", () => finishSplitDrag());
 
     splitResizer.addEventListener("dblclick", (e) => {
       e.preventDefault();
@@ -1041,8 +1061,10 @@ async function initApp() {
           if (!res?.ok) {
             showToast(res?.error || t("common.error"), "error");
           } else if (Array.isArray(res.files) && res.files.length > 0) {
-            sheets.addScanFiles(res.files);
-            showToast(t("dnd.scansAdded", { count: res.files.length }), "success");
+            const added = sheets.addScanFiles(res.files);
+            if (added > 0) {
+              showToast(t("dnd.scansAdded", { count: added }), "success");
+            }
           }
         } catch (err) {
           showToast(err?.message || t("common.error"), "error");
@@ -1104,6 +1126,18 @@ async function initApp() {
     const files = Array.from(fileList || []);
     if (files.length === 0) return;
 
+    if (files.length > DND_MAX_FILES) {
+      showToast(t("dnd.tooManyFiles", { max: DND_MAX_FILES }), "warning");
+      return;
+    }
+
+    const totalBytes = files.reduce((sum, f) => sum + (Number(f?.size) || 0), 0);
+    if (totalBytes > DND_MAX_BATCH_BYTES) {
+      const maxBatchMb = Math.round(DND_MAX_BATCH_BYTES / (1024 * 1024));
+      showToast(t("dnd.batchTooLarge", { maxMb: maxBatchMb }), "warning");
+      return;
+    }
+
     const maxMb = Math.round(DND_MAX_FILE_BYTES / (1024 * 1024));
     const checkSize = (file) => {
       if (file.size > DND_MAX_FILE_BYTES) {
@@ -1143,19 +1177,29 @@ async function initApp() {
 
       const validScans = scanFiles.filter(checkSize);
       if (validScans.length > 0) {
+        const batchId = `scan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const stagedFiles = [];
         try {
-          const payload = await Promise.all(
-            validScans.map(async (f) => ({
-              name: f.name,
-              data_b64: await readFileAsBase64(f),
-            }))
-          );
-          const res = await api.receive_dropped_files(payload, "scan");
-          if (!res?.ok) {
-            showToast(res?.error || t("common.error"), "error");
-          } else if (Array.isArray(res.files) && res.files.length > 0) {
-            sheets.addScanFiles(res.files);
-            showToast(t("dnd.scansAdded", { count: res.files.length }), "success");
+          for (const file of validScans) {
+            const b64 = await readFileAsBase64(file);
+            const res = await api.receive_dropped_files(
+              [{ name: file.name, data_b64: b64 }],
+              "scan",
+              batchId
+            );
+            if (!res?.ok) {
+              showToast(res?.error || t("common.error"), "error");
+              break;
+            }
+            if (Array.isArray(res.files) && res.files.length > 0) {
+              stagedFiles.push(...res.files);
+            }
+          }
+          if (stagedFiles.length > 0) {
+            const added = sheets.addScanFiles(stagedFiles);
+            if (added > 0) {
+              showToast(t("dnd.scansAdded", { count: added }), "success");
+            }
           }
         } catch (err) {
           showToast(err?.message || t("common.error"), "error");
@@ -1222,8 +1266,43 @@ async function initApp() {
   }
 
   let dragDepth = 0;
-  let pendingFallbackTimer = null;
-  let pendingNativeDropHandled = false;
+  let pendingDrop = null;
+  let lastHandledDrop = null;
+  let nextDropId = 0;
+
+  function computeDropSignature(items) {
+    const names = (Array.isArray(items) ? items : [])
+      .map((item) => {
+        if (typeof item === "string") return getBaseName(item).trim().toLowerCase();
+        return getBaseName(item?.name || "").trim().toLowerCase();
+      })
+      .filter(Boolean)
+      .sort();
+    return `${names.length}:${names.join("|")}`;
+  }
+
+  function clearPendingDrop() {
+    if (pendingDrop && pendingDrop.timerId !== null) {
+      clearTimeout(pendingDrop.timerId);
+    }
+    pendingDrop = null;
+  }
+
+  function markDropHandled(signature, dropId = null) {
+    lastHandledDrop = {
+      id: dropId,
+      signature: signature || "",
+      timestamp: Date.now(),
+    };
+  }
+
+  function isDuplicateRecentDrop(signature) {
+    if (!lastHandledDrop || !signature) return false;
+    if (Date.now() - lastHandledDrop.timestamp > DND_DEDUP_WINDOW_MS) {
+      return false;
+    }
+    return lastHandledDrop.signature === signature;
+  }
 
   function showDropOverlay() {
     if (!dropOverlay) return;
@@ -1239,13 +1318,32 @@ async function initApp() {
   }
 
   window.__handwriteOnNativeDrop = (paths) => {
-    if (pendingFallbackTimer !== null) {
-      clearTimeout(pendingFallbackTimer);
-      pendingFallbackTimer = null;
-    }
-    pendingNativeDropHandled = true;
     hideDropOverlay();
-    handleDroppedPaths(paths);
+    const cleanPaths = (Array.isArray(paths) ? paths : [])
+      .map((p) => String(p || "").trim())
+      .filter(Boolean);
+    if (cleanPaths.length === 0) return;
+
+    const signature = computeDropSignature(cleanPaths);
+    if (
+      pendingDrop &&
+      (!signature || !pendingDrop.signature || pendingDrop.signature === signature)
+    ) {
+      const current = pendingDrop;
+      clearPendingDrop();
+      if (current.handled) return;
+      current.handled = true;
+      markDropHandled(signature || current.signature, current.id);
+      handleDroppedPaths(cleanPaths);
+      return;
+    }
+
+    if (isDuplicateRecentDrop(signature)) {
+      return;
+    }
+
+    markDropHandled(signature);
+    handleDroppedPaths(cleanPaths);
   };
 
   window.addEventListener("dragenter", (e) => {
@@ -1284,28 +1382,43 @@ async function initApp() {
     e.preventDefault();
     if (files.length === 0) return;
 
+    const signature = computeDropSignature(files);
+    if (isDuplicateRecentDrop(signature)) {
+      return;
+    }
+
     const directPaths = files
       .map((f) => f.pywebviewFullPath || f.path || "")
       .filter((p) => typeof p === "string" && p.length > 0);
     if (directPaths.length === files.length) {
+      clearPendingDrop();
+      markDropHandled(computeDropSignature(directPaths));
       handleDroppedPaths(directPaths);
       return;
     }
 
     if (Boolean(window.__handwriteNativeDropReady || initRes.native_drop_enabled)) {
-      if (pendingFallbackTimer !== null) {
-        clearTimeout(pendingFallbackTimer);
-      }
-      pendingNativeDropHandled = false;
-      pendingFallbackTimer = setTimeout(() => {
-        pendingFallbackTimer = null;
-        if (!pendingNativeDropHandled) {
-          handleDroppedBrowserFiles(files);
-        }
+      clearPendingDrop();
+      const token = {
+        id: ++nextDropId,
+        signature,
+        timerId: null,
+        handled: false,
+      };
+      token.timerId = setTimeout(() => {
+        if (pendingDrop !== token || token.handled) return;
+        token.handled = true;
+        pendingDrop = null;
+        if (isDuplicateRecentDrop(token.signature)) return;
+        markDropHandled(token.signature, token.id);
+        handleDroppedBrowserFiles(files);
       }, 350);
+      pendingDrop = token;
       return;
     }
 
+    clearPendingDrop();
+    markDropHandled(signature);
     handleDroppedBrowserFiles(files);
   });
 

@@ -7,11 +7,13 @@ import base64
 import binascii
 import contextlib
 import ctypes
+import hashlib
 import io
 import json
 import math
 import os
 import platform
+import posixpath
 import re
 import shutil
 import subprocess
@@ -26,7 +28,7 @@ import webbrowser
 import weakref
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from PIL import Image
 
@@ -83,12 +85,17 @@ DROP_SCAN_EXTS: frozenset[str] = DROP_IMAGE_EXTS | frozenset({".pdf"})
 DROP_PAPER_EXTS: frozenset[str] = DROP_IMAGE_EXTS | frozenset({".pdf"})
 DROP_MAX_FILE_BYTES = 50 * 1024 * 1024  # 50 MiB
 DROP_MAX_FILES = 64
+DROP_ORPHAN_MAX_AGE_S = 3600.0
+_ACTIVE_DROP_TEMP_DIRS: set[str] = set()
 _UNSAFE_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_WHITESPACE_RE = re.compile(r"\s+")
+_ASCII_WHITESPACE_CHARS = (" ", "\n", "\r", "\t", "\f", "\v", "\x1c", "\x1d", "\x1e", "\x1f")
 
 GITHUB_REPO = "MKDV13/handwrite-py"
 GITHUB_RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 GITHUB_RELEASES_WEB_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 ALLOWED_RELEASE_URL_PREFIX = f"https://github.com/{GITHUB_REPO}"
+ALLOWED_RELEASE_PATH_PREFIX = f"/{GITHUB_REPO}/releases"
 UPDATE_CHECK_TIMEOUT_S = 4.0
 
 _SEMVER_RE = re.compile(
@@ -134,19 +141,46 @@ def is_newer_version(latest: str | None, current: str | None) -> bool:
 
 
 def _is_allowed_release_url(url: str | None) -> bool:
-    """Valida que a URL pertence estritamente ao repositorio permitido no GitHub."""
+    """Valida que a URL pertence estritamente a pagina de releases do repositorio permitido."""
     if not url:
         return False
     text = str(url).strip()
-    if not text or any(ch.isspace() for ch in text):
-        return False
-    if not text.startswith(ALLOWED_RELEASE_URL_PREFIX):
+    if not text or "\\" in text or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text):
         return False
     parsed = urlparse(text)
-    if parsed.scheme != "https" or parsed.netloc.lower() != "github.com":
+    if (
+        parsed.scheme != "https"
+        or parsed.netloc.lower() != "github.com"
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.port is not None
+    ):
         return False
-    expected_path = f"/{GITHUB_REPO}"
-    return parsed.path == expected_path or parsed.path.startswith(f"{expected_path}/")
+    if parsed.params:
+        return False
+
+    raw_path = parsed.path
+    decoded_once = unquote(raw_path)
+    decoded_twice = unquote(decoded_once)
+    for candidate in (raw_path, decoded_once, decoded_twice):
+        if (
+            not candidate
+            or "\\" in candidate
+            or ";" in candidate
+            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in candidate)
+        ):
+            return False
+        if any(seg in (".", "..") for seg in candidate.split("/")):
+            return False
+
+    raw_norm = posixpath.normpath(raw_path)
+    decoded_norm = posixpath.normpath(decoded_once)
+    for norm in (raw_norm, decoded_norm):
+        if norm != ALLOWED_RELEASE_PATH_PREFIX and not norm.startswith(
+            f"{ALLOWED_RELEASE_PATH_PREFIX}/"
+        ):
+            return False
+    return True
 
 
 def _normalize_ui_language(lang: str | None, *, strict: bool = False) -> str:
@@ -246,9 +280,10 @@ def _decode_dropped_base64(
         raise ValueError("Conteudo base64 invalido.")
 
     b64_str = content_b64.strip()
-    if b64_str.lower().startswith("data:") and "," in b64_str:
+    if b64_str[:5].lower() == "data:" and "," in b64_str:
         b64_str = b64_str.split(",", 1)[1]
-    b64_str = re.sub(r"\s+", "", b64_str)
+    if not b64_str.isascii() or any(ws in b64_str for ws in _ASCII_WHITESPACE_CHARS):
+        b64_str = _WHITESPACE_RE.sub("", b64_str)
     if not b64_str:
         raise ValueError("Arquivo vazio nao pode ser importado.")
 
@@ -281,7 +316,15 @@ def _allowed_exts_for_drop_kind(kind: str) -> tuple[str, frozenset[str]]:
 
 
 def _cleanup_temp_dir_path(path_str: str) -> None:
+    _ACTIVE_DROP_TEMP_DIRS.discard(path_str)
     shutil.rmtree(path_str, ignore_errors=True)
+
+
+def _sanitize_batch_id(raw_batch_id: Any) -> str | None:
+    if raw_batch_id is None:
+        return None
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "", str(raw_batch_id))[:48]
+    return cleaned or None
 
 
 def _windows_known_desktop_dir() -> Path | None:
@@ -414,13 +457,13 @@ class HandwriteBridge:
         self._native_drop_enabled: bool = False
         self._drop_temp_dir: Path | None = None
         self._drop_temp_finalizer: weakref.finalize | None = None
+        self._drop_batches_by_kind: dict[str, list[Path]] = {"scan": [], "layout": []}
+        self._cleanup_orphaned_drop_temp_dirs()
 
     def set_window(self, window: Any | None) -> None:
         """Associa a janela pywebview ativa para dialogos nativos de arquivo."""
         self._window = window
-        self._native_drop_enabled: bool = False
-        self._drop_temp_dir: Path | None = None
-        self._drop_temp_finalizer: weakref.finalize | None = None
+        self._native_drop_enabled = False
 
     def _demo_dir_override(self) -> Path | None:
         cand_base = self._base_dir / "assets" / "demo_profile"
@@ -1642,9 +1685,51 @@ class HandwriteBridge:
         except Exception:
             pass
 
+    def _ensure_dropped_papers_dir(self) -> Path:
+        papers_dir = (self._base_dir / "dropped_papers").resolve()
+        papers_dir.mkdir(parents=True, exist_ok=True)
+        return papers_dir
+
+    def _cleanup_orphaned_drop_temp_dirs(
+        self,
+        *,
+        max_age_seconds: float = DROP_ORPHAN_MAX_AGE_S,
+        temp_root: Path | None = None,
+    ) -> int:
+        root = Path(temp_root) if temp_root is not None else Path(tempfile.gettempdir())
+        if not root.is_dir():
+            return 0
+        now = time.time()
+        current_dir = (
+            str(self._drop_temp_dir.resolve()) if self._drop_temp_dir is not None else None
+        )
+        removed = 0
+        try:
+            entries = list(root.iterdir())
+        except OSError:
+            return 0
+        for entry in entries:
+            if not entry.name.startswith("handwrite_drop_"):
+                continue
+            try:
+                if entry.is_symlink() or not entry.is_dir():
+                    continue
+                resolved_str = str(entry.resolve())
+                if resolved_str == current_dir or resolved_str in _ACTIVE_DROP_TEMP_DIRS:
+                    continue
+                mtime = entry.stat().st_mtime
+            except OSError:
+                continue
+            if (now - mtime) >= max_age_seconds:
+                shutil.rmtree(entry, ignore_errors=True)
+                if not entry.exists():
+                    removed += 1
+        return removed
+
     def _ensure_drop_temp_dir(self) -> Path:
         if self._drop_temp_dir is None or not self._drop_temp_dir.is_dir():
             tmp = Path(tempfile.mkdtemp(prefix="handwrite_drop_")).resolve()
+            _ACTIVE_DROP_TEMP_DIRS.add(str(tmp))
             self._drop_temp_dir = tmp
             self._drop_temp_finalizer = weakref.finalize(
                 self, _cleanup_temp_dir_path, str(tmp)
@@ -1652,8 +1737,10 @@ class HandwriteBridge:
             atexit.register(_cleanup_temp_dir_path, str(tmp))
         return self._drop_temp_dir
 
-    def cleanup_dropped_temp_files(self) -> dict[str, Any]:
+    def cleanup_dropped_temp_files(self, *_args: Any) -> dict[str, Any]:
         """Remove diretorio temporario criado para arquivos recebidos via drag-and-drop."""
+        for kind_batches in self._drop_batches_by_kind.values():
+            kind_batches.clear()
         if self._drop_temp_dir is not None:
             target = self._drop_temp_dir
             self._drop_temp_dir = None
@@ -1662,6 +1749,20 @@ class HandwriteBridge:
                 self._drop_temp_finalizer = None
             _cleanup_temp_dir_path(str(target))
         return _ok({"cleaned": True})
+
+    def clear_dropped_temp_files(self, kind: str | None = None) -> dict[str, Any]:
+        """Remove subpastas batch_* rastreadas para o tipo informado ('scan', 'layout' ou ambos)."""
+        if kind is None:
+            kinds_to_clear = list(self._drop_batches_by_kind.keys())
+        else:
+            kind_norm, _ = _allowed_exts_for_drop_kind(kind)
+            kinds_to_clear = [kind_norm] if kind_norm in self._drop_batches_by_kind else []
+
+        for k in kinds_to_clear:
+            for batch_dir in self._drop_batches_by_kind[k]:
+                shutil.rmtree(batch_dir, ignore_errors=True)
+            self._drop_batches_by_kind[k].clear()
+        return _ok({"cleaned": True, "kind": kind})
 
     def receive_dropped_project(self, filename: str, content_b64: str) -> dict[str, Any]:
         """Carrega projeto .hwpy enviado em base64 (fallback WebView2 sem File.path)."""
@@ -1694,10 +1795,16 @@ class HandwriteBridge:
             return _err(exc, {"state": None})
 
     def receive_dropped_files(
-        self, files: list[dict[str, Any]], kind: str = "scan"
+        self,
+        files: list[dict[str, Any]],
+        kind: str = "scan",
+        batch_id: str | None = None,
+        replace_existing: bool | None = None,
     ) -> dict[str, Any]:
-        """Recebe arquivos em base64 e grava em diretorio temporario gerenciado."""
+        """Recebe arquivos em base64 e grava em diretorio gerenciado (persistente para paper)."""
         batch_dir: Path | None = None
+        created_batch_dir = False
+        created_files: list[Path] = []
         try:
             kind_norm, allowed_exts = _allowed_exts_for_drop_kind(kind)
             if kind_norm == "project":
@@ -1707,8 +1814,16 @@ class HandwriteBridge:
                     f"Envie entre 1 e {DROP_MAX_FILES} arquivos por operacao."
                 )
 
-            batch_dir = self._ensure_drop_temp_dir() / f"batch_{uuid.uuid4().hex[:10]}"
-            batch_dir.mkdir(parents=True, exist_ok=True)
+            if kind_norm != "paper":
+                clean_batch_id = _sanitize_batch_id(batch_id)
+                batch_name = (
+                    f"batch_{clean_batch_id}"
+                    if clean_batch_id
+                    else f"batch_{uuid.uuid4().hex[:10]}"
+                )
+                batch_dir = self._ensure_drop_temp_dir() / batch_name
+                created_batch_dir = not batch_dir.exists()
+                batch_dir.mkdir(parents=True, exist_ok=True)
 
             staged_paths: list[str] = []
             for idx, item in enumerate(files):
@@ -1733,13 +1848,47 @@ class HandwriteBridge:
                             f"Arquivo de layout deve conter um objeto JSON: {safe_name}"
                         )
 
-                dest_path = batch_dir / safe_name
-                if dest_path.exists():
-                    dup_dir = batch_dir / f"dup_{idx}"
-                    dup_dir.mkdir(parents=True, exist_ok=True)
-                    dest_path = dup_dir / safe_name
-                dest_path.write_bytes(raw)
+                if kind_norm == "paper":
+                    papers_dir = self._ensure_dropped_papers_dir()
+                    digest = hashlib.sha256(raw).hexdigest()[:12]
+                    dest_dir = papers_dir / digest
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    dest_path = dest_dir / safe_name
+                    if not dest_path.exists():
+                        dest_path.write_bytes(raw)
+                        created_files.append(dest_path)
+                else:
+                    assert batch_dir is not None
+                    dest_path = batch_dir / safe_name
+                    if dest_path.exists():
+                        dup_idx = idx
+                        while True:
+                            dup_dir = batch_dir / f"dup_{dup_idx}"
+                            cand = dup_dir / safe_name
+                            if not cand.exists():
+                                dup_dir.mkdir(parents=True, exist_ok=True)
+                                dest_path = cand
+                                break
+                            dup_idx += 1
+                    dest_path.write_bytes(raw)
+                    created_files.append(dest_path)
+
                 staged_paths.append(str(dest_path))
+
+            if kind_norm in self._drop_batches_by_kind and batch_dir is not None:
+                tracked = self._drop_batches_by_kind[kind_norm]
+                if batch_dir not in tracked:
+                    tracked.append(batch_dir)
+                should_replace = (
+                    (kind_norm == "layout")
+                    if replace_existing is None
+                    else bool(replace_existing)
+                )
+                if should_replace:
+                    for prev_dir in tracked:
+                        if prev_dir != batch_dir:
+                            shutil.rmtree(prev_dir, ignore_errors=True)
+                    self._drop_batches_by_kind[kind_norm] = [batch_dir]
 
             return _ok(
                 {
@@ -1749,8 +1898,12 @@ class HandwriteBridge:
                 }
             )
         except Exception as exc:
-            if batch_dir is not None:
+            if created_batch_dir and batch_dir is not None:
                 shutil.rmtree(batch_dir, ignore_errors=True)
+            else:
+                for created in created_files:
+                    with contextlib.suppress(OSError):
+                        created.unlink()
             return _err(exc, {"files": [], "path": None})
 
     def validate_dropped_paths(self, paths: list[str], kind: str) -> dict[str, Any]:

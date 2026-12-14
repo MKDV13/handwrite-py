@@ -26,6 +26,7 @@ from handwrite.bridge import (  # noqa: E402
     GITHUB_RELEASES_WEB_URL,
     HandwriteBridge,
     UPDATE_CHECK_TIMEOUT_S,
+    _is_allowed_release_url,
     is_newer_version,
     parse_semver,
 )
@@ -68,7 +69,7 @@ def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
 
 
 def test_version_and_initial_state(tmp_path: Path) -> None:
-    assert handwrite.__version__ == "1.0.0"
+    assert handwrite.__version__ == "1.0.1"
     bridge = HandwriteBridge(base_dir=tmp_path)
     state = bridge.get_initial_state()
     assert state["ok"] is True
@@ -122,7 +123,7 @@ def test_check_for_updates_newer_release(tmp_path: Path) -> None:
     assert headers["accept"] == "application/vnd.github+json"
 
 
-@pytest.mark.parametrize("tag_name", ["v1.0.0", "1.0.0", "v0.9.0", "1.0.0-beta"])
+@pytest.mark.parametrize("tag_name", ["v1.0.1", "1.0.1", "v1.0.0", "v0.9.0", "1.0.1-beta"])
 def test_check_for_updates_same_or_older_version(tmp_path: Path, tag_name: str) -> None:
     bridge = HandwriteBridge(base_dir=tmp_path)
 
@@ -206,7 +207,25 @@ def test_open_release_page_validates_url(tmp_path: Path) -> None:
         "http://github.com/MKDV13/handwrite-py/releases/latest",
         "javascript:alert(1)",
         "https://github.com/MKDV13/handwrite-py/releases\nhttps://evil.com",
+        "https://github.com/MKDV13/handwrite-py",
+        "https://github.com/MKDV13/handwrite-py/issues",
+        "https://github.com/MKDV13/handwrite-py/releases-fake",
+        "https://github.com/MKDV13/handwrite-py/releases/../../other/repo",
+        "https://github.com/MKDV13/handwrite-py/releases/./latest",
+        "https://github.com/MKDV13/handwrite-py/releases/%2e%2e/%2e%2e/other",
+        "https://github.com/MKDV13/handwrite-py/releases/%252e%252e/other",
+        "https://github.com/MKDV13/handwrite-py/releases\\..\\other",
+        "https://github.com/MKDV13/handwrite-py/releases/%5c../other",
+        "https://github.com/MKDV13/handwrite-py/releases;param=1",
+        "https://github.com/MKDV13/handwrite-py/releases;x/latest",
+        "https://github.com/MKDV13/handwrite-py/releases/%0d%0a",
+        "https://github.com/MKDV13/handwrite-py/releases/\x00",
     ]
+    assert _is_allowed_release_url("https://github.com/MKDV13/handwrite-py/releases") is True
+    assert _is_allowed_release_url("https://github.com/MKDV13/handwrite-py/releases/latest") is True
+    assert _is_allowed_release_url("https://github.com/MKDV13/handwrite-py/releases/tag/v1.1.0") is True
+    for bad_url in invalid_urls:
+        assert _is_allowed_release_url(bad_url) is False
     with patch("handwrite.bridge.webbrowser.open") as mock_open:
         for bad_url in invalid_urls:
             res = bridge.open_release_page(bad_url)

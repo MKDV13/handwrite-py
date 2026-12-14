@@ -72,6 +72,8 @@ def _attach_native_drop(window: Any, bridge: Any) -> None:
         return
 
     try:
+        if getattr(window, "_handwrite_native_drop_attached", False):
+            return
         loaded_event = getattr(getattr(window, "events", None), "loaded", None)
         if loaded_event is not None and hasattr(loaded_event, "wait"):
             if not loaded_event.wait(timeout=15):
@@ -82,6 +84,10 @@ def _attach_native_drop(window: Any, bridge: Any) -> None:
             bridge.handle_native_drop_event,
             prevent_default=False,
         )
+        try:
+            setattr(window, "_handwrite_native_drop_attached", True)
+        except Exception:
+            pass
         bridge.set_native_drop_enabled(True)
         try:
             window.evaluate_js("window.__handwriteNativeDropReady = true;")

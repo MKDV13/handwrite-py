@@ -495,4 +495,4 @@ def test_criar_atalho_desktop_e_icone(
     html_text = (ROOT_DIR / "ui" / "index.html").read_text(encoding="utf-8")
     assert "btn-create-desktop-shortcut" in html_text
     i18n_text = (ROOT_DIR / "ui" / "js" / "i18n.js").read_text(encoding="utf-8")
-    assert i18n_text.count('"settings.createShortcut":') == 4
+    assert i18n_text.count('"settings.createShortcut":') == 5

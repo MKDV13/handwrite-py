@@ -514,4 +514,4 @@ def test_contratos_js_lote1() -> None:
     assert "setRowDisabled" in inspector_js
 
     i18n_js = (ROOT_DIR / "ui" / "js" / "i18n.js").read_text(encoding="utf-8")
-    assert i18n_js.count('"toast.profileNotFound":') == 4
+    assert i18n_js.count('"toast.profileNotFound":') == 5

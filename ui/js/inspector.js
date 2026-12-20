@@ -441,7 +441,7 @@ export function createInspector({
       showToast(t("profiles.createdToast", { name: res.profile.nome }), "success");
       await onProfilesChanged?.(res.profile.caminho);
       await loadGlyphs(res.profile.caminho);
-      callback?.(res.profile);
+      await callback?.(res.profile);
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
     } finally {

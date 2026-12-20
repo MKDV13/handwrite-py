@@ -357,3 +357,133 @@ def test_contratos_ui_e_build_lote2() -> None:
     assert "upx=False" in spec_text
     bat_text = (ROOT_DIR / "build_exe.bat").read_text(encoding="utf-8")
     assert "HandwritePy.spec" in bat_text
+
+
+def test_contratos_ui_e_i18n_lote5() -> None:
+    import re
+
+    ui_js_files = sorted((ROOT_DIR / "ui" / "js").glob("*.js"))
+    assert ui_js_files
+
+    forbidden_js_patterns = (
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "URL.createObjectURL",
+        "Promise.all",
+        "Promise.allSettled",
+        "Promise.race",
+    )
+    for js_file in ui_js_files:
+        text = js_file.read_text(encoding="utf-8")
+        for pat in forbidden_js_patterns:
+            assert pat not in text, f"Padrao proibido {pat!r} encontrado em {js_file.name}"
+        assert 'type="file"' not in text.lower(), f'input file encontrado em {js_file.name}'
+
+    index_html = (ROOT_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    for pat in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", 'type="file"'):
+        assert pat.lower() not in index_html.lower()
+    assert re.search(r"\bon[a-z]+\s*=", index_html, flags=re.IGNORECASE) is None
+    assert 'data-i18n-aria-label="write.figuresStripAria"' in index_html
+    assert 'data-i18n-title="write.figuresStripAria"' in index_html
+    assert 'data-i18n-placeholder="regions.autoPlaceholder"' in index_html
+    assert 'data-i18n-title="regions.scaleOverrideTitle"' in index_html
+    assert 'data-i18n-title="regions.lineMmOverrideTitle"' in index_html
+
+    # Paridade estrita de chaves e placeholders nos 5 idiomas de i18n.js
+    i18n_text = (ROOT_DIR / "ui" / "js" / "i18n.js").read_text(encoding="utf-8")
+    assert '"sheets.needLayout"' not in i18n_text
+    match = re.search(r"const\s+DICTIONARIES\s*=\s*(\{.*?\n\});", i18n_text, flags=re.DOTALL)
+    assert match is not None
+    raw_obj = match.group(1)
+    normalized = re.sub(r'^(\s*)(en|es|ru|fr)\s*:\s*\{', r'\1"\2": {', raw_obj, flags=re.MULTILINE)
+    normalized = re.sub(r",(\s*[}\]])", r"\1", normalized)
+    dicts = json.loads(normalized)
+    expected_langs = ("pt-BR", "en", "es", "ru", "fr")
+    assert set(dicts.keys()) == set(expected_langs)
+
+    base_dict = dicts["pt-BR"]
+    base_keys = set(base_dict.keys())
+    placeholder_re = re.compile(r"\{([A-Za-z0-9_]+)\}")
+    required_lote5_keys = (
+        "write.figuresStripAria",
+        "write.latexCasesIf",
+        "regions.autoPlaceholder",
+        "regions.scaleOverrideTitle",
+        "regions.lineMmOverrideTitle",
+        "regions.needSelectedRegion",
+        "modals.unsavedTitle",
+        "modals.unsavedOpenProjectMessage",
+        "toast.initError",
+        "dnd.readFileError",
+    )
+    for lang in expected_langs:
+        lang_dict = dicts[lang]
+        assert set(lang_dict.keys()) == base_keys
+        for k in required_lote5_keys:
+            assert k in lang_dict and lang_dict[k].strip() != ""
+        for k, v in lang_dict.items():
+            assert set(placeholder_re.findall(v)) == set(placeholder_re.findall(base_dict[k]))
+
+    # Travas criticas em app.js
+    app_js = (ROOT_DIR / "ui" / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'state.activeView === "write" && state.writeMode === "pdf_regions"' in app_js
+    assert "function isAnyModalOpen()" in app_js
+    assert "await digitalCapture.reloadQueue(" in app_js
+    assert "confirmDiscardUnsavedChanges" in app_js
+    assert 'document.getElementById("input-hex")?.addEventListener(' in app_js
+    assert 'document.getElementById("btn-clear-colors")?.addEventListener(' in app_js
+    assert 'state.writeMode !== "continuous"' in app_js
+    assert "invalidateContinuousPreview()" in app_js
+    assert '"Falha ao inicializar."' not in app_js
+    assert "Falha ao ler ${file.name}" not in app_js
+    assert "isRegions ? regionsData.pdf_document : regionsData.pdf_document" not in app_js
+
+    # Travas criticas em pdf_regions.js
+    pdf_regions_js = (ROOT_DIR / "ui" / "js" / "pdf_regions.js").read_text(encoding="utf-8")
+    assert "if (hasOpenModal()) return;" in pdf_regions_js
+    assert "renderSeq += 1;" in pdf_regions_js
+    assert "nextRegionSeq = 1;" in pdf_regions_js
+    assert "nextLabelSeq = 1;" in pdf_regions_js
+    assert "forceSyncInputs" in pdf_regions_js
+    assert "function clearColors()" in pdf_regions_js
+    assert "function insertBlockSnippet(" in pdf_regions_js
+    assert 't("write.latexCasesIf")' in pdf_regions_js
+    assert r"\text{se }" not in pdf_regions_js
+
+    # Travas criticas em digital_pad.js
+    digital_pad_js = (ROOT_DIR / "ui" / "js" / "digital_pad.js").read_text(encoding="utf-8")
+    assert "blurActivePadControl()" in digital_pad_js
+    assert "active.blur?.()" in digital_pad_js
+    assert "DIGITAL_MATH_SET" in digital_pad_js
+    assert "MATH_FALLBACK_NAMES" in digital_pad_js
+    assert digital_pad_js.index("isGreek") < digital_pad_js.index("digital.hint.latinUpper")
+    assert "formatHintText(\n      modalState.hintKey,\n      modalState.mathName\n    )" in digital_pad_js
+
+    # Travas criticas em editor.js
+    editor_js = (ROOT_DIR / "ui" / "js" / "editor.js").read_text(encoding="utf-8")
+    assert "prev.activeTypingColor === snap.activeTypingColor" in editor_js
+    assert "activeTypingColor: DEFAULT_COLOR" in editor_js
+    assert "if (!isActive()) return;" in editor_js
+    assert 't("write.latexCasesIf")' in editor_js
+    assert r"\text{se }" not in editor_js
+
+    # Travas criticas em preview.js e inspector.js
+    preview_js = (ROOT_DIR / "ui" / "js" / "preview.js").read_text(encoding="utf-8")
+    assert "} else if (forceFit) {" in preview_js
+    assert "emptyKey" in preview_js
+    assert 'window.addEventListener("blur", finishPan);' in preview_js
+
+    inspector_js = (ROOT_DIR / "ui" / "js" / "inspector.js").read_text(encoding="utf-8")
+    assert "await callback?.(res.profile);" in inspector_js
+
+    # Travas criticas de CSS responsivo/overflow
+    css = (ROOT_DIR / "ui" / "styles" / "app.css").read_text(encoding="utf-8")
+    assert "max-height: calc(100vh - 32px);" in css
+    assert ".path-picker-row .select" in css
+    assert "@media (max-width: 1200px)" in css
+    assert re.search(r"\.preview-zoom\s*\{[^}]*flex-wrap:\s*wrap;", css) is not None
+    assert re.search(r"\.panel-header\s*\{[^}]*flex-wrap:\s*wrap;", css) is not None
+    assert re.search(r"\.glyph-card-header\s*\{[^}]*flex-wrap:\s*wrap;", css) is not None
+

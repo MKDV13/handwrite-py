@@ -187,6 +187,7 @@ export function createEditor({
   onCleanAi,
   onInvalidHex,
   onChange,
+  isActive = () => true,
 }) {
   let defaultColor = DEFAULT_COLOR;
   let activeTypingColor = DEFAULT_COLOR;
@@ -352,6 +353,7 @@ export function createEditor({
     if (
       prev &&
       prev.defaultColor === snap.defaultColor &&
+      prev.activeTypingColor === snap.activeTypingColor &&
       JSON.stringify(prev.segments) === JSON.stringify(snap.segments)
     ) {
       return;
@@ -432,6 +434,7 @@ export function createEditor({
       selStart: newCaret,
       selEnd: newCaret,
       defaultColor,
+      activeTypingColor,
     });
     onChange?.();
   }
@@ -502,6 +505,7 @@ export function createEditor({
       selStart: sel.start,
       selEnd: sel.end,
       defaultColor: DEFAULT_COLOR,
+      activeTypingColor: DEFAULT_COLOR,
     });
     onChange?.();
   }
@@ -551,7 +555,8 @@ export function createEditor({
       const afterChar = sel.end < plain.length ? plain[sel.end] : "";
       const prefix = beforeChar && beforeChar !== "\n" ? "\n" : "";
       const suffix = afterChar && afterChar !== "\n" ? "\n" : "";
-      snippet = `${prefix}$$\nf(x) = \\begin{cases}\nx, & \\text{se } x \\ge 0 \\\\\n-x, & \\text{se } x < 0\n\\end{cases}\n$$${suffix}`;
+      const condWord = t("write.latexCasesIf");
+      snippet = `${prefix}$$\nf(x) = \\begin{cases}\nx, & \\text{${condWord} } x \\ge 0 \\\\\n-x, & \\text{${condWord} } x < 0\n\\end{cases}\n$$${suffix}`;
       caretOffset = snippet.length;
     } else if (kind === "aligned") {
       const beforeChar = sel.start > 0 ? plain[sel.start - 1] : "";
@@ -614,6 +619,7 @@ export function createEditor({
       selStart: endPos,
       selEnd: endPos,
       defaultColor,
+      activeTypingColor,
     });
   }
 
@@ -629,6 +635,7 @@ export function createEditor({
       selStart: endPos,
       selEnd: endPos,
       defaultColor,
+      activeTypingColor,
     });
     onChange?.();
   }
@@ -734,6 +741,7 @@ export function createEditor({
 
   colorButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (!isActive()) return;
       applyColor(btn.dataset.color);
     });
   });
@@ -746,6 +754,7 @@ export function createEditor({
   });
 
   hexInput?.addEventListener("keydown", (e) => {
+    if (!isActive()) return;
     if (e.key === "Enter") {
       e.preventDefault();
       applyColor(hexInput.value);
@@ -753,20 +762,24 @@ export function createEditor({
   });
 
   applyColorBtn?.addEventListener("click", () => {
+    if (!isActive()) return;
     applyColor(hexInput?.value || defaultColor);
   });
 
   clearColorsBtn?.addEventListener("click", () => {
+    if (!isActive()) return;
     clearColors();
   });
 
   latexButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (!isActive()) return;
       insertLatex(btn.dataset.latex);
     });
   });
 
   latexSnippetSelect?.addEventListener("change", () => {
+    if (!isActive()) return;
     const kind = String(latexSnippetSelect.value || "").trim();
     latexSnippetSelect.value = "";
     if (kind) {
@@ -776,6 +789,7 @@ export function createEditor({
 
   highlightButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (!isActive()) return;
       const hlColor = String(btn.dataset.hl || "amarelo").trim().toLowerCase();
       const openTag = hlColor === "amarelo" ? "[hl]" : `[hl=${hlColor}]`;
       wrapSelection(openTag, "[/hl]");
@@ -784,6 +798,7 @@ export function createEditor({
 
   formatWrapButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (!isActive()) return;
       const tag = String(btn.dataset.wrap || "").trim().toLowerCase();
       if (tag === "u" || tag === "s") {
         wrapSelection(`[${tag}]`, `[/${tag}]`);
@@ -792,6 +807,7 @@ export function createEditor({
   });
 
   cleanAiBtn?.addEventListener("click", () => {
+    if (!isActive()) return;
     onCleanAi?.(getPlainText());
   });
 
@@ -802,6 +818,7 @@ export function createEditor({
     getSegments,
     getPlainText,
     getDefaultColor,
+    syncColorUi,
     setState,
     replacePlainText,
     wrapSelection,

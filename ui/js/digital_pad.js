@@ -61,6 +61,71 @@ const DELIMITERS_2L = new Set([
   "\uE007",
 ]);
 const TALL_OPS = new Set(["∫", "∬", "∭", "∮", "∑", "∏"]);
+const DIGITAL_MATH_SET = new Set([
+  ..."+=±×·÷<>≤≥≠≈≡∝°[]{}|%∂∇∫∬∭∮∑∏√∞→⇒\u20d7ℝℕℤ∈∪∩αβγδεηθλμνπρστφψωΔΣΦΨΩ",
+  ...DELIMITERS_2L,
+]);
+const MATH_FALLBACK_NAMES = {
+  "±": "+/-",
+  "×": "x",
+  "·": "cdot",
+  "÷": "div",
+  "≤": "<=",
+  "≥": ">=",
+  "≠": "!=",
+  "≈": "approx",
+  "≡": "equiv",
+  "∝": "propto",
+  "°": "deg",
+  "∂": "partial",
+  "∇": "nabla",
+  "∫": "int",
+  "∬": "iint",
+  "∭": "iiint",
+  "∮": "oint",
+  "∑": "sum",
+  "∏": "prod",
+  "√": "sqrt",
+  "∞": "infty",
+  "→": "->",
+  "⇒": "=>",
+  "\u20d7": "vec ->",
+  "ℝ": "R_real",
+  "ℕ": "N_nat",
+  "ℤ": "Z_int",
+  "∈": "in",
+  "∪": "cup",
+  "∩": "cap",
+  "α": "alpha",
+  "β": "beta",
+  "γ": "gamma",
+  "δ": "delta",
+  "ε": "epsilon",
+  "η": "eta",
+  "θ": "theta",
+  "λ": "lambda",
+  "μ": "mu",
+  "ν": "nu",
+  "π": "pi",
+  "ρ": "rho",
+  "σ": "sigma",
+  "τ": "tau",
+  "φ": "phi",
+  "ψ": "psi",
+  "ω": "omega",
+  "Δ": "Delta",
+  "Σ": "Sigma",
+  "Φ": "Phi",
+  "Ψ": "Psi",
+  "Ω": "Omega",
+  "\uE001": "2L (",
+  "\uE002": "2L )",
+  "\uE003": "2L [",
+  "\uE004": "2L ]",
+  "\uE005": "2L {",
+  "\uE006": "2L }",
+  "\uE007": "2L |",
+};
 
 function getHintKeyForChar(ch) {
   if (!ch) return "digital.hint.punctuation";
@@ -74,6 +139,14 @@ function getHintKeyForChar(ch) {
       ? "digital.hint.cyrillicUpper"
       : "digital.hint.cyrillicLower";
   }
+  const isGreek =
+    (code >= 0x0370 && code <= 0x03ff) || (code >= 0x1f00 && code <= 0x1fff);
+  if (
+    isGreek ||
+    (DIGITAL_MATH_SET.has(ch) && (code > 127 || Boolean(MATH_FALLBACK_NAMES[ch])))
+  ) {
+    return "digital.hint.mathSymbol";
+  }
   if (/^[0-9]$/.test(ch)) return "digital.hint.digit";
   if (ch !== ch.toLowerCase() && ch === ch.toUpperCase()) {
     return "digital.hint.latinUpper";
@@ -81,7 +154,6 @@ function getHintKeyForChar(ch) {
   if (ch !== ch.toUpperCase() && ch === ch.toLowerCase()) {
     return "digital.hint.latinLower";
   }
-  if (code > 127) return "digital.hint.mathSymbol";
   return "digital.hint.punctuation";
 }
 
@@ -371,10 +443,21 @@ export function createDrawingCanvas({ inkCanvas, guideCanvas, onChange }) {
     notifyChange();
   }
 
+  function blurActivePadControl() {
+    const active = document.activeElement;
+    if (!active || active === inkCanvas) return;
+    const tag = String(active.tagName || "").toUpperCase();
+    const isRange = tag === "INPUT" && String(active.type || "").toLowerCase() === "range";
+    if (tag === "BUTTON" || tag === "SELECT" || isRange) {
+      active.blur?.();
+    }
+  }
+
   function onPointerDown(e) {
     if (isReadonly) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
     if (activePointerId !== null) return;
+    blurActivePadControl();
     e.preventDefault();
 
     activePointerId = e.pointerId;
@@ -546,6 +629,7 @@ export function createDigitalCapture({
     baselineRatio: BASELINE_RATIO_BASE,
     savedCount: 0,
     hintKey: "digital.hint.punctuation",
+    mathName: "",
     readonly: false,
   };
 
@@ -686,6 +770,8 @@ export function createDigitalCapture({
 
   async function reloadQueue({ jumpToIncomplete = false } = {}) {
     const reqId = ++queueRequestId;
+    const prevIndex = currentIndex;
+    const prevChar = currentGuidedItem()?.char || null;
     const charset = guidedEls.charsetSelect.value || "pt";
     const profile = guidedEls.profileSelect.value || null;
     try {
@@ -704,6 +790,10 @@ export function createDigitalCapture({
       } else {
         currentIndex = Math.max(0, Math.min(queueItems.length - 1, currentIndex));
       }
+      const nextChar = currentGuidedItem()?.char || null;
+      if (currentIndex !== prevIndex || nextChar !== prevChar) {
+        guidedPad.clear();
+      }
       renderGuidedItem();
     } catch (err) {
       if (reqId !== queueRequestId) return;
@@ -711,10 +801,10 @@ export function createDigitalCapture({
     }
   }
 
-  function setTargetProfile(profilePath) {
+  async function setTargetProfile(profilePath) {
     if (!profilePath) return;
     guidedEls.profileSelect.value = profilePath;
-    reloadQueue({ jumpToIncomplete: true });
+    await reloadQueue({ jumpToIncomplete: true });
   }
 
   function navigateGuided(delta) {
@@ -768,8 +858,11 @@ export function createDigitalCapture({
         "success"
       );
 
-      await onGlyphSaved?.(res.profile_dir || profile, item.char);
+      await onGlyphSaved?.(res.profile_dir || profile, item.char, {
+        source: "guided",
+      });
 
+      const prevIndex = currentIndex;
       if (savedCount >= targetVars) {
         const afterIdx = queueItems.findIndex(
           (it, idx) => idx > currentIndex && (Number(it.saved_count) || 0) < targetVars
@@ -787,6 +880,9 @@ export function createDigitalCapture({
         } else {
           showToast(t("digital.completedToast"), "success");
         }
+      }
+      if (currentIndex !== prevIndex) {
+        guidedPad.clear();
       }
       renderGuidedItem();
     } catch (err) {
@@ -816,7 +912,10 @@ export function createDigitalCapture({
     });
     modalEls.targetChar.textContent = modalState.label || modalState.char;
     modalEls.targetUnicode.textContent = modalState.unicode || "";
-    modalEls.targetHint.textContent = formatHintText(modalState.hintKey);
+    modalEls.targetHint.textContent = formatHintText(
+      modalState.hintKey,
+      modalState.mathName
+    );
     modalEls.charVarsBadge.textContent = t("digital.charVarsOnly", {
       count: modalState.savedCount,
     });
@@ -833,6 +932,7 @@ export function createDigitalCapture({
     label,
     unicode,
     savedCount = 0,
+    mathName = "",
     readonly = false,
   }) {
     if (!char) return;
@@ -853,6 +953,7 @@ export function createDigitalCapture({
       baselineRatio: isCenter ? BASELINE_RATIO_CENTER : BASELINE_RATIO_BASE,
       savedCount: Number(savedCount) || 0,
       hintKey: getHintKeyForChar(char),
+      mathName: mathName || MATH_FALLBACK_NAMES[char] || "",
       readonly: Boolean(readonly),
     };
     modalPad.clear();
@@ -913,7 +1014,9 @@ export function createDigitalCapture({
         renderGuidedItem();
       }
 
-      await onGlyphSaved?.(res.profile_dir || modalState.profilePath, modalState.char);
+      await onGlyphSaved?.(res.profile_dir || modalState.profilePath, modalState.char, {
+        source: "modal",
+      });
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
     } finally {

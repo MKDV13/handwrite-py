@@ -40,6 +40,8 @@ export function createPreview({
   let dragOriginPanY = 0;
   let lastElapsedMs = null;
   let lastMissing = [];
+  let emptyKey = "preview.empty";
+  let emptyRawMessage = null;
 
   function clampZoom(val) {
     return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, val));
@@ -111,6 +113,8 @@ export function createPreview({
         }
       };
       imgEl.src = src;
+    } else if (forceFit) {
+      fitToViewport({ force: true });
     } else {
       updateTransform();
     }
@@ -186,7 +190,7 @@ export function createPreview({
     }
   }
 
-  function clear(message = null) {
+  function clear(message = null, key = null) {
     pages = [];
     currentIndex = 0;
     isManualZoom = false;
@@ -196,10 +200,18 @@ export function createPreview({
       externalTotalPages = 0;
       externalPageIndex = 0;
     }
-    if (message) {
+    if (key) {
+      emptyKey = key;
+      emptyRawMessage = null;
+      emptyEl.textContent = t(emptyKey);
+    } else if (message) {
+      emptyKey = null;
+      emptyRawMessage = message;
       emptyEl.textContent = message;
     } else {
-      emptyEl.textContent = t("preview.empty");
+      emptyKey = "preview.empty";
+      emptyRawMessage = null;
+      emptyEl.textContent = t(emptyKey);
     }
     renderPage();
     updateFooter();
@@ -284,11 +296,14 @@ export function createPreview({
     updateTransform();
   });
 
-  window.addEventListener("mouseup", () => {
+  function finishPan() {
     if (!isDragging) return;
     isDragging = false;
     viewportEl.classList.remove("is-dragging");
-  });
+  }
+
+  window.addEventListener("mouseup", finishPan);
+  window.addEventListener("blur", finishPan);
 
   window.addEventListener("resize", () => {
     if (pages.length > 0) {
@@ -305,7 +320,9 @@ export function createPreview({
     fitToViewport,
     refreshLabels: () => {
       if (pages.length === 0) {
-        emptyEl.textContent = t("preview.empty");
+        emptyEl.textContent = emptyKey
+          ? t(emptyKey)
+          : emptyRawMessage || t("preview.empty");
       }
       const total = externalNavHandler ? (externalTotalPages || 0) : pages.length;
       const activeIdx = externalNavHandler ? externalPageIndex : currentIndex;

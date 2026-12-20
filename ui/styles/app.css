@@ -363,6 +363,7 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 10px 14px;
   border-bottom: 1px solid var(--border);
@@ -881,6 +882,10 @@ input[type="range"].range {
   gap: 4px;
 }
 
+.preview-zoom {
+  flex-wrap: wrap;
+}
+
 .page-counter,
 .zoom-readout {
   font-size: 12px;
@@ -1102,6 +1107,7 @@ input[type="range"].range {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1515,7 +1521,8 @@ input[type="range"].range {
   gap: 8px;
 }
 
-.path-picker-row .input {
+.path-picker-row .input,
+.path-picker-row .select {
   flex: 1;
   min-width: 0;
 }
@@ -1642,6 +1649,8 @@ input[type="range"].range {
 
 .modal-card {
   width: min(420px, 92vw);
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -2121,6 +2130,97 @@ input[type="range"].range {
 }
 
 /* Compact window adaptation (min_size 1020x700) */
+@media (max-width: 1280px) {
+  .topbar {
+    gap: 8px;
+    padding: 0 12px;
+  }
+
+  .topbar-left,
+  .topbar-right {
+    gap: 8px;
+  }
+
+  .project-badge {
+    max-width: 155px;
+  }
+
+  .topbar .select-compact {
+    max-width: 145px;
+  }
+}
+
+@media (max-width: 1200px) {
+  .topbar {
+    gap: 6px;
+    padding: 0 10px;
+  }
+
+  .topbar-left,
+  .topbar-right {
+    gap: 6px;
+  }
+
+  .topbar .brand {
+    gap: 6px;
+    font-size: 13px;
+  }
+
+  .topbar .brand-mark {
+    width: 22px;
+    height: 22px;
+    font-size: 12px;
+  }
+
+  .topbar .project-group {
+    gap: 4px;
+  }
+
+  .topbar .project-badge {
+    max-width: 115px;
+    padding: 3px 7px;
+    font-size: 11.5px;
+  }
+
+  .topbar .control-inline {
+    gap: 4px;
+  }
+
+  .topbar .control-inline-label {
+    font-size: 11.5px;
+  }
+
+  .topbar .select,
+  .topbar .btn {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+
+  .topbar .btn-sm {
+    height: 25px;
+    padding: 0 6px;
+    font-size: 11px;
+  }
+
+  .topbar .select-compact {
+    max-width: 115px;
+  }
+
+  .topbar .segmented-btn {
+    padding: 0 6px;
+    font-size: 11px;
+  }
+
+  .topbar #topbar-theme-select {
+    max-width: 96px;
+  }
+
+  .topbar #btn-export-pdf {
+    flex-shrink: 0;
+  }
+}
+
 @media (max-width: 1140px) {
   .sidebar {
     width: 176px;
@@ -2141,6 +2241,10 @@ input[type="range"].range {
   }
 
   .project-badge {
-    max-width: 130px;
+    max-width: 100px;
+  }
+
+  .topbar .select-compact {
+    max-width: 105px;
   }
 }

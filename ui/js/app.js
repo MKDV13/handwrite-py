@@ -120,6 +120,14 @@ function confirmAction(title, message) {
   });
 }
 
+function isAnyModalOpen() {
+  for (const id of ["modal-confirm", "modal-new-profile", "modal-digital-pad"]) {
+    const el = document.getElementById(id);
+    if (el && !el.classList.contains("is-hidden")) return true;
+  }
+  return false;
+}
+
 async function initApp() {
   const api = getApi();
   if (!api) return;
@@ -128,11 +136,11 @@ async function initApp() {
   try {
     initRes = await api.get_initial_state();
   } catch (err) {
-    showToast(err?.message || "Falha ao inicializar.", "error");
+    showToast(err?.message || t("toast.initError"), "error");
     return;
   }
   if (!initRes?.ok) {
-    showToast(initRes?.error || "Falha ao inicializar.", "error");
+    showToast(initRes?.error || t("toast.initError"), "error");
     return;
   }
 
@@ -159,6 +167,14 @@ async function initApp() {
   let isSavingProject = false;
   let isCheckingUpdates = false;
   let previewRequestId = 0;
+  let previewTimer = null;
+
+  function invalidateContinuousPreview() {
+    clearTimeout(previewTimer);
+    previewTimer = null;
+    previewRequestId += 1;
+    preview.setLoading(false);
+  }
 
   // DOM References
   const topbarProfileSelect = document.getElementById("topbar-profile-select");
@@ -507,7 +523,10 @@ async function initApp() {
     preview,
     showToast,
     onChange: () => markDirty(),
-    isModeActive: () => state.writeMode === "pdf_regions",
+    isModeActive: () =>
+      state.activeView === "write" && state.writeMode === "pdf_regions",
+    isAnyModalOpen,
+    onInvalidHex: () => showToast(t("toast.invalidHex"), "warning"),
     getRenderSettings: () => {
       const microRatio = sliderMicroVariation
         ? clampMicroVariation(Number.parseFloat(sliderMicroVariation.value) / 100)
@@ -530,6 +549,7 @@ async function initApp() {
 
   function setWriteMode(nextMode, { skipRender = false } = {}) {
     const norm = nextMode === "pdf_regions" ? "pdf_regions" : "continuous";
+    invalidateContinuousPreview();
     state.writeMode = norm;
     const isRegions = norm === "pdf_regions";
 
@@ -581,6 +601,7 @@ async function initApp() {
     statsEl: document.getElementById("editor-stats"),
     onInvalidHex: () => showToast(t("toast.invalidHex"), "warning"),
     onChange: () => markDirty(),
+    isActive: () => state.writeMode === "continuous",
     onCleanAi: async (plainText) => {
       try {
         const cleanLang = editorCleanLangSelect?.value || state.contentLanguage || "pt";
@@ -636,7 +657,8 @@ async function initApp() {
     api: getApi,
     confirmAction,
     showToast,
-    onSelectProfile: (profilePath) => selectActiveProfile(profilePath, false),
+    onSelectProfile: (profilePath) =>
+      selectActiveProfile(profilePath, false, { markProjectDirty: true }),
     onDrawGlyph: (payload) => digitalCapture.openForChar(payload),
     onProfilesChanged: async (preferredPath = null) => {
       await refreshProfiles(preferredPath);
@@ -689,14 +711,18 @@ async function initApp() {
     api: getApi,
     showToast,
     onOpenNewProfile: () => {
-      inspector.openNewProfileModal((created) => {
+      inspector.openNewProfileModal(async (created) => {
         if (created?.caminho) {
-          digitalCapture.setTargetProfile(created.caminho);
+          await digitalCapture.setTargetProfile(created.caminho);
         }
       });
     },
-    onGlyphSaved: async (profilePath) => {
-      await refreshProfiles(profilePath);
+    onGlyphSaved: async (profilePath, _char, options = {}) => {
+      const fromGuided = options?.source === "guided";
+      await refreshProfiles(profilePath, {
+        reloadDigitalQueue: !fromGuided,
+        jumpToIncomplete: false,
+      });
       if (state.activeView === "profiles" || profilePath === state.activeProfile) {
         await inspector.loadGlyphs(profilePath);
       }
@@ -797,16 +823,27 @@ async function initApp() {
     return match ? match.id : "";
   }
 
-  function selectActiveProfile(profilePath, reloadInspector = true) {
+  function selectActiveProfile(
+    profilePath,
+    reloadInspector = true,
+    { markProjectDirty = false } = {}
+  ) {
     if (!profilePath) return;
+    const changed = profilePath !== state.activeProfile;
     state.activeProfile = profilePath;
     topbarProfileSelect.value = profilePath;
+    if (changed && markProjectDirty) {
+      markDirty();
+    }
     if (reloadInspector && state.activeView === "profiles") {
       inspector.loadGlyphs(profilePath);
     }
   }
 
-  async function refreshProfiles(preferredPath = null) {
+  async function refreshProfiles(
+    preferredPath = null,
+    { reloadDigitalQueue = true, jumpToIncomplete = true } = {}
+  ) {
     try {
       const res = await api.list_profiles();
       if (!res?.ok) return;
@@ -819,7 +856,9 @@ async function initApp() {
         state.activeProfile = state.profiles[0]?.caminho || "";
       }
       syncProfileSelectors();
-  digitalCapture.reloadQueue({ jumpToIncomplete: true });
+      if (reloadDigitalQueue) {
+        await digitalCapture.reloadQueue({ jumpToIncomplete });
+      }
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
     }
@@ -863,7 +902,6 @@ async function initApp() {
       ? clampMicroVariation(Number.parseFloat(sliderMicroVariation.value) / 100)
       : 0.5;
 
-    const isRegions = state.writeMode === "pdf_regions";
     const regionsData = pdfRegions.getProjectData();
     return {
       mode: state.writeMode,
@@ -885,7 +923,7 @@ async function initApp() {
       seed: state.seed,
       figures: state.figures.map((fig) => fig.id),
       regions: regionsData.regions,
-      pdf_document: isRegions ? regionsData.pdf_document : regionsData.pdf_document,
+      pdf_document: regionsData.pdf_document,
     };
   }
 
@@ -918,7 +956,14 @@ async function initApp() {
       label.title = fig.name || fig.id;
       actionBtn.appendChild(label);
       actionBtn.addEventListener("click", () => {
-        editor.insertBlockSnippet(`[img:${fig.id}|largura=75%]`);
+        const snippet = `[img:${fig.id}|largura=75%]`;
+        if (state.writeMode === "pdf_regions") {
+          if (!pdfRegions.insertBlockSnippet(snippet)) {
+            showToast(t("regions.needSelectedRegion"), "warning");
+          }
+        } else {
+          editor.insertBlockSnippet(snippet);
+        }
       });
 
       const removeBtn = document.createElement("button");
@@ -961,7 +1006,14 @@ async function initApp() {
       state.figures = Array.isArray(res.figures) ? res.figures : [];
       renderFiguresStrip();
       if (res.figure?.id) {
-        editor.insertBlockSnippet(`[img:${res.figure.id}|largura=75%]`);
+        const snippet = `[img:${res.figure.id}|largura=75%]`;
+        if (state.writeMode === "pdf_regions") {
+          if (!pdfRegions.insertBlockSnippet(snippet)) {
+            showToast(t("regions.needSelectedRegion"), "warning");
+          }
+        } else {
+          editor.insertBlockSnippet(snippet);
+        }
         markDirty();
         showToast(
           t("toast.figureAttached", {
@@ -977,11 +1029,11 @@ async function initApp() {
   }
 
   async function runPreview() {
+    if (state.writeMode !== "continuous") return;
     const text = editor.getPlainText();
     if (!text.trim()) {
-      previewRequestId += 1;
-      preview.setLoading(false);
-      preview.clear(t("preview.noText"));
+      invalidateContinuousPreview();
+      preview.clear(t("preview.noText"), "preview.noText");
       return;
     }
 
@@ -990,7 +1042,7 @@ async function initApp() {
     try {
       const payload = { ...buildProjectState(), max_paginas: PREVIEW_MAX_PAGES };
       const res = await api.render_preview(payload);
-      if (requestId !== previewRequestId) return;
+      if (requestId !== previewRequestId || state.writeMode !== "continuous") return;
       if (!res?.ok) {
         showToast(res?.error || t("common.error"), "error");
         return;
@@ -1003,7 +1055,7 @@ async function initApp() {
         );
       }
     } catch (err) {
-      if (requestId !== previewRequestId) return;
+      if (requestId !== previewRequestId || state.writeMode !== "continuous") return;
       showToast(err?.message || t("common.error"), "error");
     } finally {
       if (requestId === previewRequestId) {
@@ -1012,13 +1064,14 @@ async function initApp() {
     }
   }
 
-  function applyLoadedProject(
+  async function applyLoadedProject(
     projectState,
     path,
     displayName = null,
     figuresMeta = null,
     pdfDocInfo = null
   ) {
+    invalidateContinuousPreview();
     state.currentProjectPath = path || null;
     state.currentProjectDisplayName = path ? null : displayName || null;
     state.dirty = false;
@@ -1035,7 +1088,7 @@ async function initApp() {
       }
     }
     syncProfileSelectors();
-  digitalCapture.reloadQueue({ jumpToIncomplete: true });
+    await digitalCapture.reloadQueue({ jumpToIncomplete: true });
 
     editor.setState({
       segments: projectState.segments || [],
@@ -1088,25 +1141,34 @@ async function initApp() {
     const loadedMode =
       projectState.mode === "pdf_regions" ? "pdf_regions" : "continuous";
     setWriteMode(loadedMode, { skipRender: true });
-    pdfRegions.loadProjectData(projectState, pdfDocInfo);
+    await pdfRegions.loadProjectData(projectState, pdfDocInfo);
 
     updateProjectBadge();
     if (loadedMode === "continuous") {
       if (editor.getPlainText().trim()) {
-        runPreview();
+        await runPreview();
       } else {
         preview.clear();
       }
     }
   }
 
+  async function confirmDiscardUnsavedChanges() {
+    if (!state.dirty) return true;
+    return confirmAction(
+      t("modals.unsavedTitle"),
+      t("modals.unsavedOpenProjectMessage")
+    );
+  }
+
   async function openProjectFromPath(path) {
+    if (!(await confirmDiscardUnsavedChanges())) return;
     const loaded = await api.load_project(path);
     if (!loaded?.ok) {
       showToast(loaded?.error || t("common.error"), "error");
       return;
     }
-    applyLoadedProject(
+    await applyLoadedProject(
       loaded.state,
       loaded.path,
       null,
@@ -1377,7 +1439,7 @@ async function initApp() {
         resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
       };
       reader.onerror = () =>
-        reject(reader.error || new Error(`Falha ao ler ${file.name}`));
+        reject(reader.error || new Error(t("dnd.readFileError", { name: file.name })));
       reader.readAsDataURL(file);
     });
   }
@@ -1569,6 +1631,7 @@ async function initApp() {
     const hwpyFile = files.find((f) => DND_PROJECT_EXTS.has(getFileExtension(f.name)));
     if (hwpyFile) {
       if (!checkSize(hwpyFile)) return;
+      if (!(await confirmDiscardUnsavedChanges())) return;
       try {
         const b64 = await readFileAsBase64(hwpyFile);
         const loaded = await api.receive_dropped_project(hwpyFile.name, b64);
@@ -1577,7 +1640,7 @@ async function initApp() {
           return;
         }
         const displayName = loaded.display_name || hwpyFile.name;
-        applyLoadedProject(
+        await applyLoadedProject(
           loaded.state,
           loaded.path || null,
           displayName,
@@ -1926,6 +1989,9 @@ async function initApp() {
     } else if (name === "sheets") {
       digitalCapture.reloadQueue();
     } else if (name === "write") {
+      if (state.writeMode === "pdf_regions") {
+        pdfRegions.refreshLabels();
+      }
       requestAnimationFrame(() => preview.fitToViewport());
     }
   }
@@ -1936,18 +2002,19 @@ async function initApp() {
   });
 
   topbarProfileSelect.addEventListener("change", () => {
-    selectActiveProfile(topbarProfileSelect.value, true);
-    markDirty();
+    selectActiveProfile(topbarProfileSelect.value, true, { markProjectDirty: true });
   });
 
   btnOpenProject.addEventListener("click", handleOpenProject);
   btnSaveProject.addEventListener("click", handleSaveProject);
   btnExportPdf.addEventListener("click", handleExportPdf);
   btnModeContinuous?.addEventListener("click", () => {
+    if (state.writeMode === "continuous") return;
     setWriteMode("continuous");
     markDirty();
   });
   btnModePdfRegions?.addEventListener("click", () => {
+    if (state.writeMode === "pdf_regions") return;
     setWriteMode("pdf_regions");
     markDirty();
   });
@@ -2012,7 +2079,9 @@ async function initApp() {
       (e) => {
         if (state.writeMode !== "pdf_regions") return;
         e.stopImmediatePropagation();
-        pdfRegions.applyColor(btn.dataset.color);
+        if (pdfRegions.applyColor(btn.dataset.color)) {
+          editor.syncColorUi(btn.dataset.color);
+        }
       },
       true
     );
@@ -2023,7 +2092,32 @@ async function initApp() {
       if (state.writeMode !== "pdf_regions") return;
       e.stopImmediatePropagation();
       const hexVal = document.getElementById("input-hex")?.value || "";
-      pdfRegions.applyColor(hexVal);
+      if (pdfRegions.applyColor(hexVal)) {
+        editor.syncColorUi(hexVal);
+      }
+    },
+    true
+  );
+  document.getElementById("input-hex")?.addEventListener(
+    "keydown",
+    (e) => {
+      if (state.writeMode !== "pdf_regions") return;
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const hexVal = document.getElementById("input-hex")?.value || "";
+      if (pdfRegions.applyColor(hexVal)) {
+        editor.syncColorUi(hexVal);
+      }
+    },
+    true
+  );
+  document.getElementById("btn-clear-colors")?.addEventListener(
+    "click",
+    (e) => {
+      if (state.writeMode !== "pdf_regions") return;
+      e.stopImmediatePropagation();
+      pdfRegions.clearColors();
     },
     true
   );
@@ -2206,6 +2300,7 @@ async function initApp() {
       (e.code === "KeyS" || e.key.toLowerCase() === "s")
     ) {
       e.preventDefault();
+      if (isAnyModalOpen()) return;
       handleSaveProject();
     }
   });
@@ -2216,7 +2311,7 @@ async function initApp() {
   chkPularPrimeiraLinha.checked = Boolean(initRes.defaults?.pular_primeira_linha);
   sheets.setBaseDir(state.baseDir);
   syncProfileSelectors();
-  digitalCapture.reloadQueue({ jumpToIncomplete: true });
+  await digitalCapture.reloadQueue({ jumpToIncomplete: true });
 
   const savedTheme = initRes.theme || localStorage.getItem(STORAGE_THEME_KEY) || "system";
   applyTheme(savedTheme, false);

@@ -82,7 +82,7 @@ async function initApp() {
   }
 
   const state = {
-    appVersion: initRes.app_version || initRes.app?.version || "1.2.0",
+    appVersion: initRes.app_version || initRes.app?.version || "1.3.0",
     updateInfo: null,
     baseDir: initRes.app?.base_dir || "",
     profiles: initRes.profiles || [],

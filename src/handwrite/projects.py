@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ DEFAULT_PROJECT_STATE: dict[str, Any] = {
     "espacamento": 0.85,
     "latex": True,
     "ritmo_humano": True,
+    "micro_variacao": 0.5,
     "modo_escaneado": True,
     "centralizar_equacoes": True,
     "pular_primeira_linha": False,
@@ -395,6 +397,26 @@ def _normalizar_segmentos(
     return normalizados
 
 
+def _normalizar_micro_variacao(value: Any) -> float:
+    """Normaliza micro_variacao para float em [0.0, 1.0] com fallback 0.5."""
+    default = float(DEFAULT_PROJECT_STATE["micro_variacao"])
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        num = float(value)
+    else:
+        raw = str(value).strip()
+        if not raw:
+            return default
+        try:
+            num = float(raw)
+        except ValueError:
+            return default
+    if not math.isfinite(num):
+        return default
+    return max(0.0, min(1.0, num))
+
+
 def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
     """Valida e normaliza um dicionario de estado de projeto .hwpy."""
     if not isinstance(state, dict):
@@ -447,6 +469,9 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
         "latex": bool(state.get("latex", DEFAULT_PROJECT_STATE["latex"])),
         "ritmo_humano": bool(
             state.get("ritmo_humano", DEFAULT_PROJECT_STATE["ritmo_humano"])
+        ),
+        "micro_variacao": _normalizar_micro_variacao(
+            state.get("micro_variacao", DEFAULT_PROJECT_STATE["micro_variacao"])
         ),
         "modo_escaneado": bool(
             state.get("modo_escaneado", DEFAULT_PROJECT_STATE["modo_escaneado"])

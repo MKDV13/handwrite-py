@@ -8,6 +8,7 @@ import math
 import random
 import statistics
 import warnings
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -23,8 +24,10 @@ from handwrite.latex import (
     RenderToken,
     SqrtToken,
     TallOpToken,
+    _DELIMITADOR_PARA_2L,
     _ESCALA_FRACAO,
     _ESCALA_OPERADOR_ALTO,
+    _OPERADORES_ALTOS,
     _eh_escapado_stream,
     _ler_colchetes_opcional,
     tokenizar_latex_paragrafo,
@@ -46,6 +49,110 @@ ALPHA_GAIN_LUT = [
     0 if v == 0 else min(255, int(round(((v / 255.0) ** 0.78) * 1.15 * 255.0)))
     for v in range(256)
 ]
+
+MICRO_VARIACAO_DEFAULT = 0.5
+_MICRO_ROT_MAX_DEG = 1.8
+_MICRO_SCALE_MAX = 0.035
+_MICRO_SHEAR_MAX = 0.045
+_MICRO_ALPHA_DROP_MAX = 0.14
+_FATOR_ATENUACAO_LATEX = 0.35
+_CHARS_ESTRUTURAIS_LATEX: frozenset[str] = (
+    _OPERADORES_ALTOS
+    | frozenset(_DELIMITADOR_PARA_2L.values())
+    | frozenset({"(", ")", "[", "]", "{", "}", "|", "√", "\u20d7", "=", "≤", "≥", "≠", "≈", "≡"})
+)
+
+
+def _normalizar_micro_variacao(valor: float) -> float:
+    """Valida e clampa micro_variacao para o intervalo [0.0, 1.0]."""
+    if isinstance(valor, bool):
+        raise ValueError("micro_variacao deve ser um numero finito.")
+    try:
+        num = float(valor)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("micro_variacao deve ser um numero finito.") from exc
+    if not math.isfinite(num):
+        raise ValueError("micro_variacao deve ser um numero finito.")
+    return max(0.0, min(1.0, num))
+
+
+def _aplicar_micro_variacao_glifo(
+    alpha_orig: Image.Image,
+    escala_tok: float,
+    baseline_offset_orig: float,
+    pressao: float,
+    intensidade: float,
+    rng: random.Random,
+    lut_fn: Callable[[float], list[int]],
+    *,
+    alinhar_centro: bool = False,
+    base_angle: float = 0.0,
+) -> tuple[Image.Image, int, int, float, float]:
+    """Aplica micro-escala, pressao, shear horizontal e micro-rotacao no canal alfa."""
+    scale_x_mult = 1.0 + rng.uniform(-_MICRO_SCALE_MAX, _MICRO_SCALE_MAX) * intensidade
+    scale_y_mult = 1.0 + rng.uniform(-_MICRO_SCALE_MAX, _MICRO_SCALE_MAX) * intensidade
+    scaled_w = max(1, int(round(alpha_orig.width * escala_tok * scale_x_mult)))
+    scaled_h = max(1, int(round(alpha_orig.height * escala_tok * scale_y_mult)))
+    scaled_bo = float(baseline_offset_orig) * (
+        scaled_h / float(max(1, alpha_orig.height))
+    )
+
+    pressao_micro = 1.0 - rng.uniform(0.0, _MICRO_ALPHA_DROP_MAX) * intensidade
+    pressao_eff = max(0.70, min(1.0, pressao * pressao_micro))
+    lut = lut_fn(pressao_eff)
+    alpha_scaled = alpha_orig.resize(
+        (scaled_w, scaled_h), resample=Image.Resampling.LANCZOS
+    ).point(lut)
+
+    micro_angle = rng.uniform(-_MICRO_ROT_MAX_DEG, _MICRO_ROT_MAX_DEG) * intensidade
+    angle = base_angle + micro_angle
+    shear = rng.uniform(-_MICRO_SHEAR_MAX, _MICRO_SHEAR_MAX) * intensidade
+
+    px = scaled_w / 2.0
+    py = (scaled_h / 2.0) if alinhar_centro else scaled_bo
+
+    rad = math.radians(angle)
+    c = math.cos(rad)
+    s = math.sin(rad)
+    m00 = c
+    m01 = c * shear + s
+    m10 = -s
+    m11 = c - s * shear
+
+    corners = (
+        (-px, -py),
+        (scaled_w - px, -py),
+        (scaled_w - px, scaled_h - py),
+        (-px, scaled_h - py),
+    )
+    txs = [m00 * dx + m01 * dy for dx, dy in corners]
+    tys = [m10 * dx + m11 * dy for dx, dy in corners]
+    min_tx, max_tx = min(txs), max(txs)
+    min_ty, max_ty = min(tys), max(tys)
+
+    span_x = max_tx - min_tx
+    span_y = max_ty - min_ty
+    out_w = max(1, int(math.ceil(span_x)) + 2)
+    out_h = max(1, int(math.ceil(span_y)) + 2)
+    shift_x = (out_w - span_x) / 2.0 - min_tx
+    shift_y = (out_h - span_y) / 2.0 - min_ty
+
+    # det(M) = c*(c - s*shear) + s*(c*shear + s) = c^2 + s^2 = 1.0
+    inv00 = m11
+    inv01 = -m01
+    inv10 = -m10
+    inv11 = m00
+    tx_inv = px - inv00 * shift_x - inv01 * shift_y
+    ty_inv = py - inv10 * shift_x - inv11 * shift_y
+
+    alpha_warped = alpha_scaled.transform(
+        (out_w, out_h),
+        Image.Transform.AFFINE,
+        (inv00, inv01, tx_inv, inv10, inv11, ty_inv),
+        resample=Image.Resampling.BICUBIC,
+        fillcolor=0,
+    )
+    return alpha_warped, scaled_w, scaled_h, shift_x, shift_y
 
 
 def parse_hex_color(cor_hex: str) -> tuple[int, int, int]:
@@ -970,12 +1077,16 @@ def renderizar_paginas(
     fundo_personalizado: str | Path | None = None,
     pular_primeira_linha: bool = False,
     info_out: dict[str, Any] | None = None,
+    micro_variacao: float = MICRO_VARIACAO_DEFAULT,
 ) -> tuple[list[Image.Image], list[str]]:
     """Renderiza texto em memoria para uma lista de paginas PIL RGBA."""
     if escala <= 0:
         raise ValueError("A escala deve ser maior que zero.")
     if espacamento <= 0:
         raise ValueError("O espacamento deve ser maior que zero.")
+
+    micro_variacao_norm = _normalizar_micro_variacao(micro_variacao)
+    micro_eff = micro_variacao_norm if ritmo_humano else 0.0
 
     default_rgb = parse_hex_color(cor)
     meta, cache = _carregar_glifos(Path(glifos_dir))
@@ -1149,32 +1260,65 @@ def renderizar_paginas(
         vetor: bool = False,
         alinhar_centro: bool = False,
         pressao: float = 1.0,
+        fator_variacao: float = 1.0,
     ) -> tuple[list[tuple[Image.Image, float, float]], float, float, float]:
         """Prepara imagem(ns) rotacionada(s) relativas a x=0 e y=ref_y=0."""
         item, alpha_orig = _escolher_glifo(ch_sel)
         lut = _lut_pressao(pressao)
-        scaled_w = max(1, int(round(alpha_orig.width * escala_tok)))
-        scaled_h = max(1, int(round(alpha_orig.height * escala_tok)))
-        alpha_scaled = alpha_orig.resize(
-            (scaled_w, scaled_h), resample=Image.Resampling.LANCZOS
-        ).point(lut)
-
-        tintado = Image.new("RGBA", (scaled_w, scaled_h), (*ch_rgb, 255))
-        tintado.putalpha(alpha_scaled)
-
-        angle = rng.uniform(-1.5, 1.5)
-        rotacionado = tintado.rotate(
-            angle, resample=Image.Resampling.BICUBIC, expand=True
+        fator_eff = (
+            min(fator_variacao, _FATOR_ATENUACAO_LATEX)
+            if (alinhar_centro or ch_sel in _CHARS_ESTRUTURAIS_LATEX)
+            else fator_variacao
         )
-        rot_w, rot_h = rotacionado.size
-        dy = rng.uniform(-1.0, 1.0) if ritmo_humano else rng.uniform(-1.5, 1.5)
+        intensidade_glifo = micro_eff * max(0.0, fator_eff)
 
-        rel_x = -(rot_w - scaled_w) / 2.0
-        if alinhar_centro and item.get("alinhamento") != "centro":
-            rel_y = -(rot_h / 2.0) + dy
+        if intensidade_glifo <= 0.0:
+            scaled_w = max(1, int(round(alpha_orig.width * escala_tok)))
+            scaled_h = max(1, int(round(alpha_orig.height * escala_tok)))
+            alpha_scaled = alpha_orig.resize(
+                (scaled_w, scaled_h), resample=Image.Resampling.LANCZOS
+            ).point(lut)
+
+            tintado = Image.new("RGBA", (scaled_w, scaled_h), (*ch_rgb, 255))
+            tintado.putalpha(alpha_scaled)
+
+            angle = rng.uniform(-1.5, 1.5)
+            rotacionado = tintado.rotate(
+                angle, resample=Image.Resampling.BICUBIC, expand=True
+            )
+            rot_w, rot_h = rotacionado.size
+            dy = rng.uniform(-1.0, 1.0) if ritmo_humano else rng.uniform(-1.5, 1.5)
+
+            rel_x = -(rot_w - scaled_w) / 2.0
+            if alinhar_centro and item.get("alinhamento") != "centro":
+                rel_y = -(rot_h / 2.0) + dy
+            else:
+                rot_bo = float(item["baseline_offset"]) * escala_tok + (rot_h - scaled_h) / 2.0
+                rel_y = -rot_bo + dy
         else:
-            rot_bo = float(item["baseline_offset"]) * escala_tok + (rot_h - scaled_h) / 2.0
-            rel_y = -rot_bo + dy
+            usar_centro = alinhar_centro and item.get("alinhamento") != "centro"
+            base_angle = (
+                rng.uniform(-0.8, 0.8) if alinhar_centro else rng.uniform(-1.5, 1.5)
+            )
+            alpha_warped, scaled_w, scaled_h, shift_x, shift_y = (
+                _aplicar_micro_variacao_glifo(
+                    alpha_orig,
+                    escala_tok,
+                    float(item["baseline_offset"]),
+                    pressao,
+                    intensidade_glifo,
+                    rng,
+                    _lut_pressao,
+                    alinhar_centro=usar_centro,
+                    base_angle=base_angle,
+                )
+            )
+            rotacionado = Image.new("RGBA", alpha_warped.size, (*ch_rgb, 255))
+            rotacionado.putalpha(alpha_warped)
+            rot_w, rot_h = rotacionado.size
+            dy = rng.uniform(-1.0, 1.0)
+            rel_x = (scaled_w / 2.0) - shift_x
+            rel_y = -shift_y + dy
 
         ops: list[tuple[Image.Image, float, float]] = [(rotacionado, rel_x, rel_y)]
         min_y = rel_y
@@ -1222,6 +1366,7 @@ def renderizar_paginas(
         escala_base: float,
         eh_bloco_ctx: bool,
         pressao_state: list[float],
+        fator_variacao: float = 1.0,
     ) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float]:
         """Prepara SqrtToken expansivel com glifo '√', conteudo, vinculum e ganchinho."""
         is_script = tok.modo in ("sup", "sub")
@@ -1229,9 +1374,14 @@ def renderizar_paginas(
         escala_eff = escala_base * mult
         fator_eff = escala_eff / escala
         eh_bloco_inner = eh_bloco_ctx and tok.bloco and not is_script
+        fator_math = min(fator_variacao, _FATOR_ATENUACAO_LATEX)
 
         inner_ops, inner_adv, inner_vis_w, inner_min_y, inner_max_y = _preparar_itens(
-            tok.conteudo, escala_eff, eh_bloco_inner, pressao_state
+            tok.conteudo,
+            escala_eff,
+            eh_bloco_inner,
+            pressao_state,
+            fator_variacao=fator_math,
         )
         if not inner_ops:
             inner_min_y = min(inner_min_y, -cell_height_px * 0.45 * escala_eff)
@@ -1267,13 +1417,26 @@ def renderizar_paginas(
 
             rad_w = max(1, int(round(alpha_rad_orig.width * scale_x)))
             rad_h = max(1, int(round(alpha_rad_orig.height * scale_y)))
+            pressao_rad = pressao_atual
+            rad_angle = rng.uniform(-0.8, 0.8)
+            if micro_eff > 0.0:
+                intensidade_rad = micro_eff * min(fator_variacao, 0.30)
+                pressao_rad = max(
+                    0.70,
+                    min(
+                        1.0,
+                        pressao_atual
+                        * (1.0 - rng.uniform(0.0, _MICRO_ALPHA_DROP_MAX) * intensidade_rad),
+                    ),
+                )
+                rad_angle += rng.uniform(-_MICRO_ROT_MAX_DEG, _MICRO_ROT_MAX_DEG) * intensidade_rad
             alpha_rad = alpha_rad_orig.resize(
                 (rad_w, rad_h), resample=Image.Resampling.LANCZOS
-            ).point(_lut_pressao(pressao_atual))
+            ).point(_lut_pressao(pressao_rad))
             rad_tint = Image.new("RGBA", (rad_w, rad_h), (*tok.rgb, 255))
             rad_tint.putalpha(alpha_rad)
             rad_rot = rad_tint.rotate(
-                rng.uniform(-0.8, 0.8), resample=Image.Resampling.BICUBIC, expand=True
+                rad_angle, resample=Image.Resampling.BICUBIC, expand=True
             )
 
             tip_x, tip_y, rad_ink_right, _, _ = _detectar_ponta_superior_direita(
@@ -1335,7 +1498,11 @@ def renderizar_paginas(
         idx_max_y = 0.0
         if tok.indice:
             idx_ops, _, idx_vis_w, _, idx_max_y = _preparar_itens(
-                tok.indice, escala_eff * 0.55, False, pressao_state
+                tok.indice,
+                escala_eff * 0.55,
+                False,
+                pressao_state,
+                fator_variacao=fator_math,
             )
             rad_x0 = max(0.0, idx_vis_w - rad_rot.width * 0.28)
 
@@ -1371,6 +1538,7 @@ def renderizar_paginas(
         eh_bloco_ctx: bool,
         pressao_state: list[float],
         prev_alto: bool = False,
+        fator_variacao: float = 1.0,
     ) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float, bool]:
         """Prepara um RenderItem (RenderToken, FractionToken, TallOpToken ou SqrtToken)."""
         fator_rel = escala_base / escala
@@ -1379,6 +1547,7 @@ def renderizar_paginas(
         tracking_base = base_tracking * fator_rel
 
         if isinstance(tok, TallOpToken):
+            fator_math = min(fator_variacao, _FATOR_ATENUACAO_LATEX)
             escala_op = escala_base * _ESCALA_OPERADOR_ALTO
             tracking_op = tracking_base * 0.65
             ops: list[tuple[Image.Image, float, float]] = []
@@ -1395,6 +1564,7 @@ def renderizar_paginas(
                     vetor=False,
                     alinhar_centro=True,
                     pressao=pressao_state[0],
+                    fator_variacao=fator_math,
                 )
                 ops.extend(g_ops)
                 cursor += adv
@@ -1402,7 +1572,11 @@ def renderizar_paginas(
             lim_w = 0.0
             if tok.sup:
                 sup_ops, sup_adv, _, _, _ = _preparar_itens(
-                    tok.sup, escala_base, False, pressao_state
+                    tok.sup,
+                    escala_base,
+                    False,
+                    pressao_state,
+                    fator_variacao=fator_math,
                 )
                 sup_y = -0.14 * glyph_line_ref_px * fator_rel
                 for im_op, rx, ry in sup_ops:
@@ -1410,7 +1584,11 @@ def renderizar_paginas(
                 lim_w = max(lim_w, sup_adv)
             if tok.sub:
                 sub_ops, sub_adv, _, _, _ = _preparar_itens(
-                    tok.sub, escala_base, False, pressao_state
+                    tok.sub,
+                    escala_base,
+                    False,
+                    pressao_state,
+                    fator_variacao=fator_math,
                 )
                 sub_y = 0.44 * glyph_line_ref_px * fator_rel
                 for im_op, rx, ry in sub_ops:
@@ -1421,12 +1599,21 @@ def renderizar_paginas(
             return ops, cursor, vis_w, min_y, max_y, True
 
         if isinstance(tok, FractionToken):
+            fator_math = min(fator_variacao, _FATOR_ATENUACAO_LATEX)
             escala_frac = escala_base * _ESCALA_FRACAO
             num_ops, _, num_vis_w, _, num_max_y = _preparar_itens(
-                tok.numerador, escala_frac, False, pressao_state
+                tok.numerador,
+                escala_frac,
+                False,
+                pressao_state,
+                fator_variacao=fator_math,
             )
             den_ops, _, den_vis_w, den_min_y, _ = _preparar_itens(
-                tok.denominador, escala_frac, False, pressao_state
+                tok.denominador,
+                escala_frac,
+                False,
+                pressao_state,
+                fator_variacao=fator_math,
             )
             pad_bar = max(6.0, fallback_base * 0.20)
             frac_w = max(num_vis_w, den_vis_w, fallback_base * 0.9) + 2.0 * pad_bar
@@ -1456,7 +1643,11 @@ def renderizar_paginas(
 
         if isinstance(tok, SqrtToken):
             s_ops, s_adv, s_vis_w, s_min_y, s_max_y = _preparar_sqrt(
-                tok, escala_base, eh_bloco_ctx, pressao_state
+                tok,
+                escala_base,
+                eh_bloco_ctx,
+                pressao_state,
+                fator_variacao=fator_variacao,
             )
             return s_ops, s_adv, s_vis_w, s_min_y, s_max_y, True
 
@@ -1497,6 +1688,11 @@ def renderizar_paginas(
             adv = fallback_base * mult + tracking_tok
             return [], adv, adv, 0.0, 0.0, False
 
+        fator_tok = (
+            min(fator_variacao, _FATOR_ATENUACAO_LATEX)
+            if (eh_bloco_ctx or tok.alinhar_centro or tok.escala_mult > 1.0 or is_script)
+            else fator_variacao
+        )
         g_ops, adv, g_min_y, g_max_y = _preparar_glifo(
             ch_eff,
             tok.rgb,
@@ -1505,6 +1701,7 @@ def renderizar_paginas(
             vetor=tok.vetor,
             alinhar_centro=(tok.alinhar_centro and eh_bloco_ctx),
             pressao=pressao_state[0],
+            fator_variacao=fator_tok,
         )
         ops = [(im_op, rx, ref_y + ry) for im_op, rx, ry in g_ops]
         vis_w, min_y, max_y = _medir_bounds_ops(ops, adv)
@@ -1518,6 +1715,7 @@ def renderizar_paginas(
         escala_base: float,
         eh_bloco_ctx: bool,
         pressao_state: list[float],
+        fator_variacao: float = 1.0,
     ) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float]:
         """Prepara sequencia de RenderItems relativos a x=0, y=0."""
         ops: list[tuple[Image.Image, float, float]] = []
@@ -1530,7 +1728,12 @@ def renderizar_paginas(
 
         for tok in tokens_seq:
             i_ops, adv, _, _, _, eh_alto = _preparar_item(
-                tok, escala_base, eh_bloco_ctx, pressao_state, prev_alto=prev_alto
+                tok,
+                escala_base,
+                eh_bloco_ctx,
+                pressao_state,
+                prev_alto=prev_alto,
+                fator_variacao=fator_variacao,
             )
             for im_op, rx, ry in i_ops:
                 px_x = cursor + rx
@@ -1731,6 +1934,7 @@ def renderizar_texto(
     pauta_mm: float | None = None,
     fundo_personalizado: str | Path | None = None,
     pular_primeira_linha: bool = False,
+    micro_variacao: float = MICRO_VARIACAO_DEFAULT,
 ) -> dict[str, Any]:
     """Renderiza arquivo .txt UTF-8 (ou segmentos coloridos) para PNGs e PDF A4."""
     if segmentos is not None:
@@ -1750,6 +1954,7 @@ def renderizar_texto(
             pauta_mm=pauta_mm,
             fundo_personalizado=fundo_personalizado,
             pular_primeira_linha=pular_primeira_linha,
+            micro_variacao=micro_variacao,
         )
     else:
         if texto_path is None:
@@ -1770,6 +1975,7 @@ def renderizar_texto(
             pauta_mm=pauta_mm,
             fundo_personalizado=fundo_personalizado,
             pular_primeira_linha=pular_primeira_linha,
+            micro_variacao=micro_variacao,
         )
 
     pdf_out, png_outs = _resolver_caminhos_saida(saida_path, len(paginas))
@@ -1911,6 +2117,13 @@ def main(argv: list[str] | None = None) -> int:
         default=False,
         help="Pula a primeira linha util em todas as paginas renderizadas.",
     )
+    parser.add_argument(
+        "--micro-variacao",
+        dest="micro_variacao",
+        type=float,
+        default=MICRO_VARIACAO_DEFAULT,
+        help="Intensidade da micro-variacao procedural nos glifos entre 0.0 e 1.0 (padrao: 0.5).",
+    )
     args = parser.parse_args(argv)
     renderizar_texto(
         texto_path=args.texto,
@@ -1928,6 +2141,7 @@ def main(argv: list[str] | None = None) -> int:
         pauta_mm=args.pauta_mm,
         fundo_personalizado=args.fundo_personalizado,
         pular_primeira_linha=args.pular_primeira_linha,
+        micro_variacao=args.micro_variacao,
     )
     return 0
 

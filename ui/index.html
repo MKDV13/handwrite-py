@@ -210,6 +210,23 @@
                       <input id="chk-ritmo" type="checkbox" checked />
                       <span data-i18n="write.optRhythm">Ritmo humano</span>
                     </label>
+                    <div id="micro-variation-control" class="sub-slider-block" aria-disabled="false">
+                      <div class="slider-header">
+                        <label class="control-label control-sub-label" for="slider-micro-variation" data-i18n="write.microVariationLabel">Micro-variação</label>
+                        <span id="val-micro-variation" class="slider-value">50%</span>
+                      </div>
+                      <input
+                        id="slider-micro-variation"
+                        class="range"
+                        type="range"
+                        min="0"
+                        max="100"
+                        step="1"
+                        value="50"
+                        title="Variação procedural sutil de ângulo, escala, inclinação e pressão em cada caractere"
+                        data-i18n-title="write.microVariationHint"
+                      />
+                    </div>
                     <label class="check-row">
                       <input id="chk-escaneado" type="checkbox" checked />
                       <span data-i18n="write.optScanned">Modo folha escaneada</span>

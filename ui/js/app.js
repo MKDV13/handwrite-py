@@ -178,6 +178,9 @@ async function initApp() {
   const valSpacing = document.getElementById("val-spacing");
   const chkLatex = document.getElementById("chk-latex");
   const chkRitmo = document.getElementById("chk-ritmo");
+  const microVariationControl = document.getElementById("micro-variation-control");
+  const sliderMicroVariation = document.getElementById("slider-micro-variation");
+  const valMicroVariation = document.getElementById("val-micro-variation");
   const chkEscaneado = document.getElementById("chk-escaneado");
   const chkCentralizar = document.getElementById("chk-centralizar");
   const chkPularPrimeiraLinha = document.getElementById("chk-pular-primeira-linha");
@@ -705,10 +708,43 @@ async function initApp() {
     }
   }
 
+  function clampMicroVariation(raw) {
+    const parsed = Number.parseFloat(raw);
+    if (!Number.isFinite(parsed)) return 0.5;
+    return Math.min(1, Math.max(0, parsed));
+  }
+
+  function syncMicroVariationUI() {
+    if (!sliderMicroVariation) return;
+    const pct = Math.min(
+      100,
+      Math.max(0, Math.round(Number.parseFloat(sliderMicroVariation.value) || 0))
+    );
+    if (valMicroVariation) {
+      valMicroVariation.textContent = `${pct}%`;
+    }
+    const disabled = !chkRitmo.checked;
+    sliderMicroVariation.disabled = disabled;
+    if (microVariationControl) {
+      microVariationControl.classList.toggle("is-disabled", disabled);
+      microVariationControl.setAttribute("aria-disabled", String(disabled));
+    }
+  }
+
+  function setMicroVariationValue(ratio) {
+    if (!sliderMicroVariation) return;
+    const pct = Math.round(clampMicroVariation(ratio) * 100);
+    sliderMicroVariation.value = String(pct);
+    syncMicroVariationUI();
+  }
+
   function buildProjectState() {
     const presetLabel = selectPaperPreset.value;
     const preset = state.paperPresets.find((p) => p.label === presetLabel);
     const isCustom = presetLabel === "Folha personalizada (PDF/Img)";
+    const microRatio = sliderMicroVariation
+      ? clampMicroVariation(Number.parseFloat(sliderMicroVariation.value) / 100)
+      : 0.5;
 
     return {
       segments: editor.getSegments(),
@@ -722,6 +758,7 @@ async function initApp() {
       espacamento: Number.parseFloat(sliderSpacing.value),
       latex: Boolean(chkLatex.checked),
       ritmo_humano: Boolean(chkRitmo.checked),
+      micro_variacao: microRatio,
       modo_escaneado: Boolean(chkEscaneado.checked),
       centralizar_equacoes: Boolean(chkCentralizar.checked),
       pular_primeira_linha: Boolean(chkPularPrimeiraLinha.checked),
@@ -805,6 +842,7 @@ async function initApp() {
 
     chkLatex.checked = Boolean(projectState.latex);
     chkRitmo.checked = Boolean(projectState.ritmo_humano);
+    setMicroVariationValue(projectState.micro_variacao ?? 0.5);
     chkEscaneado.checked = Boolean(projectState.modo_escaneado);
     chkCentralizar.checked = Boolean(projectState.centralizar_equacoes);
     chkPularPrimeiraLinha.checked = Boolean(projectState.pular_primeira_linha);
@@ -1580,8 +1618,20 @@ async function initApp() {
     markDirty();
   });
 
+  if (sliderMicroVariation) {
+    sliderMicroVariation.addEventListener("input", () => {
+      syncMicroVariationUI();
+      markDirty();
+    });
+  }
+
   [chkLatex, chkRitmo, chkEscaneado, chkCentralizar, chkPularPrimeiraLinha].forEach((chk) => {
-    chk.addEventListener("change", () => markDirty());
+    chk.addEventListener("change", () => {
+      if (chk === chkRitmo) {
+        syncMicroVariationUI();
+      }
+      markDirty();
+    });
   });
 
   settingsSeedInput.addEventListener("change", () => {
@@ -1672,6 +1722,8 @@ async function initApp() {
   });
 
   // Initial state hydration
+  chkRitmo.checked = Boolean(initRes.defaults?.ritmo_humano ?? true);
+  setMicroVariationValue(initRes.defaults?.micro_variacao ?? 0.5);
   chkPularPrimeiraLinha.checked = Boolean(initRes.defaults?.pular_primeira_linha);
   sheets.setBaseDir(state.baseDir);
   syncProfileSelectors();

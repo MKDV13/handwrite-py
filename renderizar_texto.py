@@ -57,6 +57,8 @@ from handwrite.paper import (  # noqa: E402, F401
 )
 from handwrite.renderer import (  # noqa: E402, F401
     ALPHA_GAIN_LUT,
+    MICRO_VARIACAO_DEFAULT,
+    _aplicar_micro_variacao_glifo,
     _carregar_glifos,
     _compor_glifo,
     _criar_patch_barra_fracao,

@@ -655,6 +655,32 @@ input[type="range"].range {
   flex-shrink: 0;
 }
 
+.sub-slider-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: -2px 0 2px 23px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  transition: opacity var(--transition);
+}
+
+.sub-slider-block .control-sub-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.sub-slider-block.is-disabled {
+  opacity: 0.45;
+}
+
+.sub-slider-block.is-disabled input[type="range"].range {
+  cursor: not-allowed;
+}
+
 /* Preview Column */
 .preview-toolbar {
   display: flex;

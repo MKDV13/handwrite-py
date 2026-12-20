@@ -701,6 +701,22 @@ class HandwriteBridge:
         max_pag_raw = payload.get("max_paginas")
         max_paginas = int(max_pag_raw) if max_pag_raw is not None else None
 
+        micro_raw = payload.get(
+            "micro_variacao", DEFAULT_PROJECT_STATE["micro_variacao"]
+        )
+        if micro_raw is None or isinstance(micro_raw, bool):
+            micro_variacao = float(DEFAULT_PROJECT_STATE["micro_variacao"])
+        else:
+            try:
+                micro_num = float(micro_raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "micro_variacao invalido: informe um numero finito."
+                ) from exc
+            if not math.isfinite(micro_num):
+                raise ValueError("micro_variacao invalido: informe um numero finito.")
+            micro_variacao = max(0.0, min(1.0, micro_num))
+
         return {
             "texto": texto,
             "segmentos": segmentos,
@@ -717,6 +733,7 @@ class HandwriteBridge:
             "ritmo_humano": bool(
                 payload.get("ritmo_humano", DEFAULT_PROJECT_STATE["ritmo_humano"])
             ),
+            "micro_variacao": micro_variacao,
             "modo_escaneado": bool(
                 payload.get("modo_escaneado", DEFAULT_PROJECT_STATE["modo_escaneado"])
             ),

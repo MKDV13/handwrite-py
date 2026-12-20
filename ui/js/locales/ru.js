@@ -186,6 +186,9 @@ export default {
     "settings.checkUpdates": "Проверить обновления",
     "settings.checkingUpdates": "Проверка...",
     "settings.downloadUpdate": "Скачать обновление",
+    "settings.applyUpdate": "Перезапустить и обновить",
+    "settings.applyingUpdateBtn": "Применение...",
+    "settings.applyingUpdate": "Применение обновления и перезапуск HandwritePy...",
     "settings.openReleasePage": "Открыть страницу релиза",
     "settings.cancelDownload": "Отменить загрузку",
     "settings.cancellingDownload": "Отмена...",
@@ -220,6 +223,9 @@ export default {
     "toast.updateDownloadReady": "Обновление {version} скачано и проверено в staging.",
     "toast.updateDownloadCancelled": "Загрузка обновления отменена.",
     "toast.updateDownloadError": "Ошибка загрузки обновления: {error}",
+    "toast.updateApplying": "Применение обновления и перезапуск приложения...",
+    "toast.updateApplyNotReady": "Сначала скачайте и проверьте обновление перед установкой.",
+    "toast.updateApplyError": "Не удалось применить обновление: {error}",
     "toast.figureAttached": "Рисунок «{id}» прикреплён ({name}).",
     "toast.figureRemoved": "Рисунок «{id}» удалён.",
 
@@ -338,6 +344,7 @@ export default {
     "regions.needSelectedRegion": "Сначала выберите или нарисуйте область.",
     "modals.unsavedTitle": "Несохранённые изменения",
     "modals.unsavedOpenProjectMessage": "В текущем проекте есть несохранённые изменения. Отменить их и открыть другой проект?",
+    "modals.unsavedApplyUpdateMessage": "В текущем проекте есть несохранённые изменения. Отменить их, закрыть приложение и применить обновление сейчас?",
     "toast.initError": "Не удалось инициализировать приложение.",
     "dnd.readFileError": "Не удалось прочитать {name}.",
   };

@@ -538,19 +538,29 @@ from handwrite.bridge_drops import BridgeDropsMixin
 from handwrite.updater import (
     UPDATE_ASSET_FILENAME,  # noqa: F401
     UPDATE_CHECKSUMS_FILENAME,  # noqa: F401
+    UPDATE_LAST_LOG_FILENAME,  # noqa: F401
     UPDATE_MAX_DOWNLOAD_BYTES,  # noqa: F401
+    UpdateApplyError,  # noqa: F401
     UpdateDownloadCancelled,  # noqa: F401
     UpdateDownloadError,  # noqa: F401
     UpdateDownloadManager,  # noqa: F401
     _RestrictedAssetRedirectHandler,  # noqa: F401
+    build_apply_update_env,  # noqa: F401
     cleanup_orphaned_update_artifacts,  # noqa: F401
+    cleanup_post_update_backup,  # noqa: F401
     compute_file_sha256,  # noqa: F401
+    create_apply_update_script,  # noqa: F401
+    detect_bootloader_pid,  # noqa: F401
     download_and_verify_update,  # noqa: F401
     extract_release_assets,  # noqa: F401
+    get_detached_creationflags,  # noqa: F401
     get_update_capabilities,  # noqa: F401
     is_allowed_asset_url,  # noqa: F401
     is_valid_pe_executable,  # noqa: F401
+    launch_apply_update_helper,  # noqa: F401
     parse_sha256sums,  # noqa: F401
+    render_apply_update_script,  # noqa: F401
+    resolve_staged_update,  # noqa: F401
     sanitize_release_tag,  # noqa: F401
     verify_file_sha256,  # noqa: F401
 )
@@ -608,6 +618,8 @@ class HandwriteBridge(
         self._session_output_dirs: set[Path] = set()
         self._last_update_release: dict[str, Any] | None = None
         self._update_download_manager: UpdateDownloadManager | None = None
+        self._update_apply_in_progress: bool = False
+        self._shutdown_timer: threading.Timer | None = None
         self._cleanup_orphaned_drop_temp_dirs()
 
     def _parse_render_payload(self, payload: dict[str, Any]) -> dict[str, Any]:

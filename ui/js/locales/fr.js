@@ -186,6 +186,9 @@ export default {
     "settings.checkUpdates": "Vérifier les mises à jour",
     "settings.checkingUpdates": "Vérification...",
     "settings.downloadUpdate": "Télécharger la mise à jour",
+    "settings.applyUpdate": "Redémarrer et mettre à jour",
+    "settings.applyingUpdateBtn": "Application...",
+    "settings.applyingUpdate": "Application de la mise à jour et redémarrage de HandwritePy...",
     "settings.openReleasePage": "Ouvrir la page de la Release",
     "settings.cancelDownload": "Annuler le téléchargement",
     "settings.cancellingDownload": "Annulation...",
@@ -220,6 +223,9 @@ export default {
     "toast.updateDownloadReady": "Mise à jour {version} téléchargée et vérifiée en staging.",
     "toast.updateDownloadCancelled": "Téléchargement de la mise à jour annulé.",
     "toast.updateDownloadError": "Échec du téléchargement de la mise à jour : {error}",
+    "toast.updateApplying": "Application de la mise à jour et redémarrage de l’application...",
+    "toast.updateApplyNotReady": "Téléchargez et vérifiez la mise à jour avant de l’appliquer.",
+    "toast.updateApplyError": "Échec de l’application de la mise à jour : {error}",
     "toast.figureAttached": "Figure « {id} » jointe ({name}).",
     "toast.figureRemoved": "Figure « {id} » supprimée.",
 
@@ -338,6 +344,7 @@ export default {
     "regions.needSelectedRegion": "Sélectionnez ou tracez d’abord une zone.",
     "modals.unsavedTitle": "Modifications non enregistrées",
     "modals.unsavedOpenProjectMessage": "Le projet actuel contient des modifications non enregistrées. Les ignorer et ouvrir un autre projet ?",
+    "modals.unsavedApplyUpdateMessage": "Le projet actuel contient des modifications non enregistrées. Les ignorer, fermer l’application et appliquer la mise à jour maintenant ?",
     "toast.initError": "Échec de l’initialisation.",
     "dnd.readFileError": "Impossible de lire {name}.",
   };

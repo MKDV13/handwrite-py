@@ -949,3 +949,475 @@ def test_bridge_update_download_lifecycle_and_constraints(
     assert not (
         tmp_path / "updates" / "staging" / "v9.9.1" / "HandwritePy.exe.part"
     ).exists()
+
+
+# ------------------------------------------------------------------
+# Lote U3: helper externo, swap/rollback, pos-boot e encerramento
+# ------------------------------------------------------------------
+
+
+def _stage_fake_exe(base_dir: Path, tag: str, payload: bytes) -> tuple[Path, str]:
+    staged = base_dir / "updates" / "staging" / tag / "HandwritePy.exe"
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    staged.write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    return staged.resolve(), digest
+
+
+def test_apply_update_blocked_when_not_capable_and_dev(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base_dir = tmp_path / "data"
+    base_dir.mkdir()
+    staged, digest = _stage_fake_exe(base_dir, "v1.4.0", b"MZ-NEW-BUILD")
+
+    # Modo dev (nao-frozen): bloqueia tanto helper direto quanto bridge
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    with pytest.raises(updater.UpdateApplyError) as exc_info:
+        updater.launch_apply_update_helper(
+            base_dir=base_dir,
+            tag="v1.4.0",
+            staged_path=staged,
+            expected_sha256=digest,
+        )
+    assert exc_info.value.code == "not_capable"
+    assert not list((base_dir / "updates").glob("apply_*.ps1"))
+
+    bridge = HandwriteBridge(base_dir=base_dir)
+    release_url = "https://github.com/MKDV13/handwrite-py/releases/tag/v1.4.0"
+    bridge._store_last_release_metadata(
+        {"tag_name": "v1.4.0", "assets": []},
+        tag_name="v1.4.0",
+        latest_version="1.4.0",
+        release_url=release_url,
+    )
+    res_dev = bridge.apply_staged_update(tag="v1.4.0")
+    assert res_dev["ok"] is False
+    assert res_dev["error_code"] == "not_capable"
+    assert res_dev["reason"] == "not_frozen"
+    assert res_dev["release_url"] == release_url
+
+    # Diretorio do executavel nao gravavel: bloqueia mantendo fallback
+    exe_dir = tmp_path / "ro_bin"
+    exe_dir.mkdir()
+    exe_file = exe_dir / "HandwritePy.exe"
+    exe_file.write_bytes(b"MZ-OLD-BUILD")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "executable", str(exe_file))
+    monkeypatch.setattr(
+        updater,
+        "_is_dir_writable",
+        lambda path: Path(path).resolve() == base_dir.resolve(),
+    )
+    res_ro = bridge.apply_staged_update(tag="v1.4.0")
+    assert res_ro["ok"] is False
+    assert res_ro["error_code"] == "not_capable"
+    assert res_ro["reason"] == "exe_dir_not_writable"
+    assert res_ro["release_url"] == release_url
+    assert not list((base_dir / "updates").glob("apply_*.ps1"))
+
+
+def test_apply_update_env_script_and_detached_popen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    exe_dir = tmp_path / "app with spaces & chars"
+    exe_dir.mkdir()
+    target_exe = exe_dir / "HandwritePy.exe"
+    target_exe.write_bytes(b"MZ-CURRENT")
+
+    base_dir = tmp_path / "data dir"
+    base_dir.mkdir()
+    new_payload = b"MZ-NEXT-RELEASE-12345"
+    staged, digest = _stage_fake_exe(base_dir, "v1.4.0", new_payload)
+
+    # Rejeicoes fail-closed: path traversal, invalid_pe, sha256_mismatch
+    outside_exe = tmp_path / "outside.exe"
+    outside_exe.write_bytes(b"MZ-OUTSIDE")
+    with pytest.raises(updater.UpdateApplyError) as exc_trav:
+        updater.resolve_staged_update(base_dir=base_dir, staged_path=outside_exe)
+    assert exc_trav.value.code == "invalid_staging_path"
+
+    bad_pe_file = base_dir / "updates" / "staging" / "v1.4.1" / "HandwritePy.exe"
+    bad_pe_file.parent.mkdir(parents=True)
+    bad_pe_file.write_bytes(b"NOT-A-PE")
+    with pytest.raises(updater.UpdateApplyError) as exc_pe:
+        updater.resolve_staged_update(base_dir=base_dir, tag="v1.4.1")
+    assert exc_pe.value.code == "invalid_pe"
+
+    with pytest.raises(updater.UpdateApplyError) as exc_sha:
+        updater.resolve_staged_update(
+            base_dir=base_dir,
+            tag="v1.4.0",
+            expected_sha256="0" * 64,
+        )
+    assert exc_sha.value.code == "sha256_mismatch"
+
+    # Mock de ambiente frozen win32 gravavel e captura do Popen
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "executable", str(target_exe))
+
+    captured: dict[str, object] = {}
+
+    class _FakeProc:
+        pid = 42424
+
+    def _fake_popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return _FakeProc()
+
+    monkeypatch.setattr(updater.subprocess, "Popen", _fake_popen)
+
+    res = updater.launch_apply_update_helper(
+        base_dir=base_dir,
+        tag="v1.4.0",
+        staged_path=staged,
+        expected_sha256=digest,
+        child_pid=1111,
+        parent_pid=2222,
+        relaunch=True,
+        apply_id="unit1234",
+    )
+
+    assert res["ok"] is True
+    assert res["helper_pid"] == 42424
+    script_path = Path(res["script_path"])
+    assert script_path.is_file()
+    assert script_path.name == "apply_unit1234.ps1"
+    script_body = script_path.read_text(encoding="ascii")
+
+    # Nenhum caminho ou PID interpolado no corpo do script
+    assert str(target_exe) not in script_body
+    assert str(staged) not in script_body
+    assert "1111" not in script_body
+    assert "2222" not in script_body
+    assert "$env:HW_UPDATE_TARGET_EXE" in script_body
+    assert "$env:HW_UPDATE_STAGED_EXE" in script_body
+    assert "$env:HW_UPDATE_CHILD_PID" in script_body
+    assert "$env:HW_UPDATE_PARENT_PID" in script_body
+
+    cmd = captured["cmd"]
+    kwargs = captured["kwargs"]
+    assert isinstance(cmd, list)
+    assert "-File" in cmd and str(script_path) in cmd
+    assert str(target_exe) not in " ".join(cmd)
+
+    expected_flags = (
+        getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    )
+    assert kwargs["creationflags"] == expected_flags
+    assert kwargs["close_fds"] is True
+    assert kwargs["stdin"] is subprocess.DEVNULL
+    assert kwargs["stdout"] is subprocess.DEVNULL
+    assert kwargs["stderr"] is subprocess.DEVNULL
+
+    env = kwargs["env"]
+    assert env["HW_UPDATE_TARGET_EXE"] == str(target_exe.resolve())
+    assert env["HW_UPDATE_STAGED_EXE"] == str(staged.resolve())
+    assert env["HW_UPDATE_BACKUP_EXE"] == str(
+        target_exe.with_name("HandwritePy.exe.bak").resolve()
+    )
+    assert env["HW_UPDATE_LOG_PATH"] == str(
+        (base_dir / "updates" / updater.UPDATE_LAST_LOG_FILENAME).resolve()
+    )
+    assert env["HW_UPDATE_SCRIPT_PATH"] == str(script_path.resolve())
+    assert env["HW_UPDATE_CHILD_PID"] == "1111"
+    assert env["HW_UPDATE_PARENT_PID"] == "2222"
+    assert env["HW_UPDATE_EXPECTED_SHA256"] == digest
+    assert env["HW_UPDATE_RELAUNCH"] == "1"
+
+    # Reexports esperados na bridge
+    for name in (
+        "UPDATE_LAST_LOG_FILENAME",
+        "UpdateApplyError",
+        "build_apply_update_env",
+        "cleanup_post_update_backup",
+        "create_apply_update_script",
+        "detect_bootloader_pid",
+        "get_detached_creationflags",
+        "launch_apply_update_helper",
+        "render_apply_update_script",
+        "resolve_staged_update",
+    ):
+        assert hasattr(bridge_mod, name)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Helper PowerShell especifico do Windows")
+def test_apply_helper_script_swap_and_rollback_simulation(tmp_path: Path) -> None:
+    import subprocess
+
+    ps_exe = updater.resolve_powershell_executable()
+
+    # PID garantidamente encerrado para nao esperar processos reais
+    finished = subprocess.Popen([sys.executable, "-c", "pass"])
+    finished.wait(timeout=10)
+    dead_pid = finished.pid
+
+    # 1. Cenario de sucesso: move atual -> .bak, promove staged, grava log, remove script
+    ok_dir = tmp_path / "case_ok"
+    ok_bin = ok_dir / "bin"
+    ok_bin.mkdir(parents=True)
+    ok_target = ok_bin / "HandwritePy.exe"
+    ok_target.write_bytes(b"MZ-OLD-V1")
+    ok_bak = ok_bin / "HandwritePy.exe.bak"
+    ok_base = ok_dir / "data"
+    ok_staged, ok_digest = _stage_fake_exe(ok_base, "v2.0.0", b"MZ-NEW-V2")
+    ok_log = ok_base / "updates" / updater.UPDATE_LAST_LOG_FILENAME
+    ok_script = updater.create_apply_update_script(ok_base, apply_id="okcase01")
+    ok_env = updater.build_apply_update_env(
+        target_exe=ok_target,
+        staged_exe=ok_staged,
+        backup_exe=ok_bak,
+        log_path=ok_log,
+        script_path=ok_script,
+        child_pid=dead_pid,
+        parent_pid=0,
+        expected_sha256=ok_digest,
+        wait_timeout_s=5,
+        lock_retries=5,
+        lock_delay_ms=50,
+        relaunch=False,
+    )
+    proc_ok = subprocess.run(
+        [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(ok_script)],
+        env=ok_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc_ok.returncode == 0, proc_ok.stderr or proc_ok.stdout
+    assert ok_target.read_bytes() == b"MZ-NEW-V2"
+    assert ok_bak.read_bytes() == b"MZ-OLD-V1"
+    assert not ok_staged.exists()
+    assert not ok_script.exists()
+    ok_log_text = ok_log.read_text(encoding="utf-8")
+    assert "Promoted staged executable" in ok_log_text
+
+    # 2. Cenario de rollback: lock de leitura no staged impede move -> restaura .bak
+    rb_dir = tmp_path / "case_rollback"
+    rb_bin = rb_dir / "bin"
+    rb_bin.mkdir(parents=True)
+    rb_target = rb_bin / "HandwritePy.exe"
+    rb_target.write_bytes(b"MZ-ORIGINAL-SAFE")
+    rb_bak = rb_bin / "HandwritePy.exe.bak"
+    rb_base = rb_dir / "data"
+    rb_staged, rb_digest = _stage_fake_exe(rb_base, "v2.0.1", b"MZ-LOCKED-NEW")
+    rb_log = rb_base / "updates" / updater.UPDATE_LAST_LOG_FILENAME
+    rb_script = updater.create_apply_update_script(rb_base, apply_id="rbcase01")
+    rb_env = updater.build_apply_update_env(
+        target_exe=rb_target,
+        staged_exe=rb_staged,
+        backup_exe=rb_bak,
+        log_path=rb_log,
+        script_path=rb_script,
+        child_pid=dead_pid,
+        parent_pid=0,
+        expected_sha256=rb_digest,
+        wait_timeout_s=5,
+        lock_retries=2,
+        lock_delay_ms=50,
+        relaunch=False,
+    )
+    with rb_staged.open("rb"):
+        proc_rb = subprocess.run(
+            [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(rb_script)],
+            env=rb_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    assert proc_rb.returncode == 1
+    assert rb_target.read_bytes() == b"MZ-ORIGINAL-SAFE"
+    assert not rb_bak.exists()
+    assert not rb_script.exists()
+    rb_log_text = rb_log.read_text(encoding="utf-8")
+    assert "Update apply failed" in rb_log_text
+    assert "Rollback succeeded" in rb_log_text
+
+    # 3. Cenario de SHA-256 invalido: aborta sem tocar no executavel atual
+    bad_dir = tmp_path / "case_badsha"
+    bad_bin = bad_dir / "bin"
+    bad_bin.mkdir(parents=True)
+    bad_target = bad_bin / "HandwritePy.exe"
+    bad_target.write_bytes(b"MZ-KEEP-ME")
+    bad_bak = bad_bin / "HandwritePy.exe.bak"
+    bad_base = bad_dir / "data"
+    bad_staged, _ = _stage_fake_exe(bad_base, "v2.0.2", b"MZ-TAMPERED")
+    bad_log = bad_base / "updates" / updater.UPDATE_LAST_LOG_FILENAME
+    bad_script = updater.create_apply_update_script(bad_base, apply_id="badsha01")
+    bad_env = updater.build_apply_update_env(
+        target_exe=bad_target,
+        staged_exe=bad_staged,
+        backup_exe=bad_bak,
+        log_path=bad_log,
+        script_path=bad_script,
+        child_pid=dead_pid,
+        parent_pid=0,
+        expected_sha256="f" * 64,
+        wait_timeout_s=5,
+        lock_retries=2,
+        lock_delay_ms=50,
+        relaunch=False,
+    )
+    proc_bad = subprocess.run(
+        [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(bad_script)],
+        env=bad_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc_bad.returncode == 1
+    assert bad_target.read_bytes() == b"MZ-KEEP-ME"
+    assert not bad_bak.exists()
+    assert not bad_script.exists()
+    assert "SHA-256 mismatch" in bad_log.read_text(encoding="utf-8")
+
+
+def test_cleanup_post_update_backup_and_boot_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Modo dev: no-op sem criar ou remover nada
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    dev_res = updater.cleanup_post_update_backup(base_dir=tmp_path, cleanup_updates_dir=True)
+    assert dev_res["removed_backup"] is False
+    assert dev_res["errors"] == []
+
+    # Modo frozen: remove HandwritePy.exe.bak, staging e scripts, preservando last_update.log
+    exe_dir = tmp_path / "app"
+    exe_dir.mkdir()
+    exe_file = exe_dir / "HandwritePy.exe"
+    exe_file.write_bytes(b"MZ-NEW")
+    bak_file = exe_dir / "HandwritePy.exe.bak"
+    bak_file.write_bytes(b"MZ-OLD")
+
+    base_dir = tmp_path / "data"
+    staged_file, _ = _stage_fake_exe(base_dir, "v2.0.0", b"MZ-NEW")
+    leftover_script = updater.create_apply_update_script(base_dir, apply_id="stale01")
+    last_log = base_dir / "updates" / updater.UPDATE_LAST_LOG_FILENAME
+    last_log.write_text("previous update ok\n", encoding="utf-8")
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe_file))
+
+    boot_res = updater.cleanup_post_update_backup(base_dir=base_dir, cleanup_updates_dir=True)
+    assert boot_res["removed_backup"] is True
+    assert boot_res["errors"] == []
+    assert not bak_file.exists()
+    assert exe_file.exists()
+    assert not staged_file.exists()
+    assert not leftover_script.exists()
+    assert last_log.is_file()
+    assert last_log.read_text(encoding="utf-8") == "previous update ok\n"
+
+    # PermissionError deve ser tratado passivamente
+    bak_file.write_bytes(b"MZ-LOCKED")
+    orig_unlink = Path.unlink
+
+    def _deny_bak(self: Path, missing_ok: bool = False) -> None:
+        if self == bak_file:
+            raise PermissionError("locked")
+        return orig_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", _deny_bak)
+    err_res = updater.cleanup_post_update_backup(exe_path=exe_file, base_dir=base_dir)
+    assert err_res["removed_backup"] is False
+    assert any(item["path"] == str(bak_file.resolve()) for item in err_res["errors"])
+    assert bak_file.exists()
+
+
+def test_bridge_apply_staged_update_cleans_drops_and_destroys_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+
+    events: list[str] = []
+
+    class _FakeWindow:
+        def destroy(self) -> None:
+            events.append("destroy")
+
+    base_dir = tmp_path / "data"
+    base_dir.mkdir()
+    staged, digest = _stage_fake_exe(base_dir, "v2.5.0", b"MZ-STAGED-OK")
+
+    bridge = HandwriteBridge(base_dir=base_dir, window=_FakeWindow())
+
+    # Cria diretorio temporario real de drop
+    drop_res = bridge.receive_dropped_files(
+        [
+            {
+                "name": "scan.png",
+                "data_b64": base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii"),
+            }
+        ],
+        kind="scan",
+    )
+    assert drop_res["ok"] is True
+    drop_temp_dir = bridge._drop_temp_dir
+    assert drop_temp_dir is not None and drop_temp_dir.is_dir()
+
+    orig_cleanup = bridge._cleanup_dropped_temp_files
+
+    def _tracked_cleanup(*args, **kwargs):
+        events.append("cleanup_drops")
+        return orig_cleanup(*args, **kwargs)
+
+    monkeypatch.setattr(bridge, "_cleanup_dropped_temp_files", _tracked_cleanup)
+    monkeypatch.setattr(
+        bridge_mod,
+        "get_update_capabilities",
+        lambda base_dir=None: {
+            "can_self_update": True,
+            "reason": None,
+            "exe_path": str((tmp_path / "HandwritePy.exe").resolve()),
+        },
+    )
+
+    # Sem download pronto e sem tag -> not_ready
+    not_ready = bridge.apply_staged_update()
+    assert not_ready["ok"] is False
+    assert not_ready["error_code"] == "not_ready"
+
+    # Simula estado ready no manager
+    manager = bridge._get_update_download_manager()
+    with manager._lock:
+        manager._status = "ready"
+        manager._tag = "v2.5.0"
+        manager._version = "2.5.0"
+        manager._staged_path = str(staged)
+        manager._sha256 = digest
+
+    monkeypatch.setattr(
+        bridge_mod,
+        "launch_apply_update_helper",
+        lambda **kwargs: {
+            "ok": True,
+            "tag": kwargs["tag"],
+            "helper_pid": 9999,
+            "script_path": str(base_dir / "updates" / "apply_fake.ps1"),
+            "target_exe": str(tmp_path / "HandwritePy.exe"),
+            "backup_exe": str(tmp_path / "HandwritePy.exe.bak"),
+            "staged_path": str(staged),
+            "log_path": str(base_dir / "updates" / updater.UPDATE_LAST_LOG_FILENAME),
+            "sha256": digest,
+        },
+    )
+
+    apply_res = bridge.apply_staged_update(close_delay_s=0.0)
+    assert apply_res["ok"] is True
+    assert apply_res["applying"] is True
+    assert apply_res["helper_pid"] == 9999
+    assert apply_res["tag"] == "v2.5.0"
+    assert not drop_temp_dir.exists()
+    assert events.index("cleanup_drops") < events.index("destroy")
+
+    # Segunda invocacao simultanea deve ser bloqueada
+    second_res = bridge.apply_staged_update(close_delay_s=0.0)
+    assert second_res["ok"] is False
+    assert second_res["error_code"] == "apply_in_progress"

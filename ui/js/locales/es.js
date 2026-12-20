@@ -186,6 +186,9 @@ export default {
     "settings.checkUpdates": "Buscar actualizaciones",
     "settings.checkingUpdates": "Buscando...",
     "settings.downloadUpdate": "Descargar actualización",
+    "settings.applyUpdate": "Reiniciar y actualizar",
+    "settings.applyingUpdateBtn": "Aplicando...",
+    "settings.applyingUpdate": "Aplicando actualización y reiniciando HandwritePy...",
     "settings.openReleasePage": "Abrir página de la Release",
     "settings.cancelDownload": "Cancelar descarga",
     "settings.cancellingDownload": "Cancelando...",
@@ -220,6 +223,9 @@ export default {
     "toast.updateDownloadReady": "Actualización {version} descargada y verificada en staging.",
     "toast.updateDownloadCancelled": "Descarga de la actualización cancelada.",
     "toast.updateDownloadError": "Error al descargar la actualización: {error}",
+    "toast.updateApplying": "Aplicando actualización y reiniciando la aplicación...",
+    "toast.updateApplyNotReady": "Descarga y verifica la actualización antes de aplicarla.",
+    "toast.updateApplyError": "Error al aplicar la actualización: {error}",
     "toast.figureAttached": "Figura \"{id}\" adjuntada ({name}).",
     "toast.figureRemoved": "Figura \"{id}\" eliminada.",
 
@@ -338,6 +344,7 @@ export default {
     "regions.needSelectedRegion": "Selecciona o dibuja una región primero.",
     "modals.unsavedTitle": "Cambios sin guardar",
     "modals.unsavedOpenProjectMessage": "Hay cambios sin guardar en el proyecto actual. ¿Deseas descartarlos y abrir otro proyecto?",
+    "modals.unsavedApplyUpdateMessage": "Hay cambios sin guardar en el proyecto actual. ¿Deseas descartarlos, cerrar la aplicación y aplicar la actualización ahora?",
     "toast.initError": "Error al inicializar.",
     "dnd.readFileError": "Error al leer {name}.",
   };

@@ -80,6 +80,7 @@ export function createUpdatesController({
   api,
   t,
   showToast,
+  confirmAction,
   onOpenSettings,
 }) {
   const {
@@ -91,12 +92,14 @@ export function createUpdatesController({
     progressBar,
     progressText,
     btnDownloadUpdate,
+    btnApplyUpdate,
     btnCancelDownload,
     btnOpenReleasePage,
     btnCheckUpdates,
   } = elements;
 
   let isCheckingUpdates = false;
+  let isApplyingUpdate = false;
   let capabilities = null;
   let downloadState = {
     status: "idle",
@@ -171,7 +174,18 @@ export function createUpdatesController({
       const notifyKey = `ready:${nextState.tag || ver}:${nextState.sha256 || ""}`;
       if (notifyKey === lastNotifiedKey) return;
       lastNotifiedKey = notifyKey;
-      showToast(t("toast.updateDownloadReady", { version: ver }), "success");
+      const toastOptions =
+        canSelfUpdate() && typeof api.apply_staged_update === "function"
+          ? {
+              actionLabel: t("settings.applyUpdate"),
+              onAction: applyStagedUpdate,
+            }
+          : undefined;
+      showToast(
+        t("toast.updateDownloadReady", { version: ver }),
+        "success",
+        toastOptions
+      );
     } else if (status === "cancelled") {
       const notifyKey = `cancelled:${nextState.tag || ""}`;
       if (notifyKey === lastNotifiedKey) return;
@@ -251,9 +265,15 @@ export function createUpdatesController({
     }
 
     const showProgress =
-      active || status === "ready" || status === "error" || status === "cancelled";
+      isApplyingUpdate ||
+      active ||
+      status === "ready" ||
+      status === "error" ||
+      status === "cancelled";
     let statusMessage = "";
-    if (status === "starting") {
+    if (isApplyingUpdate) {
+      statusMessage = t("settings.applyingUpdate");
+    } else if (status === "starting") {
       statusMessage = t("settings.updateDownloadStarting");
     } else if (status === "downloading") {
       const pct = computeDownloadPercent(downloadState);
@@ -310,6 +330,7 @@ export function createUpdatesController({
       selfUpdateAllowed &&
       hasUpdate &&
       !active &&
+      !isApplyingUpdate &&
       status !== "ready" &&
       typeof api.start_update_download === "function";
     if (btnDownloadUpdate) {
@@ -318,9 +339,27 @@ export function createUpdatesController({
       btnDownloadUpdate.textContent = t("settings.downloadUpdate");
     }
 
+    const hasStagedReady =
+      status === "ready" && Boolean(downloadState?.staged_path);
+    const canApplyUpdate =
+      selfUpdateAllowed &&
+      hasStagedReady &&
+      !active &&
+      typeof api.apply_staged_update === "function";
+    if (btnApplyUpdate) {
+      btnApplyUpdate.classList.toggle(
+        "is-hidden",
+        !canApplyUpdate && !isApplyingUpdate
+      );
+      btnApplyUpdate.disabled = !canApplyUpdate || isApplyingUpdate;
+      btnApplyUpdate.textContent = isApplyingUpdate
+        ? t("settings.applyingUpdateBtn")
+        : t("settings.applyUpdate");
+    }
+
     if (btnCancelDownload) {
       btnCancelDownload.classList.toggle("is-hidden", !active);
-      btnCancelDownload.disabled = status === "cancelling";
+      btnCancelDownload.disabled = status === "cancelling" || isApplyingUpdate;
       btnCancelDownload.textContent =
         status === "cancelling"
           ? t("settings.cancellingDownload")
@@ -335,6 +374,7 @@ export function createUpdatesController({
     }
 
     if (btnCheckUpdates) {
+      btnCheckUpdates.disabled = isCheckingUpdates || isApplyingUpdate;
       btnCheckUpdates.textContent = isCheckingUpdates
         ? t("settings.checkingUpdates")
         : t("settings.checkUpdates");
@@ -447,6 +487,55 @@ export function createUpdatesController({
     }
   }
 
+  async function applyStagedUpdate() {
+    if (isApplyingUpdate) return;
+    if (!canSelfUpdate() || typeof api.apply_staged_update !== "function") {
+      await openReleasePage();
+      return;
+    }
+    if (downloadState?.status !== "ready" || !downloadState?.staged_path) {
+      showToast(t("toast.updateApplyNotReady"), "warning");
+      return;
+    }
+    if (state.dirty) {
+      if (typeof confirmAction !== "function") return;
+      const confirmed = await confirmAction(
+        t("modals.unsavedTitle"),
+        t("modals.unsavedApplyUpdateMessage")
+      );
+      if (!confirmed) return;
+    }
+    isApplyingUpdate = true;
+    refreshUI();
+    try {
+      const res = await api.apply_staged_update(downloadState.tag || null);
+      if (res?.ok) {
+        showToast(t("toast.updateApplying"), "info");
+        return;
+      }
+      isApplyingUpdate = false;
+      if (res?.error_code === "not_capable") {
+        await loadCapabilities();
+        await openReleasePage();
+        return;
+      }
+      const errMsg = String(res?.error || t("common.error"));
+      showToast(t("toast.updateApplyError", { error: errMsg }), "error", {
+        actionLabel: t("settings.openReleasePage"),
+        onAction: openReleasePage,
+      });
+    } catch (err) {
+      isApplyingUpdate = false;
+      const errMsg = String(err?.message || t("common.error"));
+      showToast(t("toast.updateApplyError", { error: errMsg }), "error", {
+        actionLabel: t("settings.openReleasePage"),
+        onAction: openReleasePage,
+      });
+    } finally {
+      refreshUI();
+    }
+  }
+
   async function cancelDownload() {
     if (typeof api.cancel_update_download !== "function") return;
     if (btnCancelDownload) {
@@ -542,6 +631,7 @@ export function createUpdatesController({
     syncDownloadStatus,
     runUpdateCheck,
     startDownload,
+    applyStagedUpdate,
     cancelDownload,
     openReleasePage,
     handleTopbarUpdateClick,

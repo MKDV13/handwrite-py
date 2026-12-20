@@ -186,6 +186,9 @@ export default {
     "settings.checkUpdates": "Check for updates",
     "settings.checkingUpdates": "Checking...",
     "settings.downloadUpdate": "Download update",
+    "settings.applyUpdate": "Restart and update",
+    "settings.applyingUpdateBtn": "Applying...",
+    "settings.applyingUpdate": "Applying update and restarting HandwritePy...",
     "settings.openReleasePage": "Open Release page",
     "settings.cancelDownload": "Cancel download",
     "settings.cancellingDownload": "Cancelling...",
@@ -220,6 +223,9 @@ export default {
     "toast.updateDownloadReady": "Update {version} downloaded and verified in staging.",
     "toast.updateDownloadCancelled": "Update download cancelled.",
     "toast.updateDownloadError": "Update download failed: {error}",
+    "toast.updateApplying": "Applying update and restarting the application...",
+    "toast.updateApplyNotReady": "Download and verify the update before applying it.",
+    "toast.updateApplyError": "Failed to apply update: {error}",
     "toast.figureAttached": "Figure \"{id}\" attached ({name}).",
     "toast.figureRemoved": "Figure \"{id}\" removed.",
 
@@ -338,6 +344,7 @@ export default {
     "regions.needSelectedRegion": "Select or draw a region first.",
     "modals.unsavedTitle": "Unsaved changes",
     "modals.unsavedOpenProjectMessage": "There are unsaved changes in the current project. Discard them and open another project?",
+    "modals.unsavedApplyUpdateMessage": "There are unsaved changes in the current project. Discard them, close the app, and apply the update now?",
     "toast.initError": "Failed to initialize.",
     "dnd.readFileError": "Failed to read {name}.",
   };

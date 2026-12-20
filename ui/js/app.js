@@ -156,6 +156,7 @@ async function initApp() {
   const settingsUpdateProgressBar = document.getElementById("settings-update-progress-bar");
   const settingsUpdateProgressText = document.getElementById("settings-update-progress-text");
   const btnDownloadUpdate = document.getElementById("btn-download-update");
+  const btnApplyUpdate = document.getElementById("btn-apply-update");
   const btnCancelUpdateDownload = document.getElementById("btn-cancel-update-download");
   const btnOpenReleasePage = document.getElementById("btn-open-release-page");
   const btnCheckUpdates = document.getElementById("btn-check-updates");
@@ -264,6 +265,7 @@ async function initApp() {
       progressBar: settingsUpdateProgressBar,
       progressText: settingsUpdateProgressText,
       btnDownloadUpdate,
+      btnApplyUpdate,
       btnCancelDownload: btnCancelUpdateDownload,
       btnOpenReleasePage,
       btnCheckUpdates,
@@ -271,6 +273,7 @@ async function initApp() {
     api,
     t,
     showToast,
+    confirmAction,
     onOpenSettings: () => switchView("settings"),
   });
 
@@ -1486,6 +1489,9 @@ async function initApp() {
   }
   if (btnDownloadUpdate) {
     btnDownloadUpdate.addEventListener("click", () => updates.startDownload());
+  }
+  if (btnApplyUpdate) {
+    btnApplyUpdate.addEventListener("click", () => updates.applyStagedUpdate());
   }
   if (btnCancelUpdateDownload) {
     btnCancelUpdateDownload.addEventListener("click", () =>

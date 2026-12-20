@@ -37,7 +37,7 @@ export function createModals() {
     }, durationMs);
   }
 
-  function confirmAction(title, message) {
+  function confirmAction(title, message, options = null) {
     if (activeConfirmResolve) {
       return Promise.resolve(false);
     }
@@ -48,6 +48,15 @@ export function createModals() {
     const yesBtn = document.getElementById("btn-confirm-yes");
     const noBtn = document.getElementById("btn-confirm-no");
 
+    const origYesLabel = yesBtn.textContent;
+    const origNoLabel = noBtn.textContent;
+    if (options?.confirmLabel) {
+      yesBtn.textContent = String(options.confirmLabel);
+    }
+    if (options?.cancelLabel) {
+      noBtn.textContent = String(options.cancelLabel);
+    }
+
     titleEl.textContent = title;
     msgEl.textContent = message;
     modal.classList.remove("is-hidden");
@@ -56,6 +65,8 @@ export function createModals() {
       activeConfirmResolve = resolve;
       const cleanup = (answer) => {
         modal.classList.add("is-hidden");
+        yesBtn.textContent = origYesLabel;
+        noBtn.textContent = origNoLabel;
         yesBtn.removeEventListener("click", onYes);
         noBtn.removeEventListener("click", onNo);
         window.removeEventListener("keydown", onKeyDown);

@@ -1,21 +1,21 @@
-"""Inspecao, download em staging e validacao de integridade do updater.
-
-Este modulo NAO executa troca automatica de executaveis.
-"""
+"""Inspecao, download em staging, validacao de integridade e troca atomica do updater."""
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import hmac
 import os
 import posixpath
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -31,6 +31,12 @@ UPDATE_STAGING_SUBDIR = "updates"
 UPDATE_STAGING_DIR_NAME = "staging"
 UPDATE_ASSET_FILENAME = "HandwritePy.exe"
 UPDATE_CHECKSUMS_FILENAME = "SHA256SUMS.txt"
+UPDATE_LAST_LOG_FILENAME = "last_update.log"
+UPDATE_APPLY_SCRIPT_PREFIX = "apply_"
+UPDATE_APPLY_SCRIPT_SUFFIX = ".ps1"
+UPDATE_WAIT_TIMEOUT_S = 30
+UPDATE_LOCK_RETRIES = 40
+UPDATE_LOCK_DELAY_MS = 250
 UPDATE_MAX_DOWNLOAD_BYTES = 300 * 1024 * 1024  # 300 MiB
 UPDATE_MANIFEST_MAX_BYTES = 256 * 1024  # 256 KiB
 UPDATE_DOWNLOAD_CHUNK_SIZE = 64 * 1024  # 64 KiB
@@ -44,13 +50,14 @@ _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _SHA256SUMS_LINE_RE = re.compile(r"^([0-9a-fA-F]{64})[ \t]+[*]?(.+)$")
 _DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _SAFE_TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_SAFE_APPLY_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 _ACTIVE_DOWNLOAD_STATUSES: frozenset[str] = frozenset(
     {"starting", "downloading", "verifying", "cancelling"}
 )
 
 _ORPHAN_FILE_SUFFIXES: frozenset[str] = frozenset(
-    {".bak", ".tmp", ".part", ".download", ".old", ".exe", ".sha256"}
+    {".bak", ".tmp", ".part", ".download", ".old", ".exe", ".sha256", ".ps1", ".cmd", ".new"}
 )
 _ORPHAN_EXACT_NAMES: frozenset[str] = frozenset({"sha256sums.txt"})
 
@@ -62,6 +69,10 @@ class UpdateDownloadError(RuntimeError):
         super().__init__(message)
         self.code = str(code)
         self.message = str(message)
+
+
+class UpdateApplyError(UpdateDownloadError):
+    """Erro estruturado na validacao ou disparo da troca do executavel."""
 
 
 class UpdateDownloadCancelled(UpdateDownloadError):
@@ -1137,5 +1148,783 @@ def cleanup_orphaned_update_artifacts(
     return {
         "updates_dir": str(updates_dir),
         "removed": removed,
+        "errors": errors,
+    }
+
+
+# ------------------------------------------------------------------
+# Lote U3: troca atomica, rollback, helper desacoplado e pos-boot
+# ------------------------------------------------------------------
+
+
+def _sanitize_env_value(value: Any, name: str) -> str:
+    text = str(value)
+    if any(ch in text for ch in ("\x00", "\r", "\n")):
+        raise UpdateApplyError(
+            "invalid_env_value",
+            f"Valor invalido para variavel de ambiente {name}.",
+        )
+    return text
+
+
+def _get_windows_process_image_path(pid: int) -> Path | None:
+    """Consulta caminho completo do executavel de um PID no Windows."""
+    if sys.platform != "win32" or isinstance(pid, bool) or pid <= 0:
+        return None
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    handle = None
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_int,
+            ctypes.c_uint32,
+        ]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_wchar_p,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return None
+        size = ctypes.c_uint32(1024)
+        while size.value <= 32768:
+            buf = ctypes.create_unicode_buffer(size.value)
+            ok = kernel32.QueryFullProcessImageNameW(
+                handle, 0, buf, ctypes.byref(size)
+            )
+            if ok:
+                raw = buf.value.strip()
+                return Path(raw).resolve() if raw else None
+            err = ctypes.get_last_error()
+            if err != 122:  # ERROR_INSUFFICIENT_BUFFER
+                return None
+            size.value *= 2
+        return None
+    except Exception:
+        return None
+    finally:
+        if handle:
+            try:
+                ctypes.windll.kernel32.CloseHandle(handle)
+            except Exception:
+                pass
+
+
+def detect_bootloader_pid(
+    exe_path: str | Path,
+    *,
+    child_pid: int | None = None,
+) -> int | None:
+    """Detecta o PID pai do bootloader PyInstaller onefile quando for o mesmo .exe."""
+    if sys.platform != "win32":
+        return None
+    if not getattr(sys, "frozen", False) or not getattr(sys, "_MEIPASS", None):
+        return None
+    cur_pid = os.getpid() if child_pid is None else int(child_pid)
+    try:
+        ppid = int(os.getppid())
+    except OSError:
+        return None
+    if ppid <= 0 or ppid == cur_pid:
+        return None
+    parent_image = _get_windows_process_image_path(ppid)
+    if parent_image is None:
+        return None
+    try:
+        target_norm = os.path.normcase(os.path.normpath(str(Path(exe_path).resolve())))
+        parent_norm = os.path.normcase(os.path.normpath(str(parent_image.resolve())))
+    except OSError:
+        return None
+    return ppid if parent_norm == target_norm else None
+
+
+def resolve_staged_update(
+    base_dir: str | Path | None = None,
+    *,
+    tag: str | None = None,
+    staged_path: str | Path | None = None,
+    asset_name: str = UPDATE_ASSET_FILENAME,
+    expected_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Valida e resolve o executavel em staging antes da troca atomica."""
+    resolved_base = (
+        Path(base_dir).resolve()
+        if base_dir is not None
+        else resolve_writable_base_dir()
+    )
+    staging_root = (
+        resolved_base / UPDATE_STAGING_SUBDIR / UPDATE_STAGING_DIR_NAME
+    ).resolve()
+    safe_asset_name = _validate_simple_asset_name(asset_name)
+
+    resolved_tag: str | None = None
+    if tag is not None and str(tag).strip():
+        try:
+            resolved_tag = sanitize_release_tag(str(tag).strip())
+        except ValueError as exc:
+            raise UpdateApplyError("invalid_tag", str(exc)) from exc
+
+    if staged_path is not None and str(staged_path).strip():
+        raw_staged = str(staged_path)
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_staged):
+            raise UpdateApplyError(
+                "invalid_staging_path",
+                "Caminho de staging contem caracteres de controle.",
+            )
+        candidate = Path(raw_staged)
+        if candidate.is_symlink():
+            raise UpdateApplyError(
+                "invalid_staging_path",
+                "Links simbolicos nao sao permitidos em staging.",
+            )
+        try:
+            resolved_path = candidate.resolve()
+        except OSError as exc:
+            raise UpdateApplyError(
+                "invalid_staging_path",
+                f"Nao foi possivel resolver o caminho de staging: {exc}",
+            ) from exc
+        if resolved_path == staging_root or not resolved_path.is_relative_to(staging_root):
+            raise UpdateApplyError(
+                "invalid_staging_path",
+                "Arquivo de atualizacao fora do diretorio de staging permitido.",
+            )
+        if resolved_tag is None:
+            try:
+                resolved_tag = sanitize_release_tag(resolved_path.parent.name)
+            except ValueError:
+                resolved_tag = None
+    else:
+        if resolved_tag is None:
+            raise UpdateApplyError(
+                "not_ready",
+                "Nenhuma atualizacao validada disponivel em staging.",
+            )
+        candidate = staging_root / resolved_tag / safe_asset_name
+        if candidate.is_symlink():
+            raise UpdateApplyError(
+                "invalid_staging_path",
+                "Links simbolicos nao sao permitidos em staging.",
+            )
+        resolved_path = candidate.resolve()
+        if resolved_path == staging_root or not resolved_path.is_relative_to(staging_root):
+            raise UpdateApplyError(
+                "invalid_staging_path",
+                "Arquivo de atualizacao fora do diretorio de staging permitido.",
+            )
+
+    if not resolved_path.is_file():
+        raise UpdateApplyError(
+            "staged_file_missing",
+            f"Arquivo de atualizacao nao encontrado em staging: {resolved_path}",
+        )
+
+    if not is_valid_pe_executable(resolved_path):
+        raise UpdateApplyError(
+            "invalid_pe",
+            "Arquivo em staging nao possui assinatura PE valida (MZ).",
+        )
+
+    try:
+        actual_sha = compute_file_sha256(resolved_path)
+    except OSError as exc:
+        raise UpdateApplyError(
+            "staged_read_error",
+            f"Nao foi possivel ler o executavel em staging: {exc}",
+        ) from exc
+
+    if expected_sha256 is not None:
+        exp_clean = str(expected_sha256).strip()
+        if not _SHA256_HEX_RE.match(exp_clean):
+            raise UpdateApplyError(
+                "invalid_sha256",
+                "Hash SHA-256 esperado invalido.",
+            )
+        if not hmac.compare_digest(actual_sha, exp_clean.lower()):
+            raise UpdateApplyError(
+                "sha256_mismatch",
+                "O hash SHA-256 do executavel em staging nao corresponde ao esperado.",
+            )
+
+    return {
+        "tag": resolved_tag,
+        "staged_path": str(resolved_path),
+        "sha256": actual_sha,
+    }
+
+
+def render_apply_update_script() -> str:
+    """Retorna script PowerShell estatico (ASCII) que le entradas apenas de $env:HW_UPDATE_*."""
+    return r"""Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$targetExe = $env:HW_UPDATE_TARGET_EXE
+$stagedExe = $env:HW_UPDATE_STAGED_EXE
+$backupExe = $env:HW_UPDATE_BACKUP_EXE
+$logPath = $env:HW_UPDATE_LOG_PATH
+$scriptPath = $env:HW_UPDATE_SCRIPT_PATH
+$childPidRaw = $env:HW_UPDATE_CHILD_PID
+$parentPidRaw = $env:HW_UPDATE_PARENT_PID
+$expectedSha = $env:HW_UPDATE_EXPECTED_SHA256
+$waitTimeoutRaw = $env:HW_UPDATE_WAIT_TIMEOUT_SEC
+$lockRetriesRaw = $env:HW_UPDATE_LOCK_RETRIES
+$lockDelayRaw = $env:HW_UPDATE_LOCK_DELAY_MS
+$relaunchFlag = $env:HW_UPDATE_RELAUNCH
+
+function Write-UpdateLog {
+    param(
+        [string]$Level,
+        [string]$Message
+    )
+    if ([string]::IsNullOrWhiteSpace($logPath)) {
+        return
+    }
+    try {
+        $logDir = [System.IO.Path]::GetDirectoryName($logPath)
+        if (-not [string]::IsNullOrWhiteSpace($logDir) -and -not (Test-Path -LiteralPath $logDir)) {
+            New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+        }
+        $ts = [DateTime]::UtcNow.ToString('o')
+        $line = "[$ts] [$Level] $Message" + [Environment]::NewLine
+        $enc = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::AppendAllText($logPath, $line, $enc)
+    } catch {
+        # Best-effort logging only.
+    }
+}
+
+function Get-FileSha256Lower {
+    param([string]$Path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $fs = $null
+    try {
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+        $hashBytes = $sha.ComputeHash($fs)
+        return ([System.BitConverter]::ToString($hashBytes)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        if ($null -ne $fs) { $fs.Dispose() }
+        $sha.Dispose()
+    }
+}
+
+function Test-PeHeader {
+    param([string]$Path)
+    $fs = $null
+    try {
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+        if ($fs.Length -lt 2) { return $false }
+        $buf = New-Object byte[] 2
+        $read = $fs.Read($buf, 0, 2)
+        return ($read -eq 2 -and $buf[0] -eq 0x4D -and $buf[1] -eq 0x5A)
+    } catch {
+        return $false
+    } finally {
+        if ($null -ne $fs) { $fs.Dispose() }
+    }
+}
+
+function Wait-PidExit {
+    param(
+        [int]$ProcId,
+        [int]$TimeoutSec,
+        [string]$Label
+    )
+    if ($ProcId -le 0) {
+        return
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
+    while ($true) {
+        $alive = $false
+        try {
+            $proc = [System.Diagnostics.Process]::GetProcessById($ProcId)
+            $alive = -not $proc.HasExited
+        } catch [System.ArgumentException] {
+            $alive = $false
+        } catch {
+            $alive = $false
+        }
+        if (-not $alive) {
+            Write-UpdateLog -Level 'INFO' -Message "$Label PID $ProcId exited."
+            return
+        }
+        if ([DateTime]::UtcNow -ge $deadline) {
+            throw "Timed out waiting for $Label PID $ProcId after ${TimeoutSec}s."
+        }
+        Start-Sleep -Milliseconds 200
+    }
+}
+
+function Remove-FileWithRetry {
+    param(
+        [string]$Path,
+        [int]$Retries,
+        [int]$DelayMs
+    )
+    for ($i = 0; $i -lt $Retries; $i++) {
+        if (-not (Test-Path -LiteralPath $Path)) {
+            return
+        }
+        try {
+            [System.IO.File]::Delete($Path)
+            return
+        } catch {
+            if ($i -eq ($Retries - 1)) {
+                throw "Failed to remove '$Path': $($_.Exception.Message)"
+            }
+            Start-Sleep -Milliseconds $DelayMs
+        }
+    }
+}
+
+function Move-FileWithRetry {
+    param(
+        [string]$Source,
+        [string]$Destination,
+        [int]$Retries,
+        [int]$DelayMs,
+        [string]$Label
+    )
+    for ($i = 0; $i -lt $Retries; $i++) {
+        try {
+            [System.IO.File]::Move($Source, $Destination)
+            return
+        } catch {
+            if ($i -eq ($Retries - 1)) {
+                throw "Failed to move $Label ('$Source' -> '$Destination'): $($_.Exception.Message)"
+            }
+            Start-Sleep -Milliseconds $DelayMs
+        }
+    }
+}
+
+function Start-RelaunchTarget {
+    param([string]$ExePath)
+    if ($relaunchFlag -eq '0') {
+        return
+    }
+    try {
+        $workDir = [System.IO.Path]::GetDirectoryName($ExePath)
+        Start-Process -FilePath $ExePath -WorkingDirectory $workDir | Out-Null
+        Write-UpdateLog -Level 'INFO' -Message "Relaunched executable: $ExePath"
+    } catch {
+        Write-UpdateLog -Level 'ERROR' -Message "Failed to relaunch executable '$ExePath': $($_.Exception.Message)"
+    }
+}
+
+$exitCode = 1
+$movedToBackup = $false
+$sameVolTmp = $null
+
+try {
+    if ([string]::IsNullOrWhiteSpace($targetExe) -or [string]::IsNullOrWhiteSpace($stagedExe) -or [string]::IsNullOrWhiteSpace($backupExe)) {
+        throw 'Missing required HW_UPDATE_* environment variables.'
+    }
+
+    $childPid = 0
+    $parentPid = 0
+    $waitTimeoutSec = 30
+    $lockRetries = 40
+    $lockDelayMs = 250
+
+    [void][int]::TryParse($childPidRaw, [ref]$childPid)
+    [void][int]::TryParse($parentPidRaw, [ref]$parentPid)
+    if (-not [int]::TryParse($waitTimeoutRaw, [ref]$waitTimeoutSec) -or $waitTimeoutSec -le 0) {
+        $waitTimeoutSec = 30
+    }
+    if (-not [int]::TryParse($lockRetriesRaw, [ref]$lockRetries) -or $lockRetries -le 0) {
+        $lockRetries = 40
+    }
+    if (-not [int]::TryParse($lockDelayRaw, [ref]$lockDelayMs) -or $lockDelayMs -lt 0) {
+        $lockDelayMs = 250
+    }
+
+    Write-UpdateLog -Level 'INFO' -Message "Starting apply helper (childPid=$childPid, parentPid=$parentPid)."
+
+    Wait-PidExit -ProcId $childPid -TimeoutSec $waitTimeoutSec -Label 'child'
+    if ($parentPid -gt 0 -and $parentPid -ne $childPid) {
+        Wait-PidExit -ProcId $parentPid -TimeoutSec $waitTimeoutSec -Label 'bootloader'
+    }
+
+    if (-not (Test-Path -LiteralPath $stagedExe -PathType Leaf)) {
+        throw "Staged executable not found: $stagedExe"
+    }
+    $stagedInfo = [System.IO.FileInfo]::new($stagedExe)
+    if (($stagedInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Staged executable must not be a symlink or reparse point: $stagedExe"
+    }
+    if (-not (Test-PeHeader -Path $stagedExe)) {
+        throw "Staged executable has invalid PE header (missing MZ): $stagedExe"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($expectedSha)) {
+        $expectedLower = $expectedSha.Trim().ToLowerInvariant()
+        $actualLower = Get-FileSha256Lower -Path $stagedExe
+        if ($actualLower -ne $expectedLower) {
+            throw "SHA-256 mismatch for staged executable (expected=$expectedLower, actual=$actualLower)."
+        }
+    }
+
+    $targetDir = [System.IO.Path]::GetDirectoryName($targetExe)
+    if ([string]::IsNullOrWhiteSpace($targetDir) -or -not (Test-Path -LiteralPath $targetDir -PathType Container)) {
+        throw "Target directory not found: $targetDir"
+    }
+
+    $targetRoot = [System.IO.Path]::GetPathRoot($targetExe)
+    $stagedRoot = [System.IO.Path]::GetPathRoot($stagedExe)
+    $promoteSource = $stagedExe
+    if (-not [string]::Equals($targetRoot, $stagedRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $shortId = [Guid]::NewGuid().ToString('N').Substring(0, 8)
+        $sameVolTmp = Join-Path -Path $targetDir -ChildPath ("$([System.IO.Path]::GetFileName($targetExe)).$shortId.new")
+        Write-UpdateLog -Level 'INFO' -Message "Cross-volume staging detected ($stagedRoot -> $targetRoot); copying to $sameVolTmp."
+        [System.IO.File]::Copy($stagedExe, $sameVolTmp, $true)
+        if (-not [string]::IsNullOrWhiteSpace($expectedSha)) {
+            $tmpSha = Get-FileSha256Lower -Path $sameVolTmp
+            if ($tmpSha -ne $expectedSha.Trim().ToLowerInvariant()) {
+                throw "SHA-256 mismatch after cross-volume copy."
+            }
+        }
+        $promoteSource = $sameVolTmp
+    }
+
+    if (Test-Path -LiteralPath $backupExe) {
+        Remove-FileWithRetry -Path $backupExe -Retries $lockRetries -DelayMs $lockDelayMs
+    }
+
+    if (Test-Path -LiteralPath $targetExe -PathType Leaf) {
+        Move-FileWithRetry -Source $targetExe -Destination $backupExe -Retries $lockRetries -DelayMs $lockDelayMs -Label 'current executable to backup'
+        $movedToBackup = $true
+        Write-UpdateLog -Level 'INFO' -Message "Moved current executable to backup: $backupExe"
+    }
+
+    Move-FileWithRetry -Source $promoteSource -Destination $targetExe -Retries $lockRetries -DelayMs $lockDelayMs -Label 'staged executable to target'
+    Write-UpdateLog -Level 'INFO' -Message "Promoted staged executable to target: $targetExe"
+    $exitCode = 0
+    Start-RelaunchTarget -ExePath $targetExe
+} catch {
+    $errMsg = $_.Exception.Message
+    Write-UpdateLog -Level 'ERROR' -Message "Update apply failed: $errMsg"
+    if ($movedToBackup) {
+        try {
+            if (Test-Path -LiteralPath $targetExe) {
+                Remove-FileWithRetry -Path $targetExe -Retries 10 -DelayMs 150
+            }
+            if (Test-Path -LiteralPath $backupExe -PathType Leaf) {
+                Move-FileWithRetry -Source $backupExe -Destination $targetExe -Retries 20 -DelayMs 200 -Label 'backup rollback'
+                Write-UpdateLog -Level 'WARN' -Message "Rollback succeeded: restored $backupExe -> $targetExe"
+                Start-RelaunchTarget -ExePath $targetExe
+            } else {
+                Write-UpdateLog -Level 'ERROR' -Message "Rollback failed: backup file missing ($backupExe)."
+            }
+        } catch {
+            Write-UpdateLog -Level 'ERROR' -Message "Rollback failed: $($_.Exception.Message)"
+        }
+    }
+    $exitCode = 1
+} finally {
+    if (-not [string]::IsNullOrWhiteSpace($sameVolTmp) -and (Test-Path -LiteralPath $sameVolTmp)) {
+        try {
+            Remove-Item -LiteralPath $sameVolTmp -Force -ErrorAction SilentlyContinue
+        } catch {
+            # Ignore temp cleanup error.
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($scriptPath) -and (Test-Path -LiteralPath $scriptPath)) {
+        try {
+            Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
+        } catch {
+            # Ignore self-delete error.
+        }
+    }
+}
+
+exit $exitCode
+"""
+
+
+def create_apply_update_script(
+    base_dir: str | Path,
+    *,
+    apply_id: str | None = None,
+) -> Path:
+    """Grava script PowerShell auxiliar em <base_dir>/updates/apply_<id>.ps1."""
+    if apply_id is None:
+        safe_id = uuid.uuid4().hex[:12]
+    else:
+        raw_id = str(apply_id).strip()
+        if not _SAFE_APPLY_ID_RE.match(raw_id):
+            raise UpdateApplyError(
+                "invalid_apply_id",
+                f"Identificador de aplicacao invalido: {apply_id!r}",
+            )
+        safe_id = raw_id
+
+    resolved_base = Path(base_dir).resolve()
+    updates_dir = (resolved_base / UPDATE_STAGING_SUBDIR).resolve()
+    updates_dir.mkdir(parents=True, exist_ok=True)
+    script_path = (
+        updates_dir / f"{UPDATE_APPLY_SCRIPT_PREFIX}{safe_id}{UPDATE_APPLY_SCRIPT_SUFFIX}"
+    ).resolve()
+    if not script_path.is_relative_to(updates_dir):
+        raise UpdateApplyError(
+            "invalid_script_path",
+            "Caminho do script auxiliar fora do diretorio updates/.",
+        )
+    script_path.write_text(render_apply_update_script(), encoding="ascii", newline="\r\n")
+    return script_path
+
+
+def build_apply_update_env(
+    *,
+    target_exe: str | Path,
+    staged_exe: str | Path,
+    backup_exe: str | Path,
+    log_path: str | Path,
+    script_path: str | Path,
+    child_pid: int,
+    parent_pid: int | None = None,
+    expected_sha256: str | None = None,
+    wait_timeout_s: int = UPDATE_WAIT_TIMEOUT_S,
+    lock_retries: int = UPDATE_LOCK_RETRIES,
+    lock_delay_ms: int = UPDATE_LOCK_DELAY_MS,
+    relaunch: bool = True,
+    base_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Monta ambiente seguro com variaveis HW_UPDATE_* (sem injecao de argumentos)."""
+    if isinstance(child_pid, bool) or int(child_pid) <= 0:
+        raise UpdateApplyError("invalid_pid", f"PID filho invalido: {child_pid!r}")
+    if parent_pid is not None and (isinstance(parent_pid, bool) or int(parent_pid) < 0):
+        raise UpdateApplyError("invalid_pid", f"PID pai invalido: {parent_pid!r}")
+    if expected_sha256 is not None and str(expected_sha256).strip():
+        if not _SHA256_HEX_RE.match(str(expected_sha256).strip()):
+            raise UpdateApplyError("invalid_sha256", "Hash SHA-256 esperado invalido.")
+
+    env = dict(os.environ if base_env is None else base_env)
+    updates_env = {
+        "HW_UPDATE_TARGET_EXE": str(Path(target_exe).resolve()),
+        "HW_UPDATE_STAGED_EXE": str(Path(staged_exe).resolve()),
+        "HW_UPDATE_BACKUP_EXE": str(Path(backup_exe).resolve()),
+        "HW_UPDATE_LOG_PATH": str(Path(log_path).resolve()),
+        "HW_UPDATE_SCRIPT_PATH": str(Path(script_path).resolve()),
+        "HW_UPDATE_CHILD_PID": str(int(child_pid)),
+        "HW_UPDATE_PARENT_PID": str(int(parent_pid) if parent_pid else 0),
+        "HW_UPDATE_EXPECTED_SHA256": str(expected_sha256).strip().lower()
+        if expected_sha256
+        else "",
+        "HW_UPDATE_WAIT_TIMEOUT_SEC": str(max(1, int(wait_timeout_s))),
+        "HW_UPDATE_LOCK_RETRIES": str(max(1, int(lock_retries))),
+        "HW_UPDATE_LOCK_DELAY_MS": str(max(0, int(lock_delay_ms))),
+        "HW_UPDATE_RELAUNCH": "1" if relaunch else "0",
+    }
+    for key, val in updates_env.items():
+        env[key] = _sanitize_env_value(val, key)
+    return env
+
+
+def get_detached_creationflags() -> int:
+    """Retorna flags Win32 para processo desacoplado sem janela de console."""
+    if sys.platform != "win32":
+        return 0
+    detached = int(getattr(subprocess, "DETACHED_PROCESS", 0x00000008))
+    new_group = int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200))
+    no_window = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+    return detached | new_group | no_window
+
+
+def resolve_powershell_executable() -> str:
+    """Localiza powershell.exe preferindo o caminho absoluto do Windows."""
+    system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or ""
+    if system_root:
+        candidate = (
+            Path(system_root)
+            / "System32"
+            / "WindowsPowerShell"
+            / "v1.0"
+            / "powershell.exe"
+        )
+        if candidate.is_file():
+            return str(candidate)
+    for name in ("powershell.exe", "powershell"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return "powershell.exe"
+
+
+def launch_apply_update_helper(
+    *,
+    base_dir: str | Path | None = None,
+    tag: str | None = None,
+    staged_path: str | Path | None = None,
+    expected_sha256: str | None = None,
+    target_exe: str | Path | None = None,
+    child_pid: int | None = None,
+    parent_pid: int | None = None,
+    relaunch: bool = True,
+    wait_timeout_s: int = UPDATE_WAIT_TIMEOUT_S,
+    lock_retries: int = UPDATE_LOCK_RETRIES,
+    lock_delay_ms: int = UPDATE_LOCK_DELAY_MS,
+    apply_id: str | None = None,
+) -> dict[str, Any]:
+    """Valida elegibilidade e dispara helper PowerShell desacoplado para troca atomica."""
+    resolved_base = (
+        Path(base_dir).resolve()
+        if base_dir is not None
+        else resolve_writable_base_dir()
+    )
+    caps = get_update_capabilities(base_dir=resolved_base)
+    if not caps.get("can_self_update"):
+        raise UpdateApplyError(
+            "not_capable",
+            f"Auto-atualizacao nao suportada neste ambiente ({caps.get('reason')}).",
+        )
+
+    raw_target = target_exe if target_exe is not None else caps.get("exe_path")
+    if not raw_target:
+        raise UpdateApplyError(
+            "exe_path_unavailable",
+            "Caminho do executavel atual indisponivel.",
+        )
+    resolved_target = Path(raw_target).resolve()
+    if resolved_target.is_symlink():
+        raise UpdateApplyError(
+            "invalid_target_exe",
+            "Executavel alvo nao pode ser um link simbolico.",
+        )
+
+    staged_info = resolve_staged_update(
+        base_dir=resolved_base,
+        tag=tag,
+        staged_path=staged_path,
+        expected_sha256=expected_sha256,
+    )
+    resolved_staged = Path(staged_info["staged_path"]).resolve()
+    backup_exe = resolved_target.with_name(f"{resolved_target.name}.bak")
+    log_path = (resolved_base / UPDATE_STAGING_SUBDIR / UPDATE_LAST_LOG_FILENAME).resolve()
+
+    eff_child_pid = os.getpid() if child_pid is None else int(child_pid)
+    eff_parent_pid = (
+        detect_bootloader_pid(resolved_target, child_pid=eff_child_pid)
+        if parent_pid is None
+        else int(parent_pid)
+    )
+
+    script_path = create_apply_update_script(resolved_base, apply_id=apply_id)
+    env = build_apply_update_env(
+        target_exe=resolved_target,
+        staged_exe=resolved_staged,
+        backup_exe=backup_exe,
+        log_path=log_path,
+        script_path=script_path,
+        child_pid=eff_child_pid,
+        parent_pid=eff_parent_pid,
+        expected_sha256=staged_info["sha256"],
+        wait_timeout_s=wait_timeout_s,
+        lock_retries=lock_retries,
+        lock_delay_ms=lock_delay_ms,
+        relaunch=relaunch,
+    )
+    ps_exe = resolve_powershell_executable()
+    cmd = [
+        ps_exe,
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(script_path),
+    ]
+    creationflags = get_detached_creationflags()
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            creationflags=creationflags,
+            close_fds=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as exc:
+        try:
+            script_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise UpdateApplyError(
+            "helper_launch_failed",
+            f"Nao foi possivel iniciar o helper de atualizacao: {exc}",
+        ) from exc
+
+    return {
+        "ok": True,
+        "tag": staged_info["tag"],
+        "helper_pid": getattr(proc, "pid", None),
+        "script_path": str(script_path),
+        "target_exe": str(resolved_target),
+        "backup_exe": str(backup_exe),
+        "staged_path": str(resolved_staged),
+        "log_path": str(log_path),
+        "child_pid": eff_child_pid,
+        "parent_pid": eff_parent_pid,
+        "sha256": staged_info["sha256"],
+    }
+
+
+def cleanup_post_update_backup(
+    exe_path: str | Path | None = None,
+    *,
+    base_dir: str | Path | None = None,
+    cleanup_updates_dir: bool = False,
+) -> dict[str, Any]:
+    """Remove passivamente HandwritePy.exe.bak (e opcionalmente staging/scripts) no pos-boot."""
+    if exe_path is None:
+        if not getattr(sys, "frozen", False):
+            return {
+                "backup_path": None,
+                "removed_backup": False,
+                "updates_cleanup": None,
+                "errors": [],
+            }
+        raw_exe = str(getattr(sys, "executable", "") or "").strip()
+        if not raw_exe:
+            return {
+                "backup_path": None,
+                "removed_backup": False,
+                "updates_cleanup": None,
+                "errors": [],
+            }
+        target_exe = Path(raw_exe).resolve()
+    else:
+        target_exe = Path(exe_path).resolve()
+
+    bak_path = target_exe.with_name(f"{target_exe.name}.bak")
+    removed_backup = False
+    errors: list[dict[str, str]] = []
+
+    try:
+        if bak_path.is_file() and not bak_path.is_symlink():
+            bak_path.unlink()
+            removed_backup = True
+    except OSError as exc:
+        errors.append({"path": str(bak_path), "error": str(exc)})
+
+    updates_cleanup: dict[str, Any] | None = None
+    if removed_backup and cleanup_updates_dir and base_dir is not None:
+        updates_cleanup = cleanup_orphaned_update_artifacts(
+            base_dir=base_dir,
+            max_age_s=0.0,
+        )
+        errors.extend(updates_cleanup.get("errors", []))
+
+    return {
+        "backup_path": str(bak_path),
+        "removed_backup": removed_backup,
+        "updates_cleanup": updates_cleanup,
         "errors": errors,
     }

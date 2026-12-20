@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 from handwrite.bridge import (
     Any,
     GITHUB_RELEASES_API_URL,
@@ -319,4 +321,196 @@ class BridgeUpdatesMixin:
             manager = self._get_update_download_manager()
             return self._format_download_response(manager.cancel())
         except Exception as exc:
+            return _err(exc)
+
+    def _shutdown_window_for_update(self) -> None:
+        """Limpa temporarios de drop e solicita destruicao graciosa da janela."""
+        try:
+            self._cleanup_dropped_temp_files()
+        except Exception:
+            pass
+        win = self._get_active_window()
+        if win is None:
+            return
+        destroy = getattr(win, "destroy", None)
+        if callable(destroy):
+            try:
+                destroy()
+            except Exception:
+                pass
+
+    def _schedule_window_shutdown(self, delay_s: float = 0.15) -> None:
+        """Agenda destruicao graciosa da janela para permitir retorno da chamada JS."""
+        with self._state_lock:
+            prev_timer = self._shutdown_timer
+            self._shutdown_timer = None
+        if prev_timer is not None:
+            prev_timer.cancel()
+
+        eff_delay = max(0.0, float(delay_s))
+        if eff_delay <= 0.0:
+            self._shutdown_window_for_update()
+            return
+
+        timer = threading.Timer(eff_delay, self._shutdown_window_for_update)
+        timer.daemon = True
+        with self._state_lock:
+            self._shutdown_timer = timer
+        timer.start()
+
+    def _cleanup_for_exit(self) -> None:
+        """Encerra timers, download ativo e temporarios de drop ao finalizar o app."""
+        with self._state_lock:
+            timer = self._shutdown_timer
+            self._shutdown_timer = None
+            manager = self._update_download_manager
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+        if manager is not None:
+            try:
+                if manager.is_active():
+                    manager.cancel()
+                    manager.wait(timeout=1.0)
+            except Exception:
+                pass
+        try:
+            self._cleanup_dropped_temp_files()
+        except Exception:
+            pass
+
+    def apply_staged_update(
+        self,
+        tag: str | None = None,
+        *,
+        close_delay_s: float = 0.15,
+    ) -> dict[str, Any]:
+        """Dispara helper externo de swap/rollback/relaunch e encerra a janela graciosamente."""
+        import handwrite.bridge as _bridge
+
+        apply_reserved = False
+        try:
+            caps = _bridge.get_update_capabilities(base_dir=self._base_dir)
+            if not caps.get("can_self_update"):
+                with self._state_lock:
+                    cached_url = (
+                        self._last_update_release.get("release_url")
+                        if self._last_update_release is not None
+                        else None
+                    )
+                release_url = (
+                    cached_url
+                    if cached_url and _is_allowed_release_url(cached_url)
+                    else GITHUB_RELEASES_WEB_URL
+                )
+                return _err(
+                    "Auto-atualizacao nao suportada neste ambiente.",
+                    {
+                        "error_code": "not_capable",
+                        "reason": caps.get("reason"),
+                        "capabilities": caps,
+                        "release_url": release_url,
+                    },
+                )
+
+            manager = self._get_update_download_manager()
+            dl_status = manager.get_status()
+            if dl_status.get("active"):
+                return _err(
+                    "Aguarde a conclusao do download de atualizacao.",
+                    {
+                        "error_code": "download_in_progress",
+                        "download": dl_status,
+                    },
+                )
+
+            req_tag = str(tag).strip() if tag is not None and str(tag).strip() else None
+            staged_path: str | None = None
+            resolved_tag: str | None = None
+            expected_sha256: str | None = None
+            version: str | None = None
+
+            dl_ready = dl_status.get("status") == "ready" and bool(
+                dl_status.get("staged_path")
+            )
+            if dl_ready:
+                dl_tag = str(dl_status.get("tag") or "")
+                dl_ver = str(dl_status.get("version") or "")
+                norm_req = req_tag.lstrip("vV").strip() if req_tag else ""
+                tag_matches = (
+                    req_tag is None
+                    or req_tag in (dl_tag, dl_ver)
+                    or (bool(norm_req) and norm_req == dl_ver)
+                )
+                if tag_matches:
+                    staged_path = str(dl_status["staged_path"])
+                    resolved_tag = dl_tag or req_tag
+                    expected_sha256 = dl_status.get("sha256")
+                    version = dl_ver or (
+                        resolved_tag.lstrip("vV").strip() if resolved_tag else None
+                    )
+                else:
+                    resolved_tag = req_tag
+                    version = norm_req or req_tag
+            elif req_tag is not None:
+                resolved_tag = req_tag
+                version = req_tag.lstrip("vV").strip() or req_tag
+            else:
+                return _err(
+                    "Nenhuma atualizacao validada disponivel em staging.",
+                    {
+                        "error_code": "not_ready",
+                        "download": dl_status,
+                    },
+                )
+
+            with self._state_lock:
+                if self._update_apply_in_progress:
+                    return _err(
+                        "Aplicacao de atualizacao ja esta em andamento.",
+                        {"error_code": "apply_in_progress"},
+                    )
+                self._update_apply_in_progress = True
+                apply_reserved = True
+
+            launch_res = _bridge.launch_apply_update_helper(
+                base_dir=self._base_dir,
+                tag=resolved_tag,
+                staged_path=staged_path,
+                expected_sha256=expected_sha256,
+            )
+
+            try:
+                self._cleanup_dropped_temp_files()
+            except Exception:
+                pass
+            self._schedule_window_shutdown(delay_s=close_delay_s)
+
+            final_tag = launch_res.get("tag") or resolved_tag
+            return _ok(
+                {
+                    "applying": True,
+                    "helper_pid": launch_res.get("helper_pid"),
+                    "script_path": launch_res.get("script_path"),
+                    "target_exe": launch_res.get("target_exe"),
+                    "backup_exe": launch_res.get("backup_exe"),
+                    "staged_path": launch_res.get("staged_path"),
+                    "log_path": launch_res.get("log_path"),
+                    "tag": final_tag,
+                    "version": version
+                    or (str(final_tag).lstrip("vV").strip() if final_tag else None),
+                    "sha256": launch_res.get("sha256"),
+                }
+            )
+        except _bridge.UpdateDownloadError as exc:
+            if apply_reserved:
+                with self._state_lock:
+                    self._update_apply_in_progress = False
+            return _err(exc.message, {"error_code": exc.code})
+        except Exception as exc:
+            if apply_reserved:
+                with self._state_lock:
+                    self._update_apply_in_progress = False
             return _err(exc)

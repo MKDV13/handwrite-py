@@ -255,6 +255,13 @@ def _attach_native_drop(window: Any, bridge: Any) -> None:
         bridge._set_native_drop_enabled(False)
 
 
+def _cleanup_post_boot_update_artifacts(base_dir: Path) -> dict[str, Any]:
+    """Remove passivamente backup .bak e staging/scripts apos boot de atualizacao."""
+    from handwrite.updater import cleanup_post_update_backup
+
+    return cleanup_post_update_backup(base_dir=base_dir, cleanup_updates_dir=True)
+
+
 def main() -> None:
     """Inicializa a janela principal do HandwritePy."""
     import webview
@@ -262,6 +269,10 @@ def main() -> None:
     from handwrite.bridge import HandwriteBridge
 
     base_dir = _base_dir()
+    try:
+        _cleanup_post_boot_update_artifacts(base_dir)
+    except Exception:
+        pass
     res_dir = _resource_dir()
     index_path = resolve_ui_index(res_dir)
     if not index_path.is_file():
@@ -298,15 +309,21 @@ def main() -> None:
     if icon_path is not None:
         start_kwargs["icon"] = str(icon_path)
     max_bind_retries = 5
-    for attempt in range(max_bind_retries):
-        start_kwargs["http_port"] = escolher_porta_segura_localhost()
+    try:
+        for attempt in range(max_bind_retries):
+            start_kwargs["http_port"] = escolher_porta_segura_localhost()
+            try:
+                webview.start(**start_kwargs)
+                return
+            except OSError as exc:
+                if _is_addr_in_use_error(exc) and attempt < max_bind_retries - 1:
+                    continue
+                raise
+    finally:
         try:
-            webview.start(**start_kwargs)
-            return
-        except OSError as exc:
-            if _is_addr_in_use_error(exc) and attempt < max_bind_retries - 1:
-                continue
-            raise
+            bridge._cleanup_for_exit()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

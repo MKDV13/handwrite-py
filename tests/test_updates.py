@@ -268,6 +268,9 @@ def test_i18n_update_keys_parity() -> None:
         "settings.checkUpdates",
         "settings.checkingUpdates",
         "settings.downloadUpdate",
+        "settings.applyUpdate",
+        "settings.applyingUpdateBtn",
+        "settings.applyingUpdate",
         "settings.openReleasePage",
         "settings.cancelDownload",
         "settings.cancellingDownload",
@@ -286,6 +289,10 @@ def test_i18n_update_keys_parity() -> None:
         "toast.updateDownloadReady",
         "toast.updateDownloadCancelled",
         "toast.updateDownloadError",
+        "toast.updateApplying",
+        "toast.updateApplyNotReady",
+        "toast.updateApplyError",
+        "modals.unsavedApplyUpdateMessage",
     )
 
     placeholder_re = re.compile(r"\{([A-Za-z0-9_]+)\}")
@@ -348,6 +355,51 @@ def test_u2_ui_elements_and_static_safety() -> None:
     assert "updates.loadCapabilities()" in app_js
     assert "updates.syncDownloadStatus()" in app_js
     assert "updates.runUpdateCheck(false)" in app_js
+
+
+def test_u3_ui_elements_wiring_and_spec_invariants() -> None:
+    import re
+
+    html = (ROOT_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    assert 'id="btn-apply-update"' in html
+    assert 'data-i18n="settings.applyUpdate"' in html
+    assert re.search(r"\bon[a-z]+\s*=", html, flags=re.IGNORECASE) is None
+    assert 'type="file"' not in html.lower()
+
+    settings_js = (ROOT_DIR / "ui" / "js" / "settings.js").read_text(encoding="utf-8")
+    assert "applyStagedUpdate" in settings_js
+    assert "apply_staged_update" in settings_js
+    assert "confirmAction" in settings_js
+    assert "state.dirty" in settings_js
+    assert "modals.unsavedApplyUpdateMessage" in settings_js
+
+    app_js = (ROOT_DIR / "ui" / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'getElementById("btn-apply-update")' in app_js
+    assert "updates.applyStagedUpdate()" in app_js
+    assert "confirmAction," in app_js
+
+    modals_js = (ROOT_DIR / "ui" / "js" / "modals.js").read_text(encoding="utf-8")
+    assert "confirmLabel" in modals_js
+    assert "cancelLabel" in modals_js
+
+    forbidden_js = (
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "URL.createObjectURL",
+        "Promise.all",
+        "Promise.allSettled",
+        "Promise.race",
+    )
+    for js_file in sorted((ROOT_DIR / "ui" / "js").rglob("*.js")):
+        text = js_file.read_text(encoding="utf-8")
+        for pat in forbidden_js:
+            assert pat not in text, f"{pat} encontrado em {js_file}"
+        assert 'type="file"' not in text.lower(), f'type="file" encontrado em {js_file}'
+
+    spec_text = (ROOT_DIR / "HandwritePy.spec").read_text(encoding="utf-8")
+    assert "upx=False" in spec_text
 
 
 def test_check_for_updates_blocks_redirects_and_oversized_response(tmp_path: Path) -> None:

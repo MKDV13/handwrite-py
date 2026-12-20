@@ -191,7 +191,21 @@ def detectar_fiduciais(img_bgr: np.ndarray) -> np.ndarray:
                 c for c in candidatos if 0.35 * med_area <= c["area"] <= 2.8 * med_area
             ]
             if len(filtrados) >= 4:
-                candidatos = filtrados
+                fxs = [c["center"][0] for c in filtrados]
+                fys = [c["center"][1] for c in filtrados]
+                if (max(fxs) - min(fxs)) >= 0.20 * w and (max(fys) - min(fys)) >= 0.20 * h:
+                    candidatos = filtrados
+                else:
+                    raise ValueError(
+                        "Marcadores fiduciais sem dispersao 2D valida."
+                    )
+            else:
+                cxs = [c["center"][0] for c in candidatos]
+                cys = [c["center"][1] for c in candidatos]
+                if (max(cxs) - min(cxs)) < 0.20 * w or (max(cys) - min(cys)) < 0.20 * h:
+                    raise ValueError(
+                        "Marcadores fiduciais sem dispersao 2D valida."
+                    )
 
     pts = np.array([c["center"] for c in candidatos], dtype=np.float32)
     s = pts[:, 0] + pts[:, 1]
@@ -204,24 +218,39 @@ def detectar_fiduciais(img_bgr: np.ndarray) -> np.ndarray:
 
     indices = [idx_tl, idx_tr, idx_br, idx_bl]
     if len(set(indices)) < 4:
-        # Desempate caso dois extremos coincidam em conjunto pequeno
-        ordenados = sorted(candidatos, key=lambda c: c["score"], reverse=True)[:4]
-        pts = np.array([c["center"] for c in ordenados], dtype=np.float32)
-        s = pts[:, 0] + pts[:, 1]
-        d = pts[:, 0] - pts[:, 1]
-        return np.array(
-            [
-                pts[int(np.argmin(s))],
-                pts[int(np.argmax(d))],
-                pts[int(np.argmax(s))],
-                pts[int(np.argmin(d))],
-            ],
-            dtype=np.float32,
+        raise ValueError(
+            "Nao foi possivel identificar 4 marcadores fiduciais distintos nos cantos da pagina."
         )
 
-    return np.array(
+    quad = np.array(
         [pts[idx_tl], pts[idx_tr], pts[idx_br], pts[idx_bl]], dtype=np.float32
     )
+    span_x = float(quad[:, 0].max() - quad[:, 0].min())
+    span_y = float(quad[:, 1].max() - quad[:, 1].min())
+    if span_x < 0.20 * w or span_y < 0.20 * h:
+        raise ValueError(
+            "Marcadores fiduciais sem dispersao 2D valida."
+        )
+
+    quad_area = float(cv2.contourArea(quad))
+    if quad_area < 0.05 * img_area:
+        raise ValueError(
+            "Area do quadrilatero fiducial insuficiente."
+        )
+
+    pts64 = quad.astype(np.float64)
+    crosses: list[float] = []
+    for i in range(4):
+        v1 = pts64[(i + 1) % 4] - pts64[i]
+        v2 = pts64[(i + 2) % 4] - pts64[(i + 1) % 4]
+        crosses.append(float(v1[0] * v2[1] - v1[1] * v2[0]))
+    estritamente_convexo = all(c > 0.0 for c in crosses) or all(c < 0.0 for c in crosses)
+    if not estritamente_convexo or not cv2.isContourConvex(quad.reshape(-1, 1, 2)):
+        raise ValueError(
+            "Marcadores fiduciais nao formam um quadrilatero convexo valido."
+        )
+
+    return quad
 
 
 def _fiduciais_canonicos_px(layout: dict[str, Any]) -> np.ndarray:
@@ -263,25 +292,43 @@ def retificar_pagina(
     )
 
 
-def detect_sheet_omr(warped_img: np.ndarray) -> dict[str, Any] | None:
-    """Le e valida a barra OMR de 14 celulas no topo de uma pagina retificada."""
+def _detect_sheet_omr_single(
+    warped_img: np.ndarray,
+    *,
+    norm_img: np.ndarray | None = None,
+) -> dict[str, Any] | None:
+    """Le e valida a barra OMR de 14 celulas na orientacao atual da pagina retificada."""
     if not isinstance(warped_img, np.ndarray) or warped_img.size == 0:
         return None
     if warped_img.ndim == 2:
-        gray = warped_img.astype(np.float32)
+        raw_gray = warped_img.astype(np.float32)
+        bgr = cv2.cvtColor(warped_img, cv2.COLOR_GRAY2BGR)
     elif warped_img.ndim == 3 and warped_img.shape[2] == 3:
-        gray = cv2.cvtColor(warped_img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        bgr = warped_img
+        raw_gray = cv2.cvtColor(warped_img, cv2.COLOR_BGR2GRAY).astype(np.float32)
     elif warped_img.ndim == 3 and warped_img.shape[2] == 4:
-        gray = cv2.cvtColor(warped_img, cv2.COLOR_BGRA2GRAY).astype(np.float32)
+        bgr = cv2.cvtColor(warped_img, cv2.COLOR_BGRA2BGR)
+        raw_gray = cv2.cvtColor(warped_img, cv2.COLOR_BGRA2GRAY).astype(np.float32)
     else:
         return None
 
-    h, w = gray.shape[:2]
+    h, w = raw_gray.shape[:2]
     if h < 100 or w < 100:
+        return None
+
+    norm_bgr = norm_img if norm_img is not None else normalizar_iluminacao(bgr)
+    if norm_bgr.ndim == 2:
+        norm_gray = norm_bgr.astype(np.float32)
+    elif norm_bgr.ndim == 3 and norm_bgr.shape[2] == 3:
+        norm_gray = cv2.cvtColor(norm_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    elif norm_bgr.ndim == 3 and norm_bgr.shape[2] == 4:
+        norm_gray = cv2.cvtColor(norm_bgr, cv2.COLOR_BGRA2GRAY).astype(np.float32)
+    else:
         return None
 
     sx = w / float(PAGE_W_MM)
     sy = h / float(PAGE_H_MM)
+    raw_vals: list[float] = []
     vals: list[float] = []
     for idx in range(OMR_TOTAL_CELLS):
         x0_mm = OMR_LEFT_MM + idx * (OMR_CELL_SIZE_MM + OMR_CELL_GAP_MM)
@@ -291,7 +338,12 @@ def detect_sheet_omr(warped_img: np.ndarray) -> dict[str, Any] | None:
         py1 = min(h, int(round((OMR_TOP_MM + 0.75 * OMR_CELL_SIZE_MM) * sy)))
         if px1 <= px0 or py1 <= py0:
             return None
-        vals.append(float(np.median(gray[py0:py1, px0:px1])))
+        raw_vals.append(float(np.median(raw_gray[py0:py1, px0:px1])))
+        vals.append(float(np.median(norm_gray[py0:py1, px0:px1])))
+
+    # Evita que normalizar_iluminacao amplifique ruido em imagens de baixo contraste real
+    if (max(raw_vals) - min(raw_vals)) < OMR_MIN_CONTRAST:
+        return None
 
     black_ref = vals[0]
     white_ref = vals[-1]
@@ -305,6 +357,77 @@ def detect_sheet_omr(warped_img: np.ndarray) -> dict[str, Any] | None:
 
     bits = [1 if v < threshold else 0 for v in vals]
     return decode_omr_bits(bits)
+
+
+def detect_sheet_omr(
+    warped_img: np.ndarray,
+    *,
+    include_rotation: bool = False,
+) -> dict[str, Any] | None:
+    """Le e valida a barra OMR de 14 celulas (suporta 0, 180 e 90/270 em paisagem)."""
+    if not isinstance(warped_img, np.ndarray) or warped_img.size == 0:
+        return None
+
+    tentativas: list[tuple[int, int | None]] = [
+        (0, None),
+        (180, cv2.ROTATE_180),
+    ]
+    if warped_img.shape[1] > warped_img.shape[0]:
+        tentativas.extend(
+            [
+                (90, cv2.ROTATE_90_CLOCKWISE),
+                (270, cv2.ROTATE_90_COUNTERCLOCKWISE),
+            ]
+        )
+
+    for rot_deg, rot_code in tentativas:
+        cand = warped_img if rot_code is None else cv2.rotate(warped_img, rot_code)
+        res = _detect_sheet_omr_single(cand)
+        if res is not None:
+            if include_rotation:
+                return {**res, "rotation_deg": rot_deg}
+            return res
+    return None
+
+
+def orientar_e_detectar_omr(
+    img_bgr: np.ndarray,
+    layout: dict[str, Any] | None = None,
+) -> tuple[np.ndarray, dict[str, Any]] | None:
+    """Detecta fiduciais + OMR testando 0/180 (e 90/270 se paisagem), retornando imagem orientada."""
+    if not isinstance(img_bgr, np.ndarray) or img_bgr.size == 0:
+        return None
+
+    try:
+        fiduciais = detectar_fiduciais(img_bgr)
+        warped = retificar_pagina(img_bgr, fiduciais, layout)
+    except Exception:
+        warped = None
+
+    if warped is not None:
+        omr = _detect_sheet_omr_single(warped)
+        if omr is not None:
+            return img_bgr, {**omr, "rotation_deg": 0}
+        omr_180 = _detect_sheet_omr_single(cv2.rotate(warped, cv2.ROTATE_180))
+        if omr_180 is not None:
+            return cv2.rotate(img_bgr, cv2.ROTATE_180), {**omr_180, "rotation_deg": 180}
+
+    if img_bgr.shape[1] > img_bgr.shape[0]:
+        for rot_deg, rot_code in (
+            (90, cv2.ROTATE_90_CLOCKWISE),
+            (270, cv2.ROTATE_90_COUNTERCLOCKWISE),
+        ):
+            cand = cv2.rotate(img_bgr, rot_code)
+            try:
+                fid_rot = detectar_fiduciais(cand)
+                warped_rot = retificar_pagina(cand, fid_rot, layout)
+            except Exception:
+                continue
+            omr_rot = _detect_sheet_omr_single(warped_rot)
+            if omr_rot is not None:
+                return cand, {**omr_rot, "rotation_deg": rot_deg}
+
+    return None
 
 
 def _bbox_gap(
@@ -525,7 +648,20 @@ def validar_layout_dict(layout: Any) -> dict[str, Any]:
         raise ValueError("Schema invalido no layout: objeto JSON raiz esperado.")
 
     _validar_par_numerico(layout.get("page_size_mm"), "page_size_mm", positivo=True)
-    _validar_par_numerico(layout.get("canonical_size_px"), "canonical_size_px", positivo=True)
+    raw_can_size = layout.get("canonical_size_px")
+    if not isinstance(raw_can_size, (list, tuple)) or len(raw_can_size) != 2:
+        raise ValueError(
+            "Schema invalido no layout: 'canonical_size_px' deve ter 2 inteiros >= 100."
+        )
+    if not (
+        _is_strict_int(raw_can_size[0])
+        and _is_strict_int(raw_can_size[1])
+        and raw_can_size[0] >= 100
+        and raw_can_size[1] >= 100
+    ):
+        raise ValueError(
+            "Schema invalido no layout: 'canonical_size_px' deve conter inteiros >= 100."
+        )
 
     fiducials = layout.get("fiducials_mm")
     if not isinstance(fiducials, dict):
@@ -592,6 +728,14 @@ def validar_layout_dict(layout: Any) -> dict[str, Any]:
                 raise ValueError(
                     f"Schema invalido no layout: cells[{idx}].{dim_name} deve ser numero > 0."
                 )
+
+        for bkey in ("baseline_rel", "baseline_ratio"):
+            if bkey in cell:
+                bval = cell[bkey]
+                if not _is_finite_number(bval) or not (0.0 < float(bval) < 1.0):
+                    raise ValueError(
+                        f"Schema invalido no layout: cells[{idx}].{bkey} deve ser numero finito entre 0 e 1."
+                    )
 
     if "num_pages" in layout and layout["num_pages"] is not None:
         num_pages = layout["num_pages"]
@@ -732,6 +876,19 @@ def extrair_glifos(
                 fiduciais = detectar_fiduciais(img_bgr)
                 warped = retificar_pagina(img_bgr, fiduciais, layout)
                 norm_warped = normalizar_iluminacao(warped)
+                if _detect_sheet_omr_single(warped, norm_img=norm_warped) is None:
+                    warped_180 = cv2.rotate(warped, cv2.ROTATE_180)
+                    norm_180 = cv2.rotate(norm_warped, cv2.ROTATE_180)
+                    if _detect_sheet_omr_single(warped_180, norm_img=norm_180) is not None:
+                        warped = warped_180
+                        norm_warped = norm_180
+                    elif img_bgr.shape[1] > img_bgr.shape[0]:
+                        orientado = orientar_e_detectar_omr(img_bgr, layout)
+                        if orientado is not None and orientado[1].get("rotation_deg", 0) != 0:
+                            img_orientada = orientado[0]
+                            fid_rot = detectar_fiduciais(img_orientada)
+                            warped = retificar_pagina(img_orientada, fid_rot, layout)
+                            norm_warped = normalizar_iluminacao(warped)
 
                 for cell in cells_by_page[page_idx]:
                     x0 = tl_px_x + float(cell["x"]) * span_x_px

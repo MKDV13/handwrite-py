@@ -631,3 +631,127 @@ def test_hwpy_roundtrip_bridge_i18n_e_contratos_ui(tmp_path: Path) -> None:
     for js_rel in ("ui/js/app.js", "ui/js/pdf_regions.js"):
         js_text = (ROOT_DIR / js_rel).read_text(encoding="utf-8")
         assert "Promise.all" not in js_text
+
+
+def test_lote2_isolamento_sessao_pdf_regions_continuous_e_concorrencia(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import atexit
+    from concurrent.futures import ThreadPoolExecutor
+    from handwrite import bridge as bridge_mod
+
+    pdf_path = _criar_pdf_multipagina(tmp_path / "lista_iso.pdf", num_paginas=2)
+    raw_b64 = base64.b64encode(pdf_path.read_bytes()).decode("ascii")
+    bad_b64 = base64.b64encode(b"nao-eh-pdf").decode("ascii")
+
+    bridge = HandwriteBridge(base_dir=ROOT_DIR)
+    assert "figure" in bridge._drop_batches_by_kind
+
+    # 1. Falha ao carregar base64 invalido nao apaga documento/temp anterior
+    ok_doc = bridge.load_pdf_regions_document_base64("valido.pdf", raw_b64)
+    assert ok_doc["ok"] is True
+    prev_doc_path = Path(ok_doc["document"]["path"])
+    assert prev_doc_path.is_file()
+
+    bad_doc = bridge.load_pdf_regions_document_base64("corrompido.pdf", bad_b64)
+    assert bad_doc["ok"] is False
+    assert prev_doc_path.is_file()
+    assert bridge._pdf_region_doc_path == prev_doc_path
+    assert len(bridge._drop_batches_by_kind["pdf_list"]) == 1
+
+    # 2. save_project em modo continuous nao persiste pdf_document temporario pendente
+    cont_path = tmp_path / "cont_save.hwpy"
+    sr = bridge.save_project(
+        {
+            "mode": "continuous",
+            "profile": "demo",
+            "segments": [["Oi", "#141414"]],
+            "pdf_document": {"name": "tmp.pdf", "path": str(prev_doc_path)},
+        },
+        path=str(cont_path),
+    )
+    assert sr["ok"] is True
+    saved_cont = json.loads(cont_path.read_text(encoding="utf-8"))
+    assert saved_cont["pdf_document"] is None
+
+    # 3. load_project continuous limpa lotes pdf_list e reseta estado de pdf_regions
+    lr_cont = bridge.load_project(str(cont_path))
+    assert lr_cont["ok"] is True
+    assert bridge._pdf_region_doc_path is None
+    assert bridge._pdf_region_doc_meta is None
+    assert bridge._drop_batches_by_kind["pdf_list"] == []
+    assert not prev_doc_path.exists()
+
+    # 4. Falha em _hydrate_pdf_document_from_project nao altera self._figures
+    fig_path = tmp_path / "fig_keep.png"
+    Image.new("RGB", (64, 64), (20, 80, 180)).save(fig_path, format="PNG")
+    fig_b64 = base64.b64encode(fig_path.read_bytes()).decode("ascii")
+    att = bridge.attach_figure_base64("fig_keep.png", fig_b64)
+    assert att["ok"] is True
+    figs_antes = dict(bridge._figures)
+
+    def _boom_hydrate(_state):
+        raise RuntimeError("falha de hidratacao")
+
+    monkeypatch.setattr(bridge, "_hydrate_pdf_document_from_project", _boom_hydrate)
+    res_lp_fail = bridge.load_project(str(cont_path))
+    assert res_lp_fail["ok"] is False
+    assert bridge._figures == figs_antes
+
+    proj_b64 = base64.b64encode(cont_path.read_bytes()).decode("ascii")
+    res_dp_fail = bridge.receive_dropped_project("cont.hwpy", proj_b64)
+    assert res_dp_fail["ok"] is False
+    assert bridge._figures == figs_antes
+    monkeypatch.undo()
+
+    # 5. render_preview fecha imagens mesmo quando ocorre erro ao codificar
+    closed_flags: list[bool] = []
+
+    class _TrackedImage:
+        width = 200
+        height = 200
+
+        def convert(self, mode: str):
+            return self
+
+        def save(self, *args, **kwargs):
+            raise RuntimeError("erro de save")
+
+        def close(self):
+            closed_flags.append(True)
+
+    monkeypatch.setattr(
+        bridge_mod,
+        "renderizar_paginas",
+        lambda **kwargs: ([_TrackedImage()], []),
+    )
+    res_prev = bridge.render_preview({"profile": "demo", "texto": "x"})
+    assert res_prev["ok"] is False
+    assert len(closed_flags) >= 2
+    monkeypatch.undo()
+
+    # 6. _cleanup_dropped_temp_files chama atexit.unregister
+    unregistered: list = []
+    orig_unreg = atexit.unregister
+    monkeypatch.setattr(
+        bridge_mod.atexit,
+        "unregister",
+        lambda cb: (unregistered.append(cb), orig_unreg(cb)),
+    )
+    bridge._ensure_drop_temp_dir()
+    bridge._cleanup_dropped_temp_files()
+    assert len(unregistered) == 1
+    monkeypatch.undo()
+
+    # 7. Concorrencia em attach_figure_base64 / list_figures / remove_figure sem IDs duplicados
+    bridge_c = HandwriteBridge(base_dir=ROOT_DIR)
+
+    def _add_fig(idx: int):
+        return bridge_c.attach_figure_base64(f"f{idx}.png", fig_b64)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(_add_fig, range(12)))
+    assert all(r["ok"] for r in results)
+    ids = [r["figure"]["id"] for r in results]
+    assert len(ids) == len(set(ids))
+    assert len(bridge_c.list_figures()["figures"]) == 12

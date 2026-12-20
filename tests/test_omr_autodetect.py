@@ -507,3 +507,116 @@ def test_omr_restrito_a_variacoes_3_e_caracteres_padrao(tmp_path: Path) -> None:
             "sheet_type": "en",
             "page_index": expected_page,
         }
+
+
+def test_lote2_fiduciais_obstruido_rotacao_omr_e_validar_layout(tmp_path: Path) -> None:
+    import pytest
+    from handwrite.extractor import orientar_e_detectar_omr, validar_layout_dict
+
+    pdf_math = tmp_path / "math_rot.pdf"
+    layout_math = gerar_folha(
+        pdf_path=pdf_math,
+        layout_path=tmp_path / "layout_math_rot.json",
+        variacoes=3,
+        tipo="matematica",
+    )
+    pngs_math = _rasterizar_pdf_para_pngs(pdf_math, tmp_path / "math_rot_pages")
+    pag1_bgr = _ler_bgr(pngs_math[0])
+    pag2_bgr = _ler_bgr(pngs_math[1])
+
+    # 1. Fiducial obstruido + barra OMR presente -> deve lancar ValueError (nao usar celulas OMR)
+    obstruida = pag1_bgr.copy()
+    oh, ow = obstruida.shape[:2]
+    sx = ow / float(PAGE_W_MM)
+    sy = oh / float(PAGE_H_MM)
+    fx, fy = FIDUCIALS_MM["bottom_right"]
+    half_x = int(round(FIDUCIALS_MM["size_mm"] * sx))
+    half_y = int(round(FIDUCIALS_MM["size_mm"] * sy))
+    cv2.rectangle(
+        obstruida,
+        (int(fx * sx) - half_x, int(fy * sy) - half_y),
+        (int(fx * sx) + half_x, int(fy * sy) + half_y),
+        (255, 255, 255),
+        -1,
+    )
+    with pytest.raises(ValueError):
+        detectar_fiduciais(obstruida)
+
+    # 2. Quadrilatero de area < 5% deve lancar ValueError
+    pequeno = np.full((1200, 900, 3), 255, dtype=np.uint8)
+    for px, py in ((100, 100), (260, 100), (260, 260), (100, 260)):
+        cv2.rectangle(pequeno, (px - 15, py - 15), (px + 15, py + 15), (0, 0, 0), -1)
+    with pytest.raises(ValueError):
+        detectar_fiduciais(pequeno)
+
+    # 3. Gradiente forte de sombra continua detectavel via normalizar_iluminacao
+    warped_p1 = retificar_pagina(pag1_bgr, detectar_fiduciais(pag1_bgr))
+    gx = np.linspace(1.0, 0.45, warped_p1.shape[1], dtype=np.float32)[None, :, None]
+    sombra_forte = np.clip(warped_p1.astype(np.float32) * gx, 0, 255).astype(np.uint8)
+    assert detect_sheet_omr(sombra_forte) == {"sheet_type": "matematica", "page_index": 1}
+
+    # 4. Rotacao 180° e 90° paisagem detectadas e propagadas para extrair_glifos
+    _desenhar_tinta_em_celula(pag1_bgr, layout_math, 0, "+")
+    _desenhar_tinta_em_celula(pag2_bgr, layout_math, 1, "Ω")
+
+    rot180_p1 = cv2.rotate(pag1_bgr, cv2.ROTATE_180)
+    rot90_p2 = cv2.rotate(pag2_bgr, cv2.ROTATE_90_CLOCKWISE)
+
+    assert detect_sheet_omr(rot180_p1, include_rotation=True) == {
+        "sheet_type": "matematica",
+        "page_index": 1,
+        "rotation_deg": 180,
+    }
+    res_orient_90 = orientar_e_detectar_omr(rot90_p2)
+    assert res_orient_90 is not None
+    assert res_orient_90[1] == {
+        "sheet_type": "matematica",
+        "page_index": 2,
+        "rotation_deg": 270,
+    }
+
+    p1_file = _salvar_bgr(rot180_p1, tmp_path / "rot180_p1.png")
+    p2_file = _salvar_bgr(rot90_p2, tmp_path / "rot90_p2.png")
+    perfil = create_profile(tmp_path, "AutoRot")
+    bridge = HandwriteBridge(base_dir=tmp_path)
+    res_imp = bridge.import_scan([str(p2_file), str(p1_file)], None, perfil["id"], acumular=False)
+    assert res_imp["ok"] is True
+    assert res_imp["auto_detected"] is True
+    assert res_imp["detected_sheet_type"] == "matematica"
+    meta = json.loads((Path(perfil["caminho"]) / "metadados.json").read_text(encoding="utf-8"))
+    assert "+" in meta["glifos"] and len(meta["glifos"]["+"]) == 3
+    assert "Ω" in meta["glifos"] and len(meta["glifos"]["Ω"]) == 3
+
+    # 5. validar_layout_dict: baseline_rel/ratio em (0, 1) e canonical_size_px inteiro >= 100
+    base_layout = {
+        "page_size_mm": [210, 297],
+        "canonical_size_px": [2480, 3508],
+        "fiducials_mm": FIDUCIALS_MM,
+        "cells": [
+            {
+                "page": 0,
+                "char": "a",
+                "unicode": "U+0061",
+                "variation": 0,
+                "x": 0.1,
+                "y": 0.1,
+                "w": 0.1,
+                "h": 0.1,
+                "baseline_rel": 0.72,
+                "baseline_ratio": 0.72,
+            }
+        ],
+    }
+    assert validar_layout_dict(base_layout) is base_layout
+    for bad_can in ([99, 3508], [2480.0, 3508], [True, 3508]):
+        bad = json.loads(json.dumps(base_layout))
+        bad["canonical_size_px"] = bad_can
+        with pytest.raises(ValueError):
+            validar_layout_dict(bad)
+    for bad_base in (0.0, 1.0, -0.1, float("nan"), float("inf"), True):
+        bad = {
+            **base_layout,
+            "cells": [{**base_layout["cells"][0], "baseline_rel": bad_base}],
+        }
+        with pytest.raises(ValueError):
+            validar_layout_dict(bad)

@@ -83,6 +83,16 @@ CARACTERES_MATEMATICA = (
     + DELIMITADORES_2L
 )
 
+CARACTERES_ALL_V1 = "".join(
+    dict.fromkeys(
+        CARACTERES_PTBR
+        + CARACTERES_EN
+        + CARACTERES_ES
+        + CARACTERES_RU
+        + CARACTERES_MATEMATICA
+    )
+)
+
 CARACTERES_ALL = "".join(
     dict.fromkeys(
         CARACTERES_PTBR
@@ -93,6 +103,10 @@ CARACTERES_ALL = "".join(
         + CARACTERES_MATEMATICA
     )
 )
+
+_LEGACY_SHEET_CHARSETS: dict[str, str] = {
+    "all_v1": CARACTERES_ALL_V1,
+}
 
 TIPOS_FOLHA: dict[str, str] = {
     "texto": CARACTERES_PTBR,
@@ -116,6 +130,7 @@ _TITULOS_TIPO_FOLHA: dict[str, str] = {
     "matematica": "Matematica/Fisica",
     "math": "Matematica/Fisica",
     "all": "Completo (PT/EN/ES/RU/FR + Mat)",
+    "all_v1": "Completo v1.0 (PT/EN/ES/RU + Mat)",
 }
 
 _FONTES_UNICODE_CANDIDATAS = (
@@ -215,8 +230,9 @@ OMR_SHEET_TYPES: dict[int, str] = {
     3: "es",
     4: "ru",
     5: "matematica",
-    6: "all",
+    6: "all_v1",
     7: "fr",
+    8: "all",
 }
 _OMR_TYPE_TO_CODE: dict[str, int] = {
     "pt": 1,
@@ -228,13 +244,14 @@ _OMR_TYPE_TO_CODE: dict[str, int] = {
     "ru": 4,
     "matematica": 5,
     "math": 5,
-    "all": 6,
+    "all_v1": 6,
+    "all-v1": 6,
     "fr": 7,
     "fr-fr": 7,
     "fr_fr": 7,
+    "all": 8,
 }
 
-OMR_DATA_BITS = 12
 OMR_TOTAL_CELLS = 14  # [cal_black=1] + 4(type) + 4(page) + 4(checksum) + [cal_white=0]
 OMR_CELL_SIZE_MM = 4.5
 OMR_CELL_GAP_MM = 1.5
@@ -592,6 +609,8 @@ def _normalizar_tipo_folha(tipo: str) -> str:
         return "pt"
     if norm.startswith(("fr-", "fr_")):
         return "fr"
+    if norm == "all-v1":
+        return "all_v1"
     return norm
 
 
@@ -604,13 +623,17 @@ def _preparar_grade_folha(
     if variacoes < 1:
         raise ValueError("O numero de variacoes deve ser pelo menos 1.")
     tipo_norm = _normalizar_tipo_folha(tipo)
-    if tipo_norm not in TIPOS_FOLHA:
+    if tipo_norm in TIPOS_FOLHA:
+        chars_fonte = TIPOS_FOLHA[tipo_norm] if caracteres is None else caracteres
+    elif tipo_norm in _LEGACY_SHEET_CHARSETS:
+        chars_fonte = (
+            _LEGACY_SHEET_CHARSETS[tipo_norm] if caracteres is None else caracteres
+        )
+    else:
         tipos_validos = ", ".join(repr(k) for k in TIPOS_FOLHA)
         raise ValueError(
             f"Tipo de folha invalido: {tipo!r}. Use um de: {tipos_validos}."
         )
-
-    chars_fonte = TIPOS_FOLHA[tipo_norm] if caracteres is None else caracteres
     chars_unicos = list(dict.fromkeys(chars_fonte))
     slots: list[tuple[str, int]] = [
         (ch, v) for ch in chars_unicos for v in range(variacoes)

@@ -20,6 +20,7 @@ if str(SRC_DIR) not in sys.path:
 from handwrite.sheets import (  # noqa: E402
     CARACTERES_EN,
     CARACTERES_ES,
+    CARACTERES_FR,
     CARACTERES_MATEMATICA,
     CARACTERES_PTBR,
     CARACTERES_RU,
@@ -68,6 +69,7 @@ CARACTERES_TEXTO_DEMO = "".join(
         + CARACTERES_EN
         + CARACTERES_ES
         + CARACTERES_RU
+        + CARACTERES_FR
         + SIMBOLOS_DEMO_EXTRAS
     )
 )

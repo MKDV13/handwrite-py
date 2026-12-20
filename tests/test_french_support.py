@@ -155,7 +155,7 @@ def test_folha_guia_fr_cli_e_omr_codigo_7(tmp_path: Path) -> None:
     assert TIPOS_FOLHA["fr"] == CARACTERES_FR
     assert gerar_folha_cli.CARACTERES_FR == CARACTERES_FR
 
-    # 2. Codigos OMR preservam 1..6 e adicionam 7 para fr com checksum XOR 0xA
+    # 2. Codigos OMR preservam 1..5, 6=all_v1 (v1.0.x sem FR), 7=fr e 8=all (v1.1.0 com FR)
     assert OMR_CHECKSUM_MASK == 0xA
     assert OMR_SHEET_TYPES == {
         1: "pt-BR",
@@ -163,15 +163,27 @@ def test_folha_guia_fr_cli_e_omr_codigo_7(tmp_path: Path) -> None:
         3: "es",
         4: "ru",
         5: "matematica",
-        6: "all",
+        6: "all_v1",
         7: "fr",
+        8: "all",
     }
     assert sheet_type_to_omr_code("fr") == 7
     assert sheet_type_to_omr_code("fr-FR") == 7
+    assert sheet_type_to_omr_code("all_v1") == 6
+    assert sheet_type_to_omr_code("all") == 8
     for code, expected_type in OMR_SHEET_TYPES.items():
         assert sheet_type_to_omr_code(expected_type) == code
         bits = encode_omr_bits(expected_type, 1)
         assert decode_omr_bits(bits) == {"sheet_type": expected_type, "page_index": 1}
+
+    # Retrocompatibilidade layout all_v1 (7 paginas sem FR) vs all (8 paginas com FR)
+    layout_all_v1 = build_layout_for_sheet_type("all_v1")
+    layout_all_v11 = build_layout_for_sheet_type("all")
+    assert int(layout_all_v1["num_pages"]) == 7
+    assert "œ" not in layout_all_v1["characters"]
+    assert int(layout_all_v11["num_pages"]) == 8
+    assert "œ" in layout_all_v11["characters"]
+    assert "€" in layout_all_v11["characters"]
 
     # 3. CLI gerar_folha.py --tipo fr
     cli_pdf = tmp_path / "cli_fr.pdf"
@@ -388,3 +400,29 @@ def test_i18n_fr_paridade_estrita_e_contratos_ui() -> None:
     assert '"œ": "digital.hint.ligatureLower"' in pad_js
     assert '"«": "digital.hint.guillemet"' in pad_js
     assert '"€": "digital.hint.euro"' in pad_js
+
+
+def test_demo_profile_cobertura_fr_100_e_render_fr(tmp_path: Path) -> None:
+    demo_dir = ROOT_DIR / "assets" / "demo_profile"
+    inspecao = list_glyphs(demo_dir)
+    expected_fr_total = len(dict.fromkeys(CARACTERES_FR))
+    cov_fr = inspecao["cobertura"]["fr"]
+    assert cov_fr["total"] == expected_fr_total
+    assert cov_fr["presentes"] == expected_fr_total
+    assert cov_fr["percentual"] == 100.0
+    assert inspecao["ausentes"]["fr"] == []
+
+    frase = "Cœur d’été : « déjà-vu » à 10 € - àâæçéèêëîïôœùûüÿ ÀÂÆÇÉÈÊËÎÏÔŒÙÛÜŸ"
+    res = renderizar_texto(
+        segmentos=[(frase, "#141414")],
+        glifos_dir=demo_dir,
+        saida_path=tmp_path / "demo_fr.pdf",
+        pauta=True,
+        pauta_mm=7.0,
+        escala=0.62,
+        seed=42,
+        ritmo_humano=False,
+        modo_escaneado=False,
+    )
+    assert res["caracteres_ausentes"] == []
+    assert Path(res["pdf"]).is_file()

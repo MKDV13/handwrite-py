@@ -47,6 +47,7 @@ _WINDOWS_RESERVED_NAMES = frozenset(
         *(f"LPT{i}" for i in range(1, 10)),
     }
 )
+_RESERVED_PROFILE_IDS: frozenset[str] = frozenset({"demo", "legacy_glifos"})
 
 DIGITAL_GLYPH_MAX_SRC_DIM = 4096
 DIGITAL_GLYPH_MAX_OUT_DIM = 2048
@@ -400,12 +401,15 @@ def _encode_glyph_preview(img_path: Path, max_side: int = 96) -> str | None:
     """Gera data URL PNG base64 leve de um glifo para exibicao na grade."""
     if not img_path.is_file():
         return None
-    with Image.open(img_path) as im:
-        rgba = im.convert("RGBA")
-        if max(rgba.size) > max_side:
-            rgba.thumbnail((max_side, max_side), resample=Image.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        rgba.save(buf, format="PNG", optimize=True)
+    try:
+        with Image.open(img_path) as im:
+            rgba = im.convert("RGBA")
+            if max(rgba.size) > max_side:
+                rgba.thumbnail((max_side, max_side), resample=Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            rgba.save(buf, format="PNG", optimize=True)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     return f"data:image/png;base64,{b64}"
 
@@ -437,7 +441,7 @@ def list_profiles(
             resumo = _summarize_profile(
                 legado_dir,
                 nome_override="Minha Caligrafia",
-                readonly=False,
+                readonly=None,
                 profile_id="legacy_glifos",
                 source="legacy",
             )
@@ -497,6 +501,51 @@ def list_profiles(
     return perfis
 
 
+def _copy_profile_tree_safe(
+    origem_root: Path,
+    destino_root: Path,
+    *,
+    current_dir: Path | None = None,
+    current_dest: Path | None = None,
+    visited_dirs: set[Path] | None = None,
+) -> None:
+    """Copia arvore de perfil ignorando .tmp e bloqueando symlinks externos."""
+    src_dir = origem_root if current_dir is None else current_dir
+    dst_dir = destino_root if current_dest is None else current_dest
+    visited = set() if visited_dirs is None else visited_dirs
+    src_resolved = src_dir.resolve()
+    if src_resolved in visited:
+        return
+    visited.add(src_resolved)
+
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    is_root = src_dir == origem_root
+    for entry in src_dir.iterdir():
+        if is_root and entry.name == "metadados.json":
+            continue
+        if entry.name.lower().endswith(".tmp"):
+            continue
+        if entry.is_symlink():
+            target = entry.resolve()
+            if not target.exists() or (
+                target != origem_root and not target.is_relative_to(origem_root)
+            ):
+                raise ValueError(
+                    f"Symlink externo bloqueado na clonagem de perfil: {entry.name!r}"
+                )
+        alvo = dst_dir / entry.name
+        if entry.is_dir():
+            _copy_profile_tree_safe(
+                origem_root,
+                destino_root,
+                current_dir=entry,
+                current_dest=alvo,
+                visited_dirs=visited,
+            )
+        elif entry.is_file():
+            shutil.copy2(entry, alvo)
+
+
 def create_profile(base_dir: str | Path, nome: str) -> dict[str, Any]:
     """Cria novo perfil de caligrafia em perfis/ com metadados.json inicial."""
     nome_limpo = nome.strip()
@@ -507,34 +556,43 @@ def create_profile(base_dir: str | Path, nome: str) -> dict[str, Any]:
     perfis_root = root / "perfis"
     perfis_root.mkdir(parents=True, exist_ok=True)
 
-    existentes = list_profiles(root, include_builtin_demo=True)
-    for item in existentes:
-        if item["nome"].casefold() == nome_limpo.casefold():
-            raise ValueError(f"Ja existe um perfil chamado '{nome_limpo}'.")
+    with get_profile_lock(perfis_root):
+        existentes = list_profiles(root, include_builtin_demo=True)
+        for item in existentes:
+            if item["nome"].casefold() == nome_limpo.casefold():
+                raise ValueError(f"Ja existe um perfil chamado '{nome_limpo}'.")
 
-    slug_base = _sanitize_profile_slug(nome_limpo)
-    destino = perfis_root / slug_base
-    sufixo = 2
-    while destino.exists():
-        destino = perfis_root / f"{slug_base}_{sufixo}"
-        sufixo += 1
+        reserved_ids = {r.casefold() for r in _RESERVED_PROFILE_IDS} | {
+            str(item["id"]).casefold() for item in existentes
+        }
+        slug_base = _sanitize_profile_slug(nome_limpo)
+        slug = slug_base
+        sufixo = 2
+        while slug.casefold() in reserved_ids or (perfis_root / slug).exists():
+            slug = f"{slug_base}_{sufixo}"
+            sufixo += 1
 
-    destino.mkdir(parents=True, exist_ok=False)
-    meta_inicial: dict[str, Any] = {
-        "version": 1,
-        "nome": nome_limpo,
-        "canonical_size_px": [2480, 3508],
-        "cell_height_px": 195.0,
-        "glifos": {},
-    }
-    _salvar_metadados(destino, meta_inicial)
-    return _summarize_profile(
-        destino,
-        nome_override=nome_limpo,
-        readonly=False,
-        profile_id=destino.name,
-        source="user",
-    )
+        destino = perfis_root / slug
+        destino.mkdir(parents=True, exist_ok=False)
+        meta_inicial: dict[str, Any] = {
+            "version": 1,
+            "nome": nome_limpo,
+            "canonical_size_px": [2480, 3508],
+            "cell_height_px": 195.0,
+            "glifos": {},
+        }
+        try:
+            _salvar_metadados(destino, meta_inicial)
+        except Exception:
+            shutil.rmtree(destino, ignore_errors=True)
+            raise
+        return _summarize_profile(
+            destino,
+            nome_override=nome_limpo,
+            readonly=False,
+            profile_id=destino.name,
+            source="user",
+        )
 
 
 def clone_profile(
@@ -543,33 +601,31 @@ def clone_profile(
     novo_nome: str,
 ) -> dict[str, Any]:
     """Clona um perfil existente (ex.: Demo) para um novo perfil editavel em perfis/."""
-    origem = Path(source_dir)
-    _ler_metadados(origem)
+    origem_resolved = Path(source_dir).resolve()
+    perfis_root = (Path(base_dir) / "perfis").resolve()
+    perfis_root.mkdir(parents=True, exist_ok=True)
 
-    criado = create_profile(base_dir, novo_nome)
-    destino = Path(criado["caminho"])
+    with get_profile_lock(perfis_root), get_profile_lock(origem_resolved):
+        meta = _ler_metadados(origem_resolved)
+        criado = create_profile(base_dir, novo_nome)
+        destino = Path(criado["caminho"])
 
-    for item in origem.iterdir():
-        if item.name == "metadados.json":
-            continue
-        alvo = destino / item.name
-        if item.is_dir():
-            shutil.copytree(item, alvo, dirs_exist_ok=True)
-        elif item.is_file():
-            shutil.copy2(item, alvo)
+        try:
+            _copy_profile_tree_safe(origem_resolved, destino)
+            meta["nome"] = criado["nome"]
+            meta.pop("readonly", None)
+            _salvar_metadados(destino, meta)
+        except Exception:
+            shutil.rmtree(destino, ignore_errors=True)
+            raise
 
-    meta = _ler_metadados(origem)
-    meta["nome"] = criado["nome"]
-    meta.pop("readonly", None)
-    _salvar_metadados(destino, meta)
-
-    return _summarize_profile(
-        destino,
-        nome_override=criado["nome"],
-        readonly=False,
-        profile_id=destino.name,
-        source="user",
-    )
+        return _summarize_profile(
+            destino,
+            nome_override=criado["nome"],
+            readonly=False,
+            profile_id=destino.name,
+            source="user",
+        )
 
 
 def _calcular_cobertura_conjunto(
@@ -619,7 +675,10 @@ def list_glyphs(profile_dir: str | Path) -> dict[str, Any]:
     presentes = {
         ch
         for ch, vars_list in glifos_raw.items()
-        if isinstance(vars_list, list) and len(vars_list) > 0
+        if isinstance(ch, str)
+        and len(ch) == 1
+        and isinstance(vars_list, list)
+        and len(vars_list) > 0
     }
 
     cobertura: dict[str, dict[str, Any]] = {}
@@ -671,15 +730,19 @@ def list_glyphs(profile_dir: str | Path) -> dict[str, Any]:
         ]
 
         variacoes_out: list[dict[str, Any]] = []
+        pdir_resolved = pdir.resolve()
         for idx, item in enumerate(vars_raw):
+            if not isinstance(item, dict):
+                continue
             arquivo = str(item.get("arquivo", ""))
-            img_path = (pdir / arquivo).resolve()
-            pdir_resolved = pdir.resolve()
-            preview = (
-                _encode_glyph_preview(img_path)
-                if img_path == pdir_resolved or pdir_resolved in img_path.parents
-                else None
-            )
+            preview: str | None = None
+            if arquivo:
+                try:
+                    img_path = (pdir / arquivo).resolve()
+                    if img_path == pdir_resolved or pdir_resolved in img_path.parents:
+                        preview = _encode_glyph_preview(img_path)
+                except (OSError, ValueError):
+                    preview = None
             variacoes_out.append(
                 {
                     "index": idx,
@@ -781,27 +844,36 @@ def delete_glyph_variation(
                 f"Indice de variacao invalido ({idx}) para {char!r}."
             )
 
-        removido = variacoes.pop(idx)
-        arquivo_rel = str(removido.get("arquivo", ""))
+        item_alvo = variacoes[idx]
+        arquivo_rel = str(item_alvo.get("arquivo", ""))
+        alvo: Path | None = None
+        pdir_resolved = pdir.resolve()
         if arquivo_rel:
-            pdir_resolved = pdir.resolve()
             alvo = (pdir / arquivo_rel).resolve()
             if pdir_resolved not in alvo.parents:
                 raise ValueError(f"Caminho de glifo invalido: {arquivo_rel!r}")
-            if alvo.is_file():
-                alvo.unlink()
-            if alvo.parent != pdir_resolved and alvo.parent.is_dir():
-                try:
-                    next(alvo.parent.iterdir())
-                except StopIteration:
-                    alvo.parent.rmdir()
+            if alvo.suffix.lower() != ".png":
+                raise ValueError(f"Extensao de glifo invalida para exclusao: {arquivo_rel!r}")
 
+        variacoes.pop(idx)
         char_removed = False
         if not variacoes:
             del glifos[char]
             char_removed = True
 
         _salvar_metadados(pdir, meta)
+
+        if alvo is not None:
+            if alvo.is_file():
+                alvo.unlink()
+            if alvo.parent != pdir_resolved and alvo.parent.is_dir():
+                try:
+                    next(alvo.parent.iterdir())
+                except StopIteration:
+                    try:
+                        alvo.parent.rmdir()
+                    except OSError:
+                        pass
 
     variacoes_restantes = [
         {

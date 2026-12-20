@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -36,9 +37,9 @@ from handwrite import __version__
 
 from handwrite.extractor import (
     _ler_imagem_bgr,
-    detect_sheet_omr,
     detectar_fiduciais,
     extrair_glifos,
+    orientar_e_detectar_omr,
     retificar_pagina,
     validar_layout,
 )
@@ -119,6 +120,7 @@ DROP_MAX_FILE_BYTES = 50 * 1024 * 1024  # 50 MiB
 DROP_MAX_FILES = 64
 DROP_ORPHAN_MAX_AGE_S = 3600.0
 _ACTIVE_DROP_TEMP_DIRS: set[str] = set()
+_ACTIVE_DROP_TEMP_DIRS_LOCK = threading.Lock()
 _UNSAFE_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _WHITESPACE_RE = re.compile(r"\s+")
 _ASCII_WHITESPACE_CHARS = (" ", "\n", "\r", "\t", "\f", "\v", "\x1c", "\x1d", "\x1e", "\x1f")
@@ -126,7 +128,6 @@ _ASCII_WHITESPACE_CHARS = (" ", "\n", "\r", "\t", "\f", "\v", "\x1c", "\x1d", "\
 GITHUB_REPO = "MKDV13/handwrite-py"
 GITHUB_RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 GITHUB_RELEASES_WEB_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
-ALLOWED_RELEASE_URL_PREFIX = f"https://github.com/{GITHUB_REPO}"
 ALLOWED_RELEASE_PATH_PREFIX = f"/{GITHUB_REPO}/releases"
 OPEN_IN_OS_SAFE_EXTS: frozenset[str] = frozenset(
     {".pdf", ".png", ".jpg", ".jpeg"}
@@ -399,7 +400,8 @@ def _allowed_exts_for_drop_kind(kind: str) -> tuple[str, frozenset[str]]:
 
 
 def _cleanup_temp_dir_path(path_str: str) -> None:
-    _ACTIVE_DROP_TEMP_DIRS.discard(path_str)
+    with _ACTIVE_DROP_TEMP_DIRS_LOCK:
+        _ACTIVE_DROP_TEMP_DIRS.discard(path_str)
     shutil.rmtree(path_str, ignore_errors=True)
 
 
@@ -415,7 +417,6 @@ def _windows_known_desktop_dir() -> Path | None:
     if sys.platform != "win32":
         return None
     try:
-        import uuid
 
         class _GUID(ctypes.Structure):
             _fields_ = [
@@ -536,15 +537,18 @@ class HandwriteBridge:
             else:
                 self._resource_dir = self._base_dir
 
+        self._state_lock = threading.RLock()
         self._window = window
         self._native_drop_enabled: bool = False
         self._figures: dict[str, dict[str, Any]] = {}
         self._drop_temp_dir: Path | None = None
         self._drop_temp_finalizer: weakref.finalize | None = None
+        self._drop_temp_atexit_cb: Any | None = None
         self._drop_batches_by_kind: dict[str, list[Path]] = {
             "scan": [],
             "layout": [],
             "pdf_list": [],
+            "figure": [],
         }
         self._pdf_region_doc_path: Path | None = None
         self._pdf_region_doc_meta: dict[str, Any] | None = None
@@ -936,10 +940,11 @@ class HandwriteBridge:
     # Figuras anexadas a sessao / projeto .hwpy
     # ------------------------------------------------------------------
     def _next_figure_id(self) -> str:
-        idx = 1
-        while f"fig{idx}" in self._figures:
-            idx += 1
-        return f"fig{idx}"
+        with self._state_lock:
+            idx = 1
+            while f"fig{idx}" in self._figures:
+                idx += 1
+            return f"fig{idx}"
 
     @staticmethod
     def _make_figure_thumb(img: Image.Image) -> str:
@@ -972,7 +977,8 @@ class HandwriteBridge:
         }
 
     def _list_figures_meta(self) -> list[dict[str, Any]]:
-        return [self._figure_meta(entry) for entry in self._figures.values()]
+        with self._state_lock:
+            return [self._figure_meta(entry) for entry in self._figures.values()]
 
     def _build_figure_entry(
         self,
@@ -986,15 +992,17 @@ class HandwriteBridge:
             raise ValueError(
                 f"Extensao de figura nao suportada ({ext or 'sem extensao'}): {safe_name}"
             )
-        fig_id = (
-            validate_figure_id(figure_id)
-            if figure_id is not None and str(figure_id).strip()
-            else self._next_figure_id()
-        )
-        if fig_id not in self._figures and len(self._figures) >= MAX_PROJECT_FIGURES:
-            raise ValueError(
-                f"Limite maximo de {MAX_PROJECT_FIGURES} figuras por projeto atingido."
+        has_explicit_id = figure_id is not None and str(figure_id).strip() != ""
+        with self._state_lock:
+            fig_id = (
+                validate_figure_id(figure_id)
+                if has_explicit_id
+                else self._next_figure_id()
             )
+            if fig_id not in self._figures and len(self._figures) >= MAX_PROJECT_FIGURES:
+                raise ValueError(
+                    f"Limite maximo de {MAX_PROJECT_FIGURES} figuras por projeto atingido."
+                )
         img, mime = open_validated_figure_bytes(raw_bytes, max_bytes=DROP_MAX_FILE_BYTES)
         try:
             width, height = img.size
@@ -1011,7 +1019,27 @@ class HandwriteBridge:
             "thumb_data_url": thumb_url,
         }
 
-    def _set_session_figures(self, raw_figures: Any) -> None:
+    def _commit_figure_entry(
+        self,
+        entry: dict[str, Any],
+        *,
+        explicit_id: bool = False,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        with self._state_lock:
+            fig_id = str(entry["id"])
+            if not explicit_id and fig_id in self._figures:
+                fig_id = self._next_figure_id()
+                entry["id"] = fig_id
+            if fig_id not in self._figures and len(self._figures) >= MAX_PROJECT_FIGURES:
+                raise ValueError(
+                    f"Limite maximo de {MAX_PROJECT_FIGURES} figuras por projeto atingido."
+                )
+            self._figures[fig_id] = entry
+            return self._figure_meta(entry), [
+                self._figure_meta(item) for item in self._figures.values()
+            ]
+
+    def _prepare_session_figures(self, raw_figures: Any) -> dict[str, dict[str, Any]]:
         novas: dict[str, dict[str, Any]] = {}
         total_bytes = 0
         if isinstance(raw_figures, list):
@@ -1044,10 +1072,16 @@ class HandwriteBridge:
                     "data_b64": base64.b64encode(raw_bytes).decode("ascii"),
                     "thumb_data_url": thumb_url,
                 }
-        self._figures = novas
+        return novas
+
+    def _set_session_figures(self, raw_figures: Any) -> None:
+        novas = self._prepare_session_figures(raw_figures)
+        with self._state_lock:
+            self._figures = novas
 
     def _resolve_render_figures(self, payload: dict[str, Any]) -> dict[str, Any]:
-        merged: dict[str, Any] = dict(self._figures)
+        with self._state_lock:
+            merged: dict[str, Any] = dict(self._figures)
         raw = payload.get("figures")
         if raw is None:
             raw = payload.get("figuras")
@@ -1138,11 +1172,14 @@ class HandwriteBridge:
             entry = self._build_figure_entry(
                 src.read_bytes(), src.name, figure_id=figure_id
             )
-            self._figures[entry["id"]] = entry
+            explicit_id = figure_id is not None and str(figure_id).strip() != ""
+            fig_meta, figs_meta = self._commit_figure_entry(
+                entry, explicit_id=explicit_id
+            )
             return _ok(
                 {
-                    "figure": self._figure_meta(entry),
-                    "figures": self._list_figures_meta(),
+                    "figure": fig_meta,
+                    "figures": figs_meta,
                 }
             )
         except Exception as exc:
@@ -1158,11 +1195,14 @@ class HandwriteBridge:
         try:
             raw = _decode_dropped_base64(content_b64, max_bytes=DROP_MAX_FILE_BYTES)
             entry = self._build_figure_entry(raw, filename, figure_id=figure_id)
-            self._figures[entry["id"]] = entry
+            explicit_id = figure_id is not None and str(figure_id).strip() != ""
+            fig_meta, figs_meta = self._commit_figure_entry(
+                entry, explicit_id=explicit_id
+            )
             return _ok(
                 {
-                    "figure": self._figure_meta(entry),
-                    "figures": self._list_figures_meta(),
+                    "figure": fig_meta,
+                    "figures": figs_meta,
                 }
             )
         except Exception as exc:
@@ -1179,21 +1219,20 @@ class HandwriteBridge:
         """Remove uma figura anexada pelo seu ID seguro."""
         try:
             safe_id = validate_figure_id(figure_id)
-            removed = self._figures.pop(safe_id, None) is not None
+            with self._state_lock:
+                removed = self._figures.pop(safe_id, None) is not None
+                figs_meta = [
+                    self._figure_meta(entry) for entry in self._figures.values()
+                ]
             return _ok(
                 {
                     "removed": removed,
                     "id": safe_id,
-                    "figures": self._list_figures_meta(),
+                    "figures": figs_meta,
                 }
             )
         except Exception as exc:
             return _err(exc, {"removed": False, "figures": self._list_figures_meta()})
-
-    def clear_figures(self) -> dict[str, Any]:
-        """Remove todas as figuras anexadas da sessao atual."""
-        self._figures.clear()
-        return _ok({"figures": []})
 
     # ------------------------------------------------------------------
     # Preferencias de interface e estado inicial
@@ -1311,28 +1350,35 @@ class HandwriteBridge:
                 paginas, ausentes = renderizar_paginas(**params, info_out=info_out)
 
             pages_urls: list[str] = []
-            for pagina in paginas:
-                rgb = pagina.convert("RGB")
-                pagina.close()
-                if rgb.width > PREVIEW_MAX_WIDTH_PX:
-                    ratio = PREVIEW_MAX_WIDTH_PX / float(rgb.width)
-                    new_h = max(1, int(round(rgb.height * ratio)))
-                    resized = rgb.resize(
-                        (PREVIEW_MAX_WIDTH_PX, new_h),
-                        resample=Image.Resampling.LANCZOS,
-                    )
-                    rgb.close()
-                    rgb = resized
-                buf = io.BytesIO()
-                rgb.save(
-                    buf,
-                    format="JPEG",
-                    quality=PREVIEW_JPEG_QUALITY,
-                    optimize=True,
-                )
-                rgb.close()
-                b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-                pages_urls.append(f"data:image/jpeg;base64,{b64}")
+            try:
+                for pagina in paginas:
+                    rgb = pagina.convert("RGB")
+                    try:
+                        if rgb.width > PREVIEW_MAX_WIDTH_PX:
+                            ratio = PREVIEW_MAX_WIDTH_PX / float(rgb.width)
+                            new_h = max(1, int(round(rgb.height * ratio)))
+                            resized = rgb.resize(
+                                (PREVIEW_MAX_WIDTH_PX, new_h),
+                                resample=Image.Resampling.LANCZOS,
+                            )
+                            rgb.close()
+                            rgb = resized
+                        buf = io.BytesIO()
+                        rgb.save(
+                            buf,
+                            format="JPEG",
+                            quality=PREVIEW_JPEG_QUALITY,
+                            optimize=True,
+                        )
+                        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                        pages_urls.append(f"data:image/jpeg;base64,{b64}")
+                    finally:
+                        with contextlib.suppress(Exception):
+                            rgb.close()
+            finally:
+                for pagina in paginas:
+                    with contextlib.suppress(Exception):
+                        pagina.close()
 
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             return _ok(
@@ -1388,6 +1434,14 @@ class HandwriteBridge:
         finally:
             rgb.close()
 
+    def _reset_pdf_region_session(self, *, clear_temp_batches: bool = True) -> None:
+        with self._state_lock:
+            self._pdf_region_doc_path = None
+            self._pdf_region_doc_meta = None
+            self._pdf_region_doc_allow_auto_embed = False
+        if clear_temp_batches:
+            self.clear_dropped_temp_files("pdf_list")
+
     def _resolve_pdf_regions_doc_path(self, explicit_path: str | None = None) -> Path:
         if explicit_path is not None and str(explicit_path).strip():
             safe_path = reject_unc_path(explicit_path, "Caminho do documento")
@@ -1395,13 +1449,24 @@ class HandwriteBridge:
             if not cand.is_file():
                 raise FileNotFoundError(f"Arquivo da lista nao encontrado: {cand}")
             return cand.resolve()
-        if self._pdf_region_doc_path is not None and self._pdf_region_doc_path.is_file():
-            return self._pdf_region_doc_path
+        with self._state_lock:
+            current_path = self._pdf_region_doc_path
+        if current_path is not None and current_path.is_file():
+            return current_path
         raise FileNotFoundError("Nenhum PDF ou imagem de lista carregado.")
 
     def _build_pdf_document_state_for_save(
         self, raw_doc: Any
     ) -> dict[str, Any] | None:
+        with self._state_lock:
+            session_doc_path = self._pdf_region_doc_path
+            session_doc_meta = (
+                dict(self._pdf_region_doc_meta)
+                if isinstance(self._pdf_region_doc_meta, dict)
+                else None
+            )
+            session_allow_auto_embed = self._pdf_region_doc_allow_auto_embed
+
         doc_path: Path | None = None
         base_meta: dict[str, Any] = {}
         if isinstance(raw_doc, dict):
@@ -1419,20 +1484,20 @@ class HandwriteBridge:
             if cand.is_file():
                 doc_path = cand.resolve()
 
-        if doc_path is None and self._pdf_region_doc_path is not None:
-            if self._pdf_region_doc_path.is_file():
-                doc_path = self._pdf_region_doc_path
+        if doc_path is None and session_doc_path is not None:
+            if session_doc_path.is_file():
+                doc_path = session_doc_path
 
         if doc_path is None and not base_meta:
             return None
 
         if doc_path is not None:
             can_auto_embed = (
-                self._pdf_region_doc_path is not None
-                and doc_path == self._pdf_region_doc_path
-                and self._pdf_region_doc_allow_auto_embed
+                session_doc_path is not None
+                and doc_path == session_doc_path
+                and session_allow_auto_embed
             )
-            info = self._pdf_region_doc_meta
+            info = session_doc_meta
             if not info or info.get("path") != str(doc_path):
                 inspected = inspecionar_documento_paginas(doc_path)
                 info = {
@@ -1462,12 +1527,11 @@ class HandwriteBridge:
         self, state: dict[str, Any]
     ) -> dict[str, Any] | None:
         if state.get("mode") != "pdf_regions":
+            self._reset_pdf_region_session(clear_temp_batches=True)
             return None
         doc_meta = state.get("pdf_document")
-        self._pdf_region_doc_path = None
-        self._pdf_region_doc_meta = None
-        self._pdf_region_doc_allow_auto_embed = False
         if not isinstance(doc_meta, dict):
+            self._reset_pdf_region_session(clear_temp_batches=True)
             return None
 
         raw_path = doc_meta.get("path")
@@ -1475,7 +1539,9 @@ class HandwriteBridge:
         allow_auto_embed = False
 
         # Prioriza sempre data_b64 embutido sobre qualquer path externo vindo do .hwpy
+        # (tambem atua como fallback automatico caso raw_path nao exista).
         if doc_meta.get("data_b64"):
+            self._reset_pdf_region_session(clear_temp_batches=False)
             safe_name = _sanitize_dropped_filename(doc_meta.get("name") or "lista.pdf")
             staged = self.receive_dropped_files(
                 [{"name": safe_name, "data_b64": str(doc_meta["data_b64"])}],
@@ -1485,15 +1551,20 @@ class HandwriteBridge:
             if staged.get("ok") and staged.get("path"):
                 resolved_path = Path(staged["path"]).resolve()
                 allow_auto_embed = True
-        elif raw_path and str(raw_path).strip():
-            raw_path_str = str(raw_path).strip()
-            if not is_unc_path(raw_path_str):
-                cand = Path(raw_path_str)
-                if cand.is_file():
-                    resolved_path = cand.resolve()
-                    allow_auto_embed = False
+            else:
+                self._reset_pdf_region_session(clear_temp_batches=True)
+        else:
+            self._reset_pdf_region_session(clear_temp_batches=True)
+            if raw_path and str(raw_path).strip():
+                raw_path_str = str(raw_path).strip()
+                if not is_unc_path(raw_path_str):
+                    cand = Path(raw_path_str)
+                    if cand.is_file():
+                        resolved_path = cand.resolve()
+                        allow_auto_embed = False
 
         if resolved_path is None:
+            self._reset_pdf_region_session(clear_temp_batches=True)
             return {
                 "missing": True,
                 "document": {
@@ -1512,6 +1583,7 @@ class HandwriteBridge:
                 resolved_path, allow_auto_embed=allow_auto_embed
             )
             if not loaded.get("ok"):
+                self._reset_pdf_region_session(clear_temp_batches=True)
                 return {
                     "missing": True,
                     "document": {
@@ -1533,6 +1605,7 @@ class HandwriteBridge:
                 "image_height": loaded["image_height"],
             }
         except Exception:
+            self._reset_pdf_region_session(clear_temp_batches=True)
             return {
                 "missing": True,
                 "document": {
@@ -1567,9 +1640,10 @@ class HandwriteBridge:
             "page_count": int(info["page_count"]),
             "pages": list(info["pages"]),
         }
-        self._pdf_region_doc_path = doc_path
-        self._pdf_region_doc_meta = doc_meta
-        self._pdf_region_doc_allow_auto_embed = allow_auto_embed
+        with self._state_lock:
+            self._pdf_region_doc_path = doc_path
+            self._pdf_region_doc_meta = doc_meta
+            self._pdf_region_doc_allow_auto_embed = allow_auto_embed
 
         return _ok(
             {
@@ -1642,20 +1716,55 @@ class HandwriteBridge:
         filename: str,
         content_b64: str,
     ) -> dict[str, Any]:
-        """Recebe PDF/imagem em base64 (drag-and-drop), grava em temp gerenciado e carrega."""
+        """Recebe PDF/imagem em base64 (drag-and-drop), valida em temp e substitui lote anterior."""
+        new_batch_dir: Path | None = None
         try:
             staged = self.receive_dropped_files(
                 [{"name": filename, "data_b64": content_b64}],
                 kind="pdf_list",
-                replace_existing=True,
+                replace_existing=False,
             )
             if not staged.get("ok") or not staged.get("path"):
                 return _err(
                     staged.get("error") or "Falha ao salvar documento temporario.",
                     {"document": None, "page_image": None},
                 )
-            return self.load_pdf_regions_document(str(staged["path"]))
+            new_path = Path(str(staged["path"])).resolve()
+            with self._state_lock:
+                for cand_dir in self._drop_batches_by_kind.get("pdf_list", []):
+                    cand_resolved = cand_dir.resolve()
+                    if cand_resolved in new_path.parents:
+                        new_batch_dir = cand_dir
+                        break
+            if new_batch_dir is None:
+                new_batch_dir = new_path.parent
+
+            loaded = self.load_pdf_regions_document(str(new_path))
+            if not loaded.get("ok"):
+                with self._state_lock:
+                    tracked = self._drop_batches_by_kind.get("pdf_list", [])
+                    self._drop_batches_by_kind["pdf_list"] = [
+                        d for d in tracked if d != new_batch_dir
+                    ]
+                shutil.rmtree(new_batch_dir, ignore_errors=True)
+                return loaded
+
+            prev_dirs: list[Path] = []
+            with self._state_lock:
+                tracked = self._drop_batches_by_kind.get("pdf_list", [])
+                prev_dirs = [d for d in tracked if d != new_batch_dir]
+                self._drop_batches_by_kind["pdf_list"] = [new_batch_dir]
+            for prev_dir in prev_dirs:
+                shutil.rmtree(prev_dir, ignore_errors=True)
+            return loaded
         except Exception as exc:
+            if new_batch_dir is not None:
+                with self._state_lock:
+                    tracked = self._drop_batches_by_kind.get("pdf_list", [])
+                    self._drop_batches_by_kind["pdf_list"] = [
+                        d for d in tracked if d != new_batch_dir
+                    ]
+                shutil.rmtree(new_batch_dir, ignore_errors=True)
             return _err(exc, {"document": None, "page_image": None})
 
     def get_pdf_regions_page(
@@ -1860,7 +1969,8 @@ class HandwriteBridge:
                 )
             for pg_img in res["pages"]:
                 pg_img.close()
-            self._session_output_dirs.add(Path(res["pdf"]).resolve().parent)
+            with self._state_lock:
+                self._session_output_dirs.add(Path(res["pdf"]).resolve().parent)
 
             return _ok(
                 {
@@ -1939,7 +2049,8 @@ class HandwriteBridge:
                     segmentos=segmentos_arg,
                     **params,
                 )
-            self._session_output_dirs.add(Path(res["pdf"]).resolve().parent)
+            with self._state_lock:
+                self._session_output_dirs.add(Path(res["pdf"]).resolve().parent)
 
             return _ok(
                 {
@@ -2104,6 +2215,8 @@ class HandwriteBridge:
                     state_to_save.get("profile")
                 )
                 raw_figs = state_to_save.get("figures")
+                with self._state_lock:
+                    figures_snap = dict(self._figures)
                 if raw_figs is None:
                     state_to_save["figures"] = [
                         {
@@ -2111,7 +2224,7 @@ class HandwriteBridge:
                             for k, v in entry.items()
                             if k != "thumb_data_url"
                         }
-                        for entry in self._figures.values()
+                        for entry in figures_snap.values()
                     ]
                 elif isinstance(raw_figs, list):
                     hydrated: list[Any] = []
@@ -2120,29 +2233,32 @@ class HandwriteBridge:
                             item.get("data_b64") or item.get("content_b64")
                         ):
                             hydrated.append(item)
-                        elif isinstance(item, dict) and str(item.get("id") or "") in self._figures:
+                        elif isinstance(item, dict) and str(item.get("id") or "") in figures_snap:
                             hydrated.append(
                                 {
                                     k: v
-                                    for k, v in self._figures[str(item["id"])].items()
+                                    for k, v in figures_snap[str(item["id"])].items()
                                     if k != "thumb_data_url"
                                 }
                             )
-                        elif isinstance(item, str) and item in self._figures:
+                        elif isinstance(item, str) and item in figures_snap:
                             hydrated.append(
                                 {
                                     k: v
-                                    for k, v in self._figures[item].items()
+                                    for k, v in figures_snap[item].items()
                                     if k != "thumb_data_url"
                                 }
                             )
                         else:
                             hydrated.append(item)
                     state_to_save["figures"] = hydrated
-                if state_to_save.get("mode") == "pdf_regions":
+                mode_val = str(state_to_save.get("mode") or "continuous").strip().lower()
+                if mode_val == "pdf_regions":
                     state_to_save["pdf_document"] = self._build_pdf_document_state_for_save(
                         state_to_save.get("pdf_document")
                     )
+                elif mode_val == "continuous":
+                    state_to_save["pdf_document"] = None
             else:
                 state_to_save = state
 
@@ -2171,8 +2287,10 @@ class HandwriteBridge:
 
             origem_str = reject_unc_path(origem_str, "Caminho de projeto")
             state = load_project(origem_str)
-            self._set_session_figures(state.get("figures", []))
+            prepared_figures = self._prepare_session_figures(state.get("figures", []))
             pdf_doc_info = self._hydrate_pdf_document_from_project(state)
+            with self._state_lock:
+                self._figures = prepared_figures
             raw_profile = str(state.get("profile") or "").strip()
             matched = self._match_available_profile(raw_profile) if raw_profile else None
             return _ok(
@@ -2217,13 +2335,15 @@ class HandwriteBridge:
 
             pdf_path = saida_dir / pdf_nome
             layout_path = saida_dir / layout_nome
+            var_int = _validate_strict_int(variacoes, "variacoes")
             layout = gerar_folha(
                 pdf_path=pdf_path,
                 layout_path=layout_path,
-                variacoes=int(variacoes),
+                variacoes=var_int,
                 tipo=tipo,
             )
-            self._session_output_dirs.add(saida_dir.resolve())
+            with self._state_lock:
+                self._session_output_dirs.add(saida_dir.resolve())
             return _ok(
                 {
                     "pdf_path": str(pdf_path),
@@ -2231,6 +2351,7 @@ class HandwriteBridge:
                     "num_pages": int(layout["num_pages"]),
                     "num_cells": len(layout["cells"]),
                     "tipo": layout["tipo"],
+                    "has_omr": bool(var_int == 3),
                 }
             )
         except Exception as exc:
@@ -2383,16 +2504,19 @@ class HandwriteBridge:
                     )
 
                 detected: list[dict[str, Any]] = []
+                oriented_paths: list[Path] = []
+                orient_tmp_path: Path | None = None
                 for idx, img_path in enumerate(imagens_para_processar, start=1):
                     omr: dict[str, Any] | None = None
+                    oriented_bgr = None
                     try:
                         img_bgr = _ler_imagem_bgr(img_path)
-                        fiduciais = detectar_fiduciais(img_bgr)
-                        warped = retificar_pagina(img_bgr, fiduciais)
-                        omr = detect_sheet_omr(warped)
+                        orient_res = orientar_e_detectar_omr(img_bgr)
+                        if orient_res is not None:
+                            oriented_bgr, omr = orient_res
                     except Exception:
                         omr = None
-                    if omr is None:
+                    if omr is None or oriented_bgr is None:
                         return _err(
                             f"Nao foi possivel identificar a folha-guia automaticamente (pagina {idx}). "
                             "Verifique a qualidade do scan ou, para folhas antigas sem marcador, "
@@ -2402,6 +2526,26 @@ class HandwriteBridge:
                                 "omr_error_code": "detection_failed",
                             },
                         )
+                    rot_deg = int(omr.get("rotation_deg", 0))
+                    if rot_deg != 0:
+                        import cv2
+
+                        if orient_tmp_path is None:
+                            orient_tmp_path = Path(
+                                stack.enter_context(
+                                    tempfile.TemporaryDirectory(prefix="handwrite_orient_")
+                                )
+                            )
+                        rot_out = orient_tmp_path / f"oriented_{idx:03d}.png"
+                        ok_enc, enc_buf = cv2.imencode(".png", oriented_bgr)
+                        if not ok_enc:
+                            raise ValueError(
+                                f"Falha ao codificar imagem orientada (pagina {idx})."
+                            )
+                        enc_buf.tofile(str(rot_out))
+                        oriented_paths.append(rot_out)
+                    else:
+                        oriented_paths.append(img_path)
                     detected.append(omr)
 
                 tipos_detectados = {str(d["sheet_type"]) for d in detected}
@@ -2444,7 +2588,7 @@ class HandwriteBridge:
                 imagens_ordenadas = [
                     img_p
                     for _, img_p in sorted(
-                        zip(page_indices, imagens_para_processar),
+                        zip(page_indices, oriented_paths),
                         key=lambda item: item[0],
                     )
                 ]
@@ -2597,13 +2741,15 @@ class HandwriteBridge:
 
             if alvo_resolved.is_dir():
                 perfis_dir = (self._base_dir / "perfis").resolve()
+                with self._state_lock:
+                    session_out_dirs = list(self._session_output_dirs)
                 is_allowed_dir = (
                     alvo_resolved.is_relative_to(self._base_dir)
                     or alvo_resolved.is_relative_to(perfis_dir)
                     or any(
                         alvo_resolved == out_dir
                         or alvo_resolved.is_relative_to(out_dir)
-                        for out_dir in self._session_output_dirs
+                        for out_dir in session_out_dirs
                     )
                 )
                 if not is_allowed_dir:
@@ -2887,9 +3033,11 @@ class HandwriteBridge:
         if not root.is_dir():
             return 0
         now = time.time()
-        current_dir = (
-            str(self._drop_temp_dir.resolve()) if self._drop_temp_dir is not None else None
-        )
+        with self._state_lock:
+            cur_tmp = self._drop_temp_dir
+        current_dir = str(cur_tmp.resolve()) if cur_tmp is not None else None
+        with _ACTIVE_DROP_TEMP_DIRS_LOCK:
+            active_dirs_snap = set(_ACTIVE_DROP_TEMP_DIRS)
         removed = 0
         try:
             entries = list(root.iterdir())
@@ -2902,7 +3050,7 @@ class HandwriteBridge:
                 if entry.is_symlink() or not entry.is_dir():
                     continue
                 resolved_str = str(entry.resolve())
-                if resolved_str == current_dir or resolved_str in _ACTIVE_DROP_TEMP_DIRS:
+                if resolved_str == current_dir or resolved_str in active_dirs_snap:
                     continue
                 mtime = entry.stat().st_mtime
             except OSError:
@@ -2914,42 +3062,66 @@ class HandwriteBridge:
         return removed
 
     def _ensure_drop_temp_dir(self) -> Path:
-        if self._drop_temp_dir is None or not self._drop_temp_dir.is_dir():
-            tmp = Path(tempfile.mkdtemp(prefix="handwrite_drop_")).resolve()
-            _ACTIVE_DROP_TEMP_DIRS.add(str(tmp))
-            self._drop_temp_dir = tmp
-            self._drop_temp_finalizer = weakref.finalize(
-                self, _cleanup_temp_dir_path, str(tmp)
-            )
-            atexit.register(_cleanup_temp_dir_path, str(tmp))
-        return self._drop_temp_dir
+        with self._state_lock:
+            if self._drop_temp_dir is None or not self._drop_temp_dir.is_dir():
+                tmp = Path(tempfile.mkdtemp(prefix="handwrite_drop_")).resolve()
+                tmp_str = str(tmp)
+                with _ACTIVE_DROP_TEMP_DIRS_LOCK:
+                    _ACTIVE_DROP_TEMP_DIRS.add(tmp_str)
+
+                def _atexit_cleanup(path_str: str = tmp_str) -> None:
+                    _cleanup_temp_dir_path(path_str)
+
+                def _finalize_cleanup(
+                    path_str: str = tmp_str, cb: Any = _atexit_cleanup
+                ) -> None:
+                    atexit.unregister(cb)
+                    _cleanup_temp_dir_path(path_str)
+
+                atexit.register(_atexit_cleanup)
+                self._drop_temp_dir = tmp
+                self._drop_temp_atexit_cb = _atexit_cleanup
+                self._drop_temp_finalizer = weakref.finalize(self, _finalize_cleanup)
+            return self._drop_temp_dir
 
     def _cleanup_dropped_temp_files(self, *_args: Any) -> dict[str, Any]:
         """Remove diretorio temporario criado para arquivos recebidos via drag-and-drop."""
-        for kind_batches in self._drop_batches_by_kind.values():
-            kind_batches.clear()
-        if self._drop_temp_dir is not None:
+        with self._state_lock:
+            for kind_batches in self._drop_batches_by_kind.values():
+                kind_batches.clear()
             target = self._drop_temp_dir
             self._drop_temp_dir = None
-            if self._drop_temp_finalizer is not None:
-                self._drop_temp_finalizer.detach()
-                self._drop_temp_finalizer = None
+            finalizer = self._drop_temp_finalizer
+            self._drop_temp_finalizer = None
+            atexit_cb = self._drop_temp_atexit_cb
+            self._drop_temp_atexit_cb = None
+        if finalizer is not None:
+            finalizer.detach()
+        if atexit_cb is not None:
+            atexit.unregister(atexit_cb)
+        if target is not None:
             _cleanup_temp_dir_path(str(target))
         return _ok({"cleaned": True})
 
     def clear_dropped_temp_files(self, kind: str | None = None) -> dict[str, Any]:
-        """Remove subpastas batch_* rastreadas para o tipo informado ('scan', 'layout' ou ambos)."""
+        """Remove subpastas batch_* rastreadas para o tipo informado ('scan', 'layout', 'pdf_list', 'figure' ou todos)."""
         try:
-            if kind is None:
-                kinds_to_clear = list(self._drop_batches_by_kind.keys())
-            else:
-                kind_norm, _ = _allowed_exts_for_drop_kind(kind)
-                kinds_to_clear = [kind_norm] if kind_norm in self._drop_batches_by_kind else []
+            dirs_to_remove: list[Path] = []
+            with self._state_lock:
+                if kind is None:
+                    kinds_to_clear = list(self._drop_batches_by_kind.keys())
+                else:
+                    kind_norm, _ = _allowed_exts_for_drop_kind(kind)
+                    kinds_to_clear = (
+                        [kind_norm] if kind_norm in self._drop_batches_by_kind else []
+                    )
 
-            for k in kinds_to_clear:
-                for batch_dir in self._drop_batches_by_kind[k]:
-                    shutil.rmtree(batch_dir, ignore_errors=True)
-                self._drop_batches_by_kind[k].clear()
+                for k in kinds_to_clear:
+                    dirs_to_remove.extend(self._drop_batches_by_kind[k])
+                    self._drop_batches_by_kind[k].clear()
+
+            for batch_dir in dirs_to_remove:
+                shutil.rmtree(batch_dir, ignore_errors=True)
             return _ok({"cleaned": True, "kind": kind})
         except Exception as exc:
             return _err(exc, {"cleaned": False, "kind": kind})
@@ -2970,8 +3142,10 @@ class HandwriteBridge:
                 state = load_project(tmp_file)
 
             raw_profile = str(state.get("profile") or "").strip()
-            self._set_session_figures(state.get("figures", []))
+            prepared_figures = self._prepare_session_figures(state.get("figures", []))
             pdf_doc_info = self._hydrate_pdf_document_from_project(state)
+            with self._state_lock:
+                self._figures = prepared_figures
             matched = self._match_available_profile(raw_profile) if raw_profile else None
             return _ok(
                 {
@@ -3069,20 +3243,25 @@ class HandwriteBridge:
 
                 staged_paths.append(str(dest_path))
 
-            if kind_norm in self._drop_batches_by_kind and batch_dir is not None:
-                tracked = self._drop_batches_by_kind[kind_norm]
-                if batch_dir not in tracked:
-                    tracked.append(batch_dir)
-                should_replace = (
-                    (kind_norm == "layout")
-                    if replace_existing is None
-                    else bool(replace_existing)
-                )
-                if should_replace:
-                    for prev_dir in tracked:
-                        if prev_dir != batch_dir:
-                            shutil.rmtree(prev_dir, ignore_errors=True)
-                    self._drop_batches_by_kind[kind_norm] = [batch_dir]
+            prev_dirs_to_remove: list[Path] = []
+            if batch_dir is not None:
+                with self._state_lock:
+                    if kind_norm in self._drop_batches_by_kind:
+                        tracked = self._drop_batches_by_kind[kind_norm]
+                        if batch_dir not in tracked:
+                            tracked.append(batch_dir)
+                        should_replace = (
+                            (kind_norm == "layout")
+                            if replace_existing is None
+                            else bool(replace_existing)
+                        )
+                        if should_replace:
+                            prev_dirs_to_remove = [
+                                prev_dir for prev_dir in tracked if prev_dir != batch_dir
+                            ]
+                            self._drop_batches_by_kind[kind_norm] = [batch_dir]
+            for prev_dir in prev_dirs_to_remove:
+                shutil.rmtree(prev_dir, ignore_errors=True)
 
             return _ok(
                 {

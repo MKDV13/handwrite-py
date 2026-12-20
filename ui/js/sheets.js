@@ -263,6 +263,9 @@ export function createSheets({
 
       lastGeneratedPdfPath = res.pdf_path;
       elements.openGuidePdfBtn.disabled = false;
+      if (res.has_omr === false && res.layout_path) {
+        setLayoutFile(res.layout_path);
+      }
       setGuideStatusKey(
         "sheets.guideDone",
         {

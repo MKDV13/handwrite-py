@@ -496,3 +496,192 @@ def test_criar_atalho_desktop_e_icone(
     assert "btn-create-desktop-shortcut" in html_text
     i18n_text = (ROOT_DIR / "ui" / "js" / "i18n.js").read_text(encoding="utf-8")
     assert i18n_text.count('"settings.createShortcut":') == 5
+
+
+def test_lote2_profiles_clonagem_ids_reservados_exclusao_e_limpeza(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from handwrite import bridge as bridge_mod
+    from handwrite import profiles as profiles_mod
+    from handwrite import sheets as sheets_mod
+    from handwrite.profiles import clone_profile
+
+    # 1. Colisao de IDs reservados e repetidos em create_profile
+    p_demo = create_profile(tmp_path, "Demo!")
+    assert p_demo["id"] == "demo_2"
+    p_leg = create_profile(tmp_path, "Legacy Glifos")
+    assert p_leg["id"] == "legacy_glifos_2"
+    p_a = create_profile(tmp_path, "Caderno A")
+    p_a2 = create_profile(tmp_path, "Caderno  A")
+    assert p_a["id"] == "caderno_a"
+    assert p_a2["id"] == "caderno_a_2"
+    p_a3 = create_profile(tmp_path, "Caderno A!")
+    assert p_a3["id"] == "caderno_a_3"
+
+    # 2. clone_profile: ignora .tmp, remove readonly, bloqueia symlink externo e faz rollback
+    origem = tmp_path / "origem_clone"
+    origem.mkdir()
+    _criar_glifo_png(origem / "U+0061" / "0.png")
+    (origem / "U+0061" / "sobra.tmp").write_bytes(b"tmp")
+    (origem / "raiz.tmp").write_bytes(b"tmp")
+    (origem / "metadados.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "nome": "Origem",
+                "readonly": True,
+                "canonical_size_px": [2480, 3508],
+                "cell_height_px": 195.0,
+                "glifos": {
+                    "a": [
+                        {
+                            "variacao": 0,
+                            "unicode": "U+0061",
+                            "arquivo": "U+0061/0.png",
+                            "largura": 60,
+                            "altura": 80,
+                            "baseline_offset": 60.0,
+                            "alinhamento": "base",
+                        }
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    clonado = clone_profile(origem, tmp_path, "Meu Clone")
+    dest_clone = Path(clonado["caminho"])
+    assert clonado["readonly"] is False
+    assert (dest_clone / "U+0061" / "0.png").is_file()
+    assert not (dest_clone / "raiz.tmp").exists()
+    assert not (dest_clone / "U+0061" / "sobra.tmp").exists()
+
+    # Symlink externo bloqueado (real quando suportado ou mock portatil no Windows)
+    externo = tmp_path / "externo_segredo.txt"
+    externo.write_text("segredo", encoding="utf-8")
+    link_path = origem / "leak.png"
+    real_symlink_ok = False
+    try:
+        link_path.symlink_to(externo)
+        real_symlink_ok = True
+    except (OSError, NotImplementedError):
+        real_symlink_ok = False
+
+    if real_symlink_ok:
+        try:
+            with pytest.raises(ValueError, match="[Ss]ymlink"):
+                clone_profile(origem, tmp_path, "Clone Symlink")
+            assert not (tmp_path / "perfis" / "clone_symlink").exists()
+        finally:
+            link_path.unlink(missing_ok=True)
+    else:
+        orig_is_symlink = Path.is_symlink
+        orig_resolve = Path.resolve
+        fake_link = origem / "U+0061" / "fake_link.png"
+        fake_link.write_bytes(b"fake")
+        try:
+            monkeypatch.setattr(
+                Path,
+                "is_symlink",
+                lambda self: True if self == fake_link else orig_is_symlink(self),
+            )
+            monkeypatch.setattr(
+                Path,
+                "resolve",
+                lambda self, strict=False: externo if self == fake_link else orig_resolve(self, strict=strict),
+            )
+            with pytest.raises(ValueError, match="[Ss]ymlink"):
+                clone_profile(origem, tmp_path, "Clone Symlink Mock")
+            assert not (tmp_path / "perfis" / "clone_symlink_mock").exists()
+        finally:
+            fake_link.unlink(missing_ok=True)
+
+    # Rollback em falha no meio da copia
+    orig_copy2 = profiles_mod.shutil.copy2
+
+    def _boom_copy(src, dst, *args, **kwargs):
+        raise OSError("disco cheio")
+
+    monkeypatch.setattr(profiles_mod.shutil, "copy2", _boom_copy)
+    with pytest.raises(OSError, match="disco cheio"):
+        clone_profile(origem, tmp_path, "Clone Falho")
+    assert not (tmp_path / "perfis" / "clone_falho").exists()
+    monkeypatch.setattr(profiles_mod.shutil, "copy2", orig_copy2)
+
+    # 3. delete_glyph_variation: exige .png e grava metadados ANTES de unlink()
+    bad_ext_file = dest_clone / "U+0061" / "nota.txt"
+    bad_ext_file.write_text("nao apagar", encoding="utf-8")
+    meta_clone = json.loads((dest_clone / "metadados.json").read_text(encoding="utf-8"))
+    meta_clone["glifos"]["b"] = [
+        {
+            "variacao": 0,
+            "unicode": "U+0062",
+            "arquivo": "U+0061/nota.txt",
+            "largura": 10,
+            "altura": 10,
+            "baseline_offset": 5.0,
+            "alinhamento": "base",
+        }
+    ]
+    (dest_clone / "metadados.json").write_text(json.dumps(meta_clone), encoding="utf-8")
+    with pytest.raises(ValueError, match="Extensao"):
+        delete_glyph_variation(dest_clone, "b", 0)
+    assert bad_ext_file.is_file()
+
+    def _fail_save(*args, **kwargs):
+        raise OSError("falha ao gravar metadados")
+
+    monkeypatch.setattr(profiles_mod, "_salvar_metadados", _fail_save)
+    with pytest.raises(OSError, match="falha ao gravar"):
+        delete_glyph_variation(dest_clone, "a", 0)
+    assert (dest_clone / "U+0061" / "0.png").is_file()
+    monkeypatch.undo()
+
+    # 4. PNG corrompido e chaves ch com len(ch) != 1 em list_glyphs
+    corrupt_png = dest_clone / "U+0063" / "0.png"
+    corrupt_png.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_png.write_bytes(b"not-a-valid-png")
+    meta_clone = json.loads((dest_clone / "metadados.json").read_text(encoding="utf-8"))
+    meta_clone["glifos"]["c"] = [
+        {
+            "variacao": 0,
+            "unicode": "U+0063",
+            "arquivo": "U+0063/0.png",
+            "largura": 10,
+            "altura": 10,
+            "baseline_offset": 5.0,
+            "alinhamento": "base",
+        }
+    ]
+    meta_clone["glifos"][""] = [{"variacao": 0, "arquivo": "U+0061/0.png"}]
+    meta_clone["glifos"]["ab"] = [{"variacao": 0, "arquivo": "U+0061/0.png"}]
+    (dest_clone / "metadados.json").write_text(json.dumps(meta_clone), encoding="utf-8")
+    listado = list_glyphs(dest_clone)
+    chars_listados = [g["char"] for g in listado["glifos"]]
+    assert "" not in chars_listados and "ab" not in chars_listados
+    glifo_c = next(g for g in listado["glifos"] if g["char"] == "c")
+    assert glifo_c["variacoes"][0]["preview_data_url"] is None
+
+    # 5. list_profiles delega readonly de glifos/ a _is_readonly_profile
+    legado = tmp_path / "glifos"
+    legado.mkdir(exist_ok=True)
+    (legado / "metadados.json").write_text(
+        json.dumps({"version": 1, "readonly": True, "glifos": {}}), encoding="utf-8"
+    )
+    legado_item = next(
+        p for p in list_profiles(tmp_path, include_builtin_demo=False) if p["id"] == "legacy_glifos"
+    )
+    assert legado_item["readonly"] is True
+
+    # 6. generate_guide retorna has_omr + contrato sheets.js + simbolos mortos removidos
+    bridge = HandwriteBridge(base_dir=tmp_path)
+    g3 = bridge.generate_guide("pt", variacoes=3, output_dir=str(tmp_path / "g3"))
+    g2 = bridge.generate_guide("pt", variacoes=2, output_dir=str(tmp_path / "g2"))
+    assert g3["ok"] is True and g3["has_omr"] is True
+    assert g2["ok"] is True and g2["has_omr"] is False
+
+    sheets_js = (ROOT_DIR / "ui" / "js" / "sheets.js").read_text(encoding="utf-8")
+    assert "res.has_omr === false" in sheets_js
+    assert not hasattr(bridge_mod, "ALLOWED_RELEASE_URL_PREFIX")
+    assert not hasattr(HandwriteBridge, "clear_figures")
+    assert not hasattr(sheets_mod, "OMR_DATA_BITS")

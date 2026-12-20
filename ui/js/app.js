@@ -29,8 +29,7 @@ const DND_MAX_BATCH_BYTES = 200 * 1024 * 1024;
 const DND_DEDUP_WINDOW_MS = 2500;
 const DND_PROJECT_EXTS = new Set([".hwpy"]);
 const DND_LAYOUT_EXTS = new Set([".json"]);
-const DND_MEDIA_EXTS = new Set([
-  ".pdf",
+const DND_IMAGE_EXTS = new Set([
   ".png",
   ".jpg",
   ".jpeg",
@@ -38,6 +37,10 @@ const DND_MEDIA_EXTS = new Set([
   ".bmp",
   ".tif",
   ".tiff",
+]);
+const DND_MEDIA_EXTS = new Set([
+  ".pdf",
+  ...DND_IMAGE_EXTS,
 ]);
 
 let activeConfirmResolve = null;
@@ -148,6 +151,7 @@ async function initApp() {
     activeView: "write",
     contentLanguage: "pt",
     contentLanguageExplicit: false,
+    figures: [],
   };
   let isSavingProject = false;
   let isCheckingUpdates = false;
@@ -208,6 +212,10 @@ async function initApp() {
   const writeEditorPanel = document.getElementById("write-editor-panel");
   const writePreviewPanel = document.getElementById("write-preview-panel");
   const splitResizer = document.getElementById("split-resizer");
+
+  const btnInsertFigure = document.getElementById("btn-insert-figure");
+  const figuresStrip = document.getElementById("figures-strip");
+  const figuresList = document.getElementById("figures-list");
 
   const dropOverlay = document.getElementById("drop-overlay");
   const dropOverlayHint = document.getElementById("drop-overlay-hint");
@@ -425,6 +433,7 @@ async function initApp() {
     digitalCapture.refreshLabels();
     updateVersionUI();
     updateDropOverlayHint();
+    renderFiguresStrip();
   }
 
   function parseSeedValue(raw) {
@@ -461,6 +470,8 @@ async function initApp() {
     hexSwatch: document.getElementById("hex-swatch"),
     applyColorBtn: document.getElementById("btn-apply-hex"),
     clearColorsBtn: document.getElementById("btn-clear-colors"),
+    highlightButtons: Array.from(document.querySelectorAll(".hl-chip[data-hl]")),
+    formatWrapButtons: Array.from(document.querySelectorAll(".format-chip[data-wrap]")),
     latexButtons: Array.from(document.querySelectorAll(".latex-chip[data-latex]")),
     cleanAiBtn: document.getElementById("btn-clean-ai"),
     statsEl: document.getElementById("editor-stats"),
@@ -763,7 +774,95 @@ async function initApp() {
       centralizar_equacoes: Boolean(chkCentralizar.checked),
       pular_primeira_linha: Boolean(chkPularPrimeiraLinha.checked),
       seed: state.seed,
+      figures: state.figures.map((fig) => fig.id),
     };
+  }
+
+  function renderFiguresStrip() {
+    if (!figuresStrip || !figuresList) return;
+    figuresList.replaceChildren();
+    if (!Array.isArray(state.figures) || state.figures.length === 0) {
+      figuresStrip.classList.add("is-hidden");
+      return;
+    }
+    figuresStrip.classList.remove("is-hidden");
+    for (const fig of state.figures) {
+      const chip = document.createElement("div");
+      chip.className = "figure-chip";
+
+      const actionBtn = document.createElement("button");
+      actionBtn.type = "button";
+      actionBtn.className = "figure-chip-action";
+      actionBtn.title = t("write.figureReinsertTitle");
+      if (fig.thumb_data_url) {
+        const thumb = document.createElement("img");
+        thumb.className = "figure-chip-thumb";
+        thumb.src = fig.thumb_data_url;
+        thumb.alt = fig.name || fig.id;
+        thumb.draggable = false;
+        actionBtn.appendChild(thumb);
+      }
+      const label = document.createElement("span");
+      label.textContent = fig.id;
+      label.title = fig.name || fig.id;
+      actionBtn.appendChild(label);
+      actionBtn.addEventListener("click", () => {
+        editor.insertBlockSnippet(`[img:${fig.id}|largura=75%]`);
+      });
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "figure-chip-remove";
+      removeBtn.textContent = "×";
+      removeBtn.title = t("write.figureRemoveTitle");
+      removeBtn.setAttribute("aria-label", t("write.figureRemoveTitle"));
+      removeBtn.addEventListener("click", async () => {
+        try {
+          const res = await api.remove_figure(fig.id);
+          if (!res?.ok) {
+            showToast(res?.error || t("common.error"), "error");
+            return;
+          }
+          state.figures = Array.isArray(res.figures) ? res.figures : [];
+          renderFiguresStrip();
+          markDirty();
+          showToast(t("toast.figureRemoved", { id: fig.id }), "info");
+        } catch (err) {
+          showToast(err?.message || t("common.error"), "error");
+        }
+      });
+
+      chip.appendChild(actionBtn);
+      chip.appendChild(removeBtn);
+      figuresList.appendChild(chip);
+    }
+  }
+
+  async function handleInsertFigureClick() {
+    if (typeof api.attach_figure !== "function") return;
+    try {
+      const res = await api.attach_figure();
+      if (res?.cancelled) return;
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      state.figures = Array.isArray(res.figures) ? res.figures : [];
+      renderFiguresStrip();
+      if (res.figure?.id) {
+        editor.insertBlockSnippet(`[img:${res.figure.id}|largura=75%]`);
+        markDirty();
+        showToast(
+          t("toast.figureAttached", {
+            id: res.figure.id,
+            name: res.figure.name || res.figure.id,
+          }),
+          "success"
+        );
+      }
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    }
   }
 
   async function runPreview() {
@@ -802,7 +901,12 @@ async function initApp() {
     }
   }
 
-  function applyLoadedProject(projectState, path, displayName = null) {
+  function applyLoadedProject(
+    projectState,
+    path,
+    displayName = null,
+    figuresMeta = null
+  ) {
     state.currentProjectPath = path || null;
     state.currentProjectDisplayName = path ? null : displayName || null;
     state.dirty = false;
@@ -853,6 +957,22 @@ async function initApp() {
         : null;
     settingsSeedInput.value = state.seed !== null ? String(state.seed) : "";
 
+    if (Array.isArray(figuresMeta)) {
+      state.figures = figuresMeta;
+    } else if (Array.isArray(projectState.figures)) {
+      state.figures = projectState.figures.map((f) => ({
+        id: f.id,
+        name: f.name || f.id,
+        mime: f.mime || "",
+        width: f.width || 0,
+        height: f.height || 0,
+        thumb_data_url: f.thumb_data_url || "",
+      }));
+    } else {
+      state.figures = [];
+    }
+    renderFiguresStrip();
+
     updateProjectBadge();
     if (editor.getPlainText().trim()) {
       runPreview();
@@ -867,7 +987,12 @@ async function initApp() {
       showToast(loaded?.error || t("common.error"), "error");
       return;
     }
-    applyLoadedProject(loaded.state, loaded.path);
+    applyLoadedProject(
+      loaded.state,
+      loaded.path,
+      null,
+      loaded.figures_meta || null
+    );
     showToast(
       t("toast.projectLoaded", {
         name: loaded.path.split(/[\\/]/).pop(),
@@ -1209,6 +1334,44 @@ async function initApp() {
     }
 
     if (state.activeView === "write") {
+      if (lastDropInEditorPanel && typeof api.attach_figure === "function") {
+        const figPaths = paths.filter((p) =>
+          DND_IMAGE_EXTS.has(getFileExtension(p))
+        );
+        if (figPaths.length > 0) {
+          for (const figPath of figPaths) {
+            try {
+              const res = await api.attach_figure(figPath);
+              if (!res?.ok) {
+                showToast(res?.error || t("common.error"), "error");
+              } else {
+                state.figures = Array.isArray(res.figures) ? res.figures : [];
+                renderFiguresStrip();
+                if (res.figure?.id) {
+                  editor.insertBlockSnippet(`[img:${res.figure.id}|largura=75%]`);
+                  markDirty();
+                  showToast(
+                    t("toast.figureAttached", {
+                      id: res.figure.id,
+                      name: res.figure.name || res.figure.id,
+                    }),
+                    "success"
+                  );
+                }
+              }
+            } catch (err) {
+              showToast(err?.message || t("common.error"), "error");
+            }
+          }
+          const others = paths.filter(
+            (p) => !DND_IMAGE_EXTS.has(getFileExtension(p))
+          );
+          for (const bad of others) {
+            showToast(t("dnd.unsupportedFormat", { name: getBaseName(bad) }), "warning");
+          }
+          return;
+        }
+      }
       const paperPaths = paths.filter((p) => DND_MEDIA_EXTS.has(getFileExtension(p)));
       const unsupported = paths.filter(
         (p) => !DND_MEDIA_EXTS.has(getFileExtension(p))
@@ -1272,7 +1435,12 @@ async function initApp() {
           return;
         }
         const displayName = loaded.display_name || hwpyFile.name;
-        applyLoadedProject(loaded.state, loaded.path || null, displayName);
+        applyLoadedProject(
+          loaded.state,
+          loaded.path || null,
+          displayName,
+          loaded.figures_meta || null
+        );
         showToast(t("toast.projectLoaded", { name: displayName }), "success");
       } catch (err) {
         showToast(err?.message || t("common.error"), "error");
@@ -1348,6 +1516,46 @@ async function initApp() {
     }
 
     if (state.activeView === "write") {
+      if (lastDropInEditorPanel && typeof api.attach_figure_base64 === "function") {
+        const figFiles = files.filter((f) =>
+          DND_IMAGE_EXTS.has(getFileExtension(f.name))
+        );
+        if (figFiles.length > 0) {
+          for (const figFile of figFiles) {
+            if (!checkSize(figFile)) continue;
+            try {
+              const b64 = await readFileAsBase64(figFile);
+              const res = await api.attach_figure_base64(figFile.name, b64);
+              if (!res?.ok) {
+                showToast(res?.error || t("common.error"), "error");
+              } else {
+                state.figures = Array.isArray(res.figures) ? res.figures : [];
+                renderFiguresStrip();
+                if (res.figure?.id) {
+                  editor.insertBlockSnippet(`[img:${res.figure.id}|largura=75%]`);
+                  markDirty();
+                  showToast(
+                    t("toast.figureAttached", {
+                      id: res.figure.id,
+                      name: res.figure.name || res.figure.id,
+                    }),
+                    "success"
+                  );
+                }
+              }
+            } catch (err) {
+              showToast(err?.message || t("common.error"), "error");
+            }
+          }
+          const others = files.filter(
+            (f) => !DND_IMAGE_EXTS.has(getFileExtension(f.name))
+          );
+          for (const bad of others) {
+            showToast(t("dnd.unsupportedFormat", { name: bad.name }), "warning");
+          }
+          return;
+        }
+      }
       const paperFiles = files.filter((f) => DND_MEDIA_EXTS.has(getFileExtension(f.name)));
       const unsupported = files.filter(
         (f) => !DND_MEDIA_EXTS.has(getFileExtension(f.name))
@@ -1383,6 +1591,7 @@ async function initApp() {
   let pendingDrop = null;
   let lastHandledDrop = null;
   let nextDropId = 0;
+  let lastDropInEditorPanel = false;
 
   function computeDropSignature(items) {
     const names = (Array.isArray(items) ? items : [])
@@ -1490,6 +1699,9 @@ async function initApp() {
   window.addEventListener("drop", (e) => {
     const files = Array.from(e.dataTransfer?.files || []);
     const hasFileDrag = files.length > 0 || isFileDragEvent(e);
+    lastDropInEditorPanel = Boolean(
+      writeEditorPanel && e.target && writeEditorPanel.contains(e.target)
+    );
     hideDropOverlay();
     if (!hasFileDrag) return;
 
@@ -1568,6 +1780,9 @@ async function initApp() {
   btnOpenProject.addEventListener("click", handleOpenProject);
   btnSaveProject.addEventListener("click", handleSaveProject);
   btnExportPdf.addEventListener("click", handleExportPdf);
+  if (btnInsertFigure) {
+    btnInsertFigure.addEventListener("click", handleInsertFigureClick);
+  }
 
   langButtons.forEach((btn) => {
     btn.addEventListener("click", () => applyLanguage(btn.dataset.lang));

@@ -143,6 +143,39 @@
                 </div>
 
                 <div class="toolbar-row">
+                  <span class="toolbar-label" data-i18n="write.highlightLabel">Marca-texto:</span>
+                  <div class="hl-group" role="group">
+                    <button class="hl-chip" type="button" data-hl="amarelo" title="Amarelo" data-i18n-title="write.hlYellow" aria-label="Amarelo" data-i18n-aria-label="write.hlYellow">
+                      <span class="hl-dot" style="background: #FFF176;"></span>
+                    </button>
+                    <button class="hl-chip" type="button" data-hl="verde" title="Verde" data-i18n-title="write.hlGreen" aria-label="Verde" data-i18n-aria-label="write.hlGreen">
+                      <span class="hl-dot" style="background: #B9F6CA;"></span>
+                    </button>
+                    <button class="hl-chip" type="button" data-hl="rosa" title="Rosa" data-i18n-title="write.hlPink" aria-label="Rosa" data-i18n-aria-label="write.hlPink">
+                      <span class="hl-dot" style="background: #F8BBD0;"></span>
+                    </button>
+                    <button class="hl-chip" type="button" data-hl="azul" title="Azul" data-i18n-title="write.hlBlue" aria-label="Azul" data-i18n-aria-label="write.hlBlue">
+                      <span class="hl-dot" style="background: #B3E5FC;"></span>
+                    </button>
+                  </div>
+
+                  <span class="toolbar-sep" aria-hidden="true"></span>
+
+                  <button id="btn-format-underline" class="format-chip" type="button" data-wrap="u" title="Sublinhado ondulado à mão ([u]...[/u])" data-i18n-title="write.formatUnderlineTitle">
+                    <span class="format-u-preview">U</span>
+                    <span data-i18n="write.formatUnderline">Sublinhar</span>
+                  </button>
+                  <button id="btn-format-strike" class="format-chip" type="button" data-wrap="s" title="Rasura manual discreta ([s]...[/s])" data-i18n-title="write.formatStrikeTitle">
+                    <span class="format-s-preview">S</span>
+                    <span data-i18n="write.formatStrike">Rasura</span>
+                  </button>
+
+                  <span class="toolbar-sep" aria-hidden="true"></span>
+
+                  <button id="btn-insert-figure" class="format-chip format-chip-figure" type="button" title="Anexar imagem e inserir [img:ID|largura=75%]" data-i18n-title="write.insertFigureTitle" data-i18n="write.insertFigure">+ Figura</button>
+                </div>
+
+                <div class="toolbar-row">
                   <span class="toolbar-label">LaTeX:</span>
                   <button class="latex-chip" type="button" data-latex="frac" data-i18n="write.latexFrac">Fração</button>
                   <button class="latex-chip" type="button" data-latex="int" data-i18n="write.latexInt">Integral</button>
@@ -150,6 +183,11 @@
                   <button class="latex-chip" type="button" data-latex="vec" data-i18n="write.latexVec">Vetor</button>
                   <button class="latex-chip" type="button" data-latex="block" data-i18n="write.latexBlock">Bloco $$</button>
                 </div>
+              </div>
+
+              <div id="figures-strip" class="figures-strip is-hidden" aria-label="Figuras anexadas">
+                <span class="toolbar-label" data-i18n="write.figuresLabel">Figuras:</span>
+                <div id="figures-list" class="figures-list"></div>
               </div>
 
               <div

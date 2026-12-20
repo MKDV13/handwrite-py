@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 import re
 from pathlib import Path
 from typing import Any
+
+from handwrite.markup import (
+    FIGURE_MAX_BYTES,
+    MAX_PROJECT_FIGURES,
+    decode_figure_base64,
+    open_validated_figure_bytes,
+    validate_figure_id,
+)
 
 PROJECT_SCHEMA_VERSION = "1.0"
 
@@ -27,6 +36,7 @@ DEFAULT_PROJECT_STATE: dict[str, Any] = {
     "centralizar_equacoes": True,
     "pular_primeira_linha": False,
     "seed": None,
+    "figures": [],
 }
 
 _AI_PUNCT_LATEX_DICT = {
@@ -273,6 +283,44 @@ def _proteger_trechos_latex(texto: str) -> tuple[str, list[str]]:
     return "".join(out), placeholders
 
 
+_NOTEBOOK_TAG_PROTECT_RE = re.compile(
+    r"(?im)^[ \t]*\[img:[^\n\]]+\][ \t]*$"
+    r"|\[/?(?:cor|color|hl|u|s)(?:=[^\n\]]*)?\]"
+)
+
+
+def _proteger_tags_caderno(texto: str) -> tuple[str, list[str]]:
+    """Protege linhas [img:...] e tags inline ([cor], [hl], [u], [s]) na higienizacao."""
+    placeholders: list[str] = []
+
+    def _sub(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        # So protege tags com formato conhecido para nao mascarar texto arbitrario
+        low = raw.strip().lower()
+        if low.startswith("[img:"):
+            pass
+        elif low.startswith("[/"):
+            inner = low[2:-1]
+            if inner not in ("cor", "color", "hl", "u", "s"):
+                return raw
+        else:
+            inner = low[1:-1]
+            name = inner.split("=", 1)[0]
+            has_eq = "=" in inner
+            if name in ("u", "s") and has_eq:
+                return raw
+            if name in ("cor", "color") and not has_eq:
+                return raw
+            if name not in ("cor", "color", "hl", "u", "s"):
+                return raw
+        idx = len(placeholders)
+        placeholders.append(raw)
+        return f"\uE0F0T{idx}\uE0F1"
+
+    protegido = _NOTEBOOK_TAG_PROTECT_RE.sub(_sub, texto)
+    return protegido, placeholders
+
+
 def limpar_texto_ia(
     texto: str,
     preservar_latex: bool = False,
@@ -290,6 +338,8 @@ def limpar_texto_ia(
     latex_placeholders: list[str] = []
     if preservar_latex:
         texto, latex_placeholders = _proteger_trechos_latex(texto)
+
+    texto, tag_placeholders = _proteger_tags_caderno(texto)
 
     # Remove marcacoes de link Markdown antes de expandir \sqrt[n]{x} em sqrt[n](x)
     texto = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", texto)
@@ -361,6 +411,10 @@ def limpar_texto_ia(
     texto = "\n".join(linhas_limpas)
     texto = re.sub(r"\n{3,}", "\n\n", texto)
 
+    if tag_placeholders:
+        for idx, original in enumerate(tag_placeholders):
+            texto = texto.replace(f"\uE0F0T{idx}\uE0F1", original)
+
     if latex_placeholders:
         for idx, original in enumerate(latex_placeholders):
             texto = texto.replace(f"\uE0F0M{idx}\uE0F1", original)
@@ -415,6 +469,64 @@ def _normalizar_micro_variacao(value: Any) -> float:
     if not math.isfinite(num):
         return default
     return max(0.0, min(1.0, num))
+
+
+def _normalizar_figuras(raw_figures: Any) -> list[dict[str, Any]]:
+    """Valida e normaliza a lista de figuras embutidas em base64 no projeto .hwpy."""
+    if raw_figures is None:
+        return []
+
+    if isinstance(raw_figures, dict):
+        itens = []
+        for fig_id, entry in raw_figures.items():
+            if not isinstance(entry, dict):
+                raise ValueError(f"Entrada de figura invalida para id {fig_id!r}.")
+            merged = dict(entry)
+            merged.setdefault("id", fig_id)
+            itens.append(merged)
+    elif isinstance(raw_figures, (list, tuple)):
+        itens = list(raw_figures)
+    else:
+        raise ValueError("'figures' deve ser uma lista ou mapa de figuras.")
+
+    if len(itens) > MAX_PROJECT_FIGURES:
+        raise ValueError(
+            f"Quantidade de figuras excede o limite de {MAX_PROJECT_FIGURES} por projeto."
+        )
+
+    normalizadas: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for entry in itens:
+        if not isinstance(entry, dict):
+            raise ValueError("Cada figura deve ser um objeto JSON.")
+        fig_id = validate_figure_id(str(entry.get("id") or ""))
+        if fig_id in seen_ids:
+            raise ValueError(f"ID de figura duplicado no projeto: {fig_id!r}")
+        seen_ids.add(fig_id)
+
+        b64_raw = entry.get("data_b64") or entry.get("content_b64")
+        raw_bytes = decode_figure_base64(str(b64_raw or ""), max_bytes=FIGURE_MAX_BYTES)
+        img, mime = open_validated_figure_bytes(raw_bytes, max_bytes=FIGURE_MAX_BYTES)
+        try:
+            width, height = img.size
+        finally:
+            img.close()
+
+        clean_b64 = base64.b64encode(raw_bytes).decode("ascii")
+        raw_name = str(entry.get("name") or fig_id).replace("\\", "/")
+        safe_name = Path(raw_name).name.strip() or fig_id
+
+        normalizadas.append(
+            {
+                "id": fig_id,
+                "name": safe_name,
+                "mime": mime,
+                "width": int(width),
+                "height": int(height),
+                "data_b64": clean_b64,
+            }
+        )
+    return normalizadas
 
 
 def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
@@ -489,6 +601,7 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
             )
         ),
         "seed": seed,
+        "figures": _normalizar_figuras(state.get("figures")),
     }
 
 

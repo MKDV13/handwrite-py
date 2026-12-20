@@ -42,6 +42,12 @@ from handwrite.extractor import (
     retificar_pagina,
     validar_layout,
 )
+from handwrite.markup import (
+    MAX_PROJECT_FIGURES,
+    decode_figure_base64,
+    open_validated_figure_bytes,
+    validate_figure_id,
+)
 from handwrite.profiles import (
     _is_readonly_profile,
     _resolve_package_root,
@@ -311,6 +317,7 @@ def _allowed_exts_for_drop_kind(kind: str) -> tuple[str, frozenset[str]]:
         "scan": DROP_SCAN_EXTS,
         "layout": DROP_LAYOUT_EXTS,
         "paper": DROP_PAPER_EXTS,
+        "figure": DROP_IMAGE_EXTS,
     }
     if kind_norm not in mapping:
         raise ValueError(f"Tipo de destino invalido para drag-and-drop: {kind!r}")
@@ -457,6 +464,7 @@ class HandwriteBridge:
 
         self._window = window
         self._native_drop_enabled: bool = False
+        self._figures: dict[str, dict[str, Any]] = {}
         self._drop_temp_dir: Path | None = None
         self._drop_temp_finalizer: weakref.finalize | None = None
         self._drop_batches_by_kind: dict[str, list[Path]] = {"scan": [], "layout": []}
@@ -751,7 +759,263 @@ class HandwriteBridge:
                     DEFAULT_PROJECT_STATE["pular_primeira_linha"],
                 )
             ),
+            "figuras": self._resolve_render_figures(payload),
         }
+
+    # ------------------------------------------------------------------
+    # Figuras anexadas a sessao / projeto .hwpy
+    # ------------------------------------------------------------------
+    def _next_figure_id(self) -> str:
+        idx = 1
+        while f"fig{idx}" in self._figures:
+            idx += 1
+        return f"fig{idx}"
+
+    @staticmethod
+    def _make_figure_thumb(img: Image.Image) -> str:
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            rgba = img.convert("RGBA")
+            bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+            thumb = Image.alpha_composite(bg, rgba).convert("RGB")
+            rgba.close()
+            bg.close()
+        else:
+            thumb = img.convert("RGB")
+        try:
+            thumb.thumbnail((120, 120), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            thumb.save(buf, format="PNG", optimize=True)
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            return f"data:image/png;base64,{b64}"
+        finally:
+            thumb.close()
+
+    @staticmethod
+    def _figure_meta(entry: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": str(entry["id"]),
+            "name": str(entry["name"]),
+            "mime": str(entry["mime"]),
+            "width": int(entry["width"]),
+            "height": int(entry["height"]),
+            "thumb_data_url": str(entry.get("thumb_data_url") or ""),
+        }
+
+    def _list_figures_meta(self) -> list[dict[str, Any]]:
+        return [self._figure_meta(entry) for entry in self._figures.values()]
+
+    def _build_figure_entry(
+        self,
+        raw_bytes: bytes,
+        filename: str,
+        figure_id: str | None = None,
+    ) -> dict[str, Any]:
+        safe_name = _sanitize_dropped_filename(filename)
+        ext = Path(safe_name).suffix.lower()
+        if ext not in DROP_IMAGE_EXTS:
+            raise ValueError(
+                f"Extensao de figura nao suportada ({ext or 'sem extensao'}): {safe_name}"
+            )
+        fig_id = (
+            validate_figure_id(figure_id)
+            if figure_id is not None and str(figure_id).strip()
+            else self._next_figure_id()
+        )
+        if fig_id not in self._figures and len(self._figures) >= MAX_PROJECT_FIGURES:
+            raise ValueError(
+                f"Limite maximo de {MAX_PROJECT_FIGURES} figuras por projeto atingido."
+            )
+        img, mime = open_validated_figure_bytes(raw_bytes, max_bytes=DROP_MAX_FILE_BYTES)
+        try:
+            width, height = img.size
+            thumb_url = self._make_figure_thumb(img)
+        finally:
+            img.close()
+        return {
+            "id": fig_id,
+            "name": safe_name,
+            "mime": mime,
+            "width": int(width),
+            "height": int(height),
+            "data_b64": base64.b64encode(raw_bytes).decode("ascii"),
+            "thumb_data_url": thumb_url,
+        }
+
+    def _set_session_figures(self, raw_figures: Any) -> None:
+        novas: dict[str, dict[str, Any]] = {}
+        if isinstance(raw_figures, list):
+            for entry in raw_figures:
+                if not isinstance(entry, dict):
+                    continue
+                fig_id = validate_figure_id(str(entry.get("id") or ""))
+                b64 = str(entry.get("data_b64") or entry.get("content_b64") or "")
+                raw_bytes = decode_figure_base64(b64, max_bytes=DROP_MAX_FILE_BYTES)
+                img, mime = open_validated_figure_bytes(
+                    raw_bytes, max_bytes=DROP_MAX_FILE_BYTES
+                )
+                try:
+                    width, height = img.size
+                    thumb_url = self._make_figure_thumb(img)
+                finally:
+                    img.close()
+                novas[fig_id] = {
+                    "id": fig_id,
+                    "name": str(entry.get("name") or fig_id),
+                    "mime": mime,
+                    "width": int(width),
+                    "height": int(height),
+                    "data_b64": base64.b64encode(raw_bytes).decode("ascii"),
+                    "thumb_data_url": thumb_url,
+                }
+        self._figures = novas
+
+    def _resolve_render_figures(self, payload: dict[str, Any]) -> dict[str, Any]:
+        merged: dict[str, Any] = dict(self._figures)
+        raw = payload.get("figures")
+        if raw is None:
+            raw = payload.get("figuras")
+        if not raw:
+            return merged
+        if isinstance(raw, dict):
+            for raw_id, value in raw.items():
+                safe_id = validate_figure_id(str(raw_id))
+                if isinstance(value, dict) and not (
+                    value.get("data_b64") or value.get("content_b64")
+                ):
+                    continue
+                merged[safe_id] = value
+        elif isinstance(raw, (list, tuple)):
+            for entry in raw:
+                if not isinstance(entry, dict):
+                    continue
+                safe_id = validate_figure_id(str(entry.get("id") or ""))
+                if not (entry.get("data_b64") or entry.get("content_b64")):
+                    continue
+                merged[safe_id] = entry
+        else:
+            raise ValueError("'figures' deve ser uma lista ou dicionario.")
+        return merged
+
+    def pick_figure_file(self) -> dict[str, Any]:
+        """Abre dialogo nativo para selecionar imagem de figura."""
+        try:
+            escolhido = self._open_file_dialog(
+                "open",
+                allow_multiple=False,
+                file_types=(
+                    "Imagens (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff)",
+                ),
+                directory=str(self._base_dir),
+            )
+            path = _extract_single_path(escolhido)
+            return _ok({"path": path, "cancelled": path is None})
+        except Exception as exc:
+            return _err(exc, {"path": None})
+
+    def attach_figure(
+        self,
+        path: str | None = None,
+        figure_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Anexa uma figura via caminho fornecido ou dialogo nativo do pywebview."""
+        try:
+            origem_str = path
+            if not origem_str:
+                if self._get_active_window() is not None:
+                    pick = self.pick_figure_file()
+                    if not pick.get("ok"):
+                        return _err(
+                            pick.get("error") or "Falha ao abrir dialogo.",
+                            {"figure": None, "figures": self._list_figures_meta()},
+                        )
+                    if pick.get("cancelled") or not pick.get("path"):
+                        return {
+                            "ok": False,
+                            "cancelled": True,
+                            "error": None,
+                            "figure": None,
+                            "figures": self._list_figures_meta(),
+                        }
+                    origem_str = str(pick["path"])
+                else:
+                    return {
+                        "ok": False,
+                        "cancelled": True,
+                        "error": None,
+                        "figure": None,
+                        "figures": self._list_figures_meta(),
+                    }
+
+            src = Path(origem_str)
+            if not src.is_file():
+                raise FileNotFoundError(f"Arquivo de figura nao encontrado: {src}")
+            if src.suffix.lower() not in DROP_IMAGE_EXTS:
+                raise ValueError(
+                    f"Extensao de figura nao suportada ({src.suffix or 'sem extensao'}): {src.name}"
+                )
+            if src.stat().st_size > DROP_MAX_FILE_BYTES:
+                max_mb = max(1, DROP_MAX_FILE_BYTES // (1024 * 1024))
+                raise ValueError(f"Figura excede o limite de {max_mb} MB.")
+
+            entry = self._build_figure_entry(
+                src.read_bytes(), src.name, figure_id=figure_id
+            )
+            self._figures[entry["id"]] = entry
+            return _ok(
+                {
+                    "figure": self._figure_meta(entry),
+                    "figures": self._list_figures_meta(),
+                }
+            )
+        except Exception as exc:
+            return _err(exc, {"figure": None, "figures": self._list_figures_meta()})
+
+    def attach_figure_base64(
+        self,
+        filename: str,
+        content_b64: str,
+        figure_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Anexa figura enviada em base64 (drag-and-drop fallback / integracao)."""
+        try:
+            raw = _decode_dropped_base64(content_b64, max_bytes=DROP_MAX_FILE_BYTES)
+            entry = self._build_figure_entry(raw, filename, figure_id=figure_id)
+            self._figures[entry["id"]] = entry
+            return _ok(
+                {
+                    "figure": self._figure_meta(entry),
+                    "figures": self._list_figures_meta(),
+                }
+            )
+        except Exception as exc:
+            return _err(exc, {"figure": None, "figures": self._list_figures_meta()})
+
+    def list_figures(self) -> dict[str, Any]:
+        """Lista metadados e miniaturas das figuras anexadas na sessao."""
+        try:
+            return _ok({"figures": self._list_figures_meta()})
+        except Exception as exc:
+            return _err(exc, {"figures": []})
+
+    def remove_figure(self, figure_id: str) -> dict[str, Any]:
+        """Remove uma figura anexada pelo seu ID seguro."""
+        try:
+            safe_id = validate_figure_id(figure_id)
+            removed = self._figures.pop(safe_id, None) is not None
+            return _ok(
+                {
+                    "removed": removed,
+                    "id": safe_id,
+                    "figures": self._list_figures_meta(),
+                }
+            )
+        except Exception as exc:
+            return _err(exc, {"removed": False, "figures": self._list_figures_meta()})
+
+    def clear_figures(self) -> dict[str, Any]:
+        """Remove todas as figuras anexadas da sessao atual."""
+        self._figures.clear()
+        return _ok({"figures": []})
 
     # ------------------------------------------------------------------
     # Preferencias de interface e estado inicial
@@ -1126,6 +1390,42 @@ class HandwriteBridge:
                 state_to_save["profile"] = self._normalize_profile_id(
                     state_to_save.get("profile")
                 )
+                raw_figs = state_to_save.get("figures")
+                if raw_figs is None:
+                    state_to_save["figures"] = [
+                        {
+                            k: v
+                            for k, v in entry.items()
+                            if k != "thumb_data_url"
+                        }
+                        for entry in self._figures.values()
+                    ]
+                elif isinstance(raw_figs, list):
+                    hydrated: list[Any] = []
+                    for item in raw_figs:
+                        if isinstance(item, dict) and (
+                            item.get("data_b64") or item.get("content_b64")
+                        ):
+                            hydrated.append(item)
+                        elif isinstance(item, dict) and str(item.get("id") or "") in self._figures:
+                            hydrated.append(
+                                {
+                                    k: v
+                                    for k, v in self._figures[str(item["id"])].items()
+                                    if k != "thumb_data_url"
+                                }
+                            )
+                        elif isinstance(item, str) and item in self._figures:
+                            hydrated.append(
+                                {
+                                    k: v
+                                    for k, v in self._figures[item].items()
+                                    if k != "thumb_data_url"
+                                }
+                            )
+                        else:
+                            hydrated.append(item)
+                    state_to_save["figures"] = hydrated
             else:
                 state_to_save = state
 
@@ -1152,12 +1452,14 @@ class HandwriteBridge:
                     raise ValueError("Informe o caminho do projeto .hwpy.")
 
             state = load_project(origem_str)
+            self._set_session_figures(state.get("figures", []))
             raw_profile = str(state.get("profile") or "").strip()
             matched = self._match_available_profile(raw_profile) if raw_profile else None
             return _ok(
                 {
                     "path": str(Path(origem_str)),
                     "state": state,
+                    "figures_meta": self._list_figures_meta(),
                     "resolved_profile": matched["caminho"] if matched else None,
                     "resolved_profile_id": matched["id"] if matched else None,
                     "profile_missing": bool(raw_profile and matched is None),
@@ -1836,12 +2138,14 @@ class HandwriteBridge:
                 state = load_project(tmp_file)
 
             raw_profile = str(state.get("profile") or "").strip()
+            self._set_session_figures(state.get("figures", []))
             matched = self._match_available_profile(raw_profile) if raw_profile else None
             return _ok(
                 {
                     "path": None,
                     "display_name": safe_name,
                     "state": state,
+                    "figures_meta": self._list_figures_meta(),
                     "resolved_profile": matched["caminho"] if matched else None,
                     "resolved_profile_id": matched["id"] if matched else None,
                     "profile_missing": bool(raw_profile and matched is None),

@@ -14,7 +14,7 @@ from typing import Any
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen.canvas import Canvas
 
@@ -31,6 +31,19 @@ from handwrite.latex import (
     _eh_escapado_stream,
     _ler_colchetes_opcional,
     tokenizar_latex_paragrafo,
+)
+from handwrite.markup import (
+    DEFAULT_SPAN_STYLE,
+    ImageBlock,
+    SpanStyle,
+    StyledChar,
+    apply_style_to_render_item,
+    load_figure_image_from_value,
+    parse_image_block_line,
+    parse_inline_spans,
+    resolve_figure_in_dir,
+    split_styled_runs,
+    validate_figure_id,
 )
 from handwrite.paper import (
     ESCALA_PAUTA_REF,
@@ -191,6 +204,464 @@ def _carregar_glifos(
         if lista:
             cache[ch] = lista
     return meta, cache
+
+
+def _compor_multiply_patch(
+    pagina: Image.Image,
+    patch_rgb_u8: np.ndarray,
+    patch_alpha_u8: np.ndarray | int,
+    dest_x: int,
+    dest_y: int,
+    *,
+    modo_escaneado: bool = False,
+) -> None:
+    """Compoe patch RGB em modo multiply respeitando os limites da pagina."""
+    pw, ph = pagina.size
+    gh, gw = patch_rgb_u8.shape[:2]
+
+    x0 = max(0, dest_x)
+    y0 = max(0, dest_y)
+    x1 = min(pw, dest_x + gw)
+    y1 = min(ph, dest_y + gh)
+    if x0 >= x1 or y0 >= y1:
+        return
+
+    sx0 = x0 - dest_x
+    sy0 = y0 - dest_y
+    sx1 = x1 - dest_x
+    sy1 = y1 - dest_y
+
+    src_rgb = patch_rgb_u8[sy0:sy1, sx0:sx1, :3].astype(np.float32) / 255.0
+    if isinstance(patch_alpha_u8, np.ndarray):
+        src_a = patch_alpha_u8[sy0:sy1, sx0:sx1].astype(np.float32) / 255.0
+        if src_a.ndim == 2:
+            src_a = src_a[:, :, None]
+    else:
+        src_a = np.full(
+            (y1 - y0, x1 - x0, 1),
+            max(0.0, min(255.0, float(patch_alpha_u8))) / 255.0,
+            dtype=np.float32,
+        )
+
+    bg_crop = pagina.crop((x0, y0, x1, y1))
+    bg_arr = np.asarray(bg_crop, dtype=np.float32) / 255.0
+    bg_rgb = bg_arr[:, :, :3]
+    bg_a = bg_arr[:, :, 3:4]
+
+    if modo_escaneado:
+        abs_bg = bg_a * (1.0 - bg_rgb)
+        abs_src = src_a * (1.0 - src_rgb)
+        transmittance = (1.0 - abs_bg) * (1.0 - abs_src)
+        abs_out = np.clip(1.0 - transmittance, 0.0, 1.0)
+        out_a = abs_out.max(axis=2, keepdims=True)
+        safe_a = np.where(out_a > 1e-6, out_a, 1.0)
+        out_rgb = np.where(out_a > 1e-6, 1.0 - (abs_out / safe_a), 1.0)
+        out_rgba = np.concatenate(
+            [np.clip(out_rgb, 0.0, 1.0), np.clip(out_a, 0.0, 1.0)], axis=2
+        )
+    else:
+        out_rgb = bg_rgb * (1.0 - src_a * (1.0 - src_rgb))
+        out_a = np.ones((y1 - y0, x1 - x0, 1), dtype=np.float32)
+        out_rgba = np.concatenate([np.clip(out_rgb, 0.0, 1.0), out_a], axis=2)
+
+    out_u8 = np.clip(np.rint(out_rgba * 255.0), 0, 255).astype(np.uint8)
+    pagina.paste(Image.fromarray(out_u8, mode="RGBA"), (x0, y0))
+
+
+def _preparar_figura_para_multiply(im: Image.Image) -> Image.Image:
+    """Achata alfa sobre branco e clareia suavemente fundos quase-brancos."""
+    if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+        rgba = im.convert("RGBA")
+        fundo_branco = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+        flat = Image.alpha_composite(fundo_branco, rgba).convert("RGB")
+        rgba.close()
+        fundo_branco.close()
+    else:
+        flat = im.convert("RGB")
+
+    arr = np.asarray(flat, dtype=np.float32)
+    flat.close()
+    min_ch = arr.min(axis=2)
+    max_ch = arr.max(axis=2)
+    chroma = max_ch - min_ch
+    # Clareamento suave somente para pixels quase-brancos e neutros (fundo de grafico/scan)
+    t_lum = np.clip((min_ch - 226.0) / 24.0, 0.0, 1.0)
+    t_neutral = np.clip((22.0 - chroma) / 14.0, 0.0, 1.0)
+    whiten = (t_lum * t_neutral)[:, :, None]
+    out = arr + (255.0 - arr) * whiten
+    return Image.fromarray(np.clip(np.rint(out), 0, 255).astype(np.uint8), mode="RGB")
+
+
+def _criar_patch_marca_texto(
+    largura_util: float,
+    altura_banda: float,
+    hl_rgb: tuple[int, int, int],
+    escala: float,
+    rng: random.Random,
+    *,
+    ritmo_humano: bool = True,
+) -> tuple[np.ndarray, np.ndarray, float, float]:
+    """Cria patch RGB/alfa organico de marca-texto com pontas chanfradas."""
+    pad_x = max(8, int(round(14.0 * escala)))
+    pad_y = max(4, int(round(5.0 * escala)))
+    body_w = max(8, int(math.ceil(largura_util)))
+    body_h = max(14, int(math.ceil(altura_banda)))
+    total_w = body_w + 2 * pad_x
+    total_h = body_h + 2 * pad_y
+
+    xs = np.arange(total_w, dtype=np.float32)
+    ys = np.arange(total_h, dtype=np.float32)[:, None]
+
+    if ritmo_humano:
+        fase_top = rng.uniform(0.0, math.tau)
+        fase_bot = rng.uniform(0.0, math.tau)
+        freq = rng.uniform(0.025, 0.055)
+        amp_edge = min(2.2, 2.6 * escala)
+        inclinacao = rng.uniform(-1.0, 1.0) * min(1.8, 2.0 * escala)
+        t_norm = xs / max(1.0, float(total_w - 1))
+        wave_top = amp_edge * np.sin(xs * freq + fase_top) + (t_norm - 0.5) * inclinacao
+        wave_bot = amp_edge * np.sin(xs * (freq * 1.15) + fase_bot) + (t_norm - 0.5) * inclinacao
+        dens_wave = 0.94 + 0.06 * np.sin(xs * rng.uniform(0.03, 0.07) + fase_top)
+        slant = rng.uniform(0.11, 0.19) * body_h
+    else:
+        wave_top = np.zeros_like(xs)
+        wave_bot = np.zeros_like(xs)
+        dens_wave = np.ones_like(xs)
+        slant = 0.15 * body_h
+
+    y_top = float(pad_y) + wave_top
+    y_bot = float(pad_y + body_h) + wave_bot
+    v_frac = np.clip((ys - float(pad_y)) / max(1.0, float(body_h)), 0.0, 1.0)
+
+    # Pontas levemente chanfradas (tipica ponta biselada de marca-texto)
+    x_left = (pad_x * 0.45) + (1.0 - v_frac) * slant
+    x_right = (total_w - pad_x * 0.45) - v_frac * slant
+
+    cov_y = np.clip(np.minimum(ys - y_top[None, :], y_bot[None, :] - ys) + 0.8, 0.0, 1.0)
+    cov_x = np.clip(np.minimum(xs[None, :] - x_left, x_right - xs[None, :]) + 0.8, 0.0, 1.0)
+    base_alpha = 215.0  # translúcido o suficiente para manter pautas visíveis
+    alpha_u8 = np.clip(
+        np.rint(base_alpha * cov_x * cov_y * dens_wave[None, :]),
+        0,
+        255,
+    ).astype(np.uint8)
+
+    rgb_u8 = np.empty((total_h, total_w, 3), dtype=np.uint8)
+    rgb_u8[:, :, 0] = hl_rgb[0]
+    rgb_u8[:, :, 1] = hl_rgb[1]
+    rgb_u8[:, :, 2] = hl_rgb[2]
+    return rgb_u8, alpha_u8, float(-pad_x), float(-pad_y)
+
+
+def _criar_patch_sublinhado(
+    largura_util: float,
+    rgb: tuple[int, int, int],
+    escala: float,
+    rng: random.Random,
+    *,
+    ritmo_humano: bool = True,
+) -> tuple[Image.Image, float, float]:
+    """Cria patch RGBA de sublinhado ondulado desenhado a mao na cor ativa."""
+    span = max(8, int(math.ceil(largura_util)))
+    pad_x = 3
+    largura = span + 2 * pad_x
+    espessura = max(2.2, 0.82 * _espessura_traco(escala))
+    amp = min(4.2, max(2.0, 4.2 * escala))
+    altura_patch = max(14, int(math.ceil((amp + espessura) * 3.0)))
+    cy = altura_patch / 2.0
+
+    xs = np.arange(span, dtype=np.float32)
+    t = xs / max(1.0, float(span - 1))
+    periodo = max(24.0, 46.0 * escala)
+    freq1 = math.tau / periodo
+
+    if ritmo_humano:
+        fase1 = rng.uniform(0.0, math.tau)
+        fase2 = rng.uniform(0.0, math.tau)
+        amp_var = amp * rng.uniform(0.85, 1.22)
+        freq1 *= rng.uniform(0.88, 1.15)
+        inclinacao = rng.uniform(-1.1, 1.1) * min(1.5, escala * 2.0)
+        y_center = (
+            cy
+            + (t - 0.5) * inclinacao
+            + amp_var * np.sin(xs * freq1 + fase1)
+            + (amp * 0.24) * np.sin(xs * (freq1 * 1.9) + fase2)
+        )
+        pressure_curve = 0.88 + 0.12 * np.sin(xs * rng.uniform(0.07, 0.13) + fase2)
+    else:
+        y_center = cy + amp * np.sin(xs * freq1)
+        pressure_curve = np.ones_like(xs)
+
+    taper = (
+        np.minimum(1.0, np.minimum(t / 0.05, (1.0 - t) / 0.05))
+        if span > 18
+        else np.ones_like(t)
+    )
+    half_w = (espessura * 0.5) * (0.85 + 0.15 * taper)
+    ys = np.arange(altura_patch, dtype=np.float32)[:, None]
+    dist = np.abs(ys - y_center[None, :])
+    cov = np.clip(half_w[None, :] + 0.65 - dist, 0.0, 1.0)
+    alpha_span = np.clip(
+        np.rint(235.0 * cov * pressure_curve[None, :] * (0.82 + 0.18 * taper[None, :])),
+        0,
+        255,
+    ).astype(np.uint8)
+
+    rgba = np.zeros((altura_patch, largura, 4), dtype=np.uint8)
+    rgba[:, :, 0] = rgb[0]
+    rgba[:, :, 1] = rgb[1]
+    rgba[:, :, 2] = rgb[2]
+    rgba[:, pad_x : pad_x + span, 3] = alpha_span
+    return Image.fromarray(rgba, mode="RGBA"), float(-pad_x), float(-cy)
+
+
+def _criar_patch_rasura(
+    largura_util: float,
+    rgb: tuple[int, int, int],
+    escala: float,
+    rng: random.Random,
+    *,
+    ritmo_humano: bool = True,
+) -> tuple[Image.Image, float, float]:
+    """Cria patch RGBA de rasura horizontal discreta na altura media da palavra."""
+    pad_x = max(4, int(round(8.0 * escala)))
+    span = max(8, int(math.ceil(largura_util)) + 2 * pad_x)
+    espessura = max(2.4, 0.90 * _espessura_traco(escala))
+    altura_patch = max(16, int(math.ceil(espessura * 5.0)))
+    cy = altura_patch / 2.0
+
+    xs = np.arange(span, dtype=np.float32)
+    t = xs / max(1.0, float(span - 1))
+
+    if ritmo_humano:
+        inclinacao = rng.uniform(-2.4, 2.4) * min(1.4, max(0.7, escala * 1.6))
+        fase1 = rng.uniform(0.0, math.tau)
+        amp1 = min(1.8, 2.2 * escala)
+        y_center = (
+            cy
+            + (t - 0.5) * inclinacao
+            + amp1 * np.sin(xs * rng.uniform(0.025, 0.055) + fase1)
+        )
+        pressure_curve = 0.88 + 0.12 * np.sin(xs * 0.09 + fase1)
+    else:
+        y_center = np.full_like(xs, cy)
+        pressure_curve = np.ones_like(xs)
+
+    taper = (
+        np.minimum(1.0, np.minimum(t / 0.07, (1.0 - t) / 0.07))
+        if span > 20
+        else np.ones_like(t)
+    )
+    half_w = (espessura * 0.5) * (0.80 + 0.20 * taper)
+    ys = np.arange(altura_patch, dtype=np.float32)[:, None]
+    dist = np.abs(ys - y_center[None, :])
+    cov = np.clip(half_w[None, :] + 0.65 - dist, 0.0, 1.0)
+    alpha_span = np.clip(
+        np.rint(238.0 * cov * pressure_curve[None, :] * (0.76 + 0.24 * taper[None, :])),
+        0,
+        255,
+    ).astype(np.uint8)
+
+    rgba = np.zeros((altura_patch, span, 4), dtype=np.uint8)
+    rgba[:, :, 0] = rgb[0]
+    rgba[:, :, 1] = rgb[1]
+    rgba[:, :, 2] = rgb[2]
+    rgba[:, :, 3] = alpha_span
+    return Image.fromarray(rgba, mode="RGBA"), float(-pad_x), float(-cy)
+
+
+def _normalizar_mapa_figuras(
+    figuras: dict[str, Any] | list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """Normaliza mapa/lista de figuras validando IDs seguros."""
+    if not figuras:
+        return {}
+    out: dict[str, Any] = {}
+    if isinstance(figuras, dict):
+        for raw_id, value in figuras.items():
+            safe_id = validate_figure_id(str(raw_id))
+            out[safe_id] = value
+    elif isinstance(figuras, (list, tuple)):
+        for entry in figuras:
+            if not isinstance(entry, dict):
+                raise ValueError("Cada figura em 'figuras' deve ser um dicionario.")
+            safe_id = validate_figure_id(str(entry.get("id") or ""))
+            out[safe_id] = entry
+    else:
+        raise ValueError("'figuras' deve ser um dicionario ou lista de figuras.")
+    return out
+
+
+def _carregar_imagem_figura(
+    image_id: str,
+    figuras_map: dict[str, Any],
+    pasta_imagens: str | Path | None,
+) -> Image.Image | None:
+    """Resolve e carrega figura com seguranca estrita (zero path traversal)."""
+    safe_id = validate_figure_id(image_id)
+    if safe_id in figuras_map:
+        return load_figure_image_from_value(figuras_map[safe_id])
+    if pasta_imagens is not None:
+        img_path = resolve_figure_in_dir(safe_id, pasta_imagens)
+        with Image.open(img_path) as im:
+            transposed = ImageOps.exif_transpose(im)
+            try:
+                copied = transposed.copy()
+                copied.load()
+            finally:
+                if transposed is not im:
+                    transposed.close()
+        return copied
+    warnings.warn(
+        f"Figura ausente: {safe_id!r}. Verifique se ela foi anexada ao projeto ou pasta_imagens.",
+        UserWarning,
+        stacklevel=3,
+    )
+    return None
+
+
+def _tokenizar_styled_chars(
+    styled_line: list[StyledChar],
+    *,
+    bloco: bool,
+    latex: bool,
+) -> list[RenderItem]:
+    """Converte uma linha de StyledChars em RenderItems preservando estilo e LaTeX."""
+    if not styled_line:
+        return []
+    tokens: list[RenderItem] = []
+    for run_items, run_style in split_styled_runs(styled_line):
+        if latex:
+            run_tokens = tokenizar_latex_paragrafo(run_items, bloco=bloco)
+        else:
+            run_tokens = [RenderToken(ch, ch_rgb) for ch, ch_rgb in run_items]
+        if run_style != DEFAULT_SPAN_STYLE:
+            run_tokens = [
+                apply_style_to_render_item(tok, run_style) for tok in run_tokens
+            ]
+        tokens.extend(run_tokens)
+    return tokens
+
+
+def _preparar_blocos_documento(
+    texto: str | list[tuple[str, str]],
+    cor_padrao: str,
+    segmentos: list[tuple[str, str]] | None = None,
+    *,
+    latex: bool = True,
+) -> list[tuple[str, Any]]:
+    """Converte texto/segmentos em itens ('paragraph'|'equation'|'image', payload)."""
+    default_rgb = parse_hex_color(cor_padrao)
+    raw_blocks = _normalizar_segmentos_em_blocos(
+        texto, cor_padrao, segmentos, latex=latex
+    )
+
+    out: list[tuple[str, Any]] = []
+    inline_buf: list[tuple[str, tuple[int, int, int]]] = []
+
+    def _flush_inline() -> None:
+        nonlocal inline_buf
+        if not inline_buf:
+            return
+        styled_stream = parse_inline_spans(inline_buf, latex=latex)
+        linhas_styled: list[list[StyledChar]] = [[]]
+        for sc in styled_stream:
+            if sc.char == "\n":
+                linhas_styled.append([])
+            else:
+                linhas_styled[-1].append(sc)
+        for s_line in linhas_styled:
+            plain_line = "".join(sc.char for sc in s_line)
+            first_rgb = s_line[0].rgb if s_line else default_rgb
+            img_block = parse_image_block_line(plain_line, caption_rgb=first_rgb)
+            if img_block is not None:
+                out.append(("image", img_block))
+            else:
+                out.append(("paragraph", s_line))
+        inline_buf = []
+
+    for eh_bloco, itens_bloco in raw_blocks:
+        if eh_bloco:
+            _flush_inline()
+            styled_eq = parse_inline_spans(itens_bloco, latex=False)
+            out.append(("equation", styled_eq))
+        else:
+            if inline_buf:
+                inline_buf.append(("\n", default_rgb))
+            inline_buf.extend(itens_bloco)
+
+    _flush_inline()
+    return out
+
+
+def _item_style(tok: RenderItem) -> SpanStyle:
+    hl = getattr(tok, "highlight_rgb", None)
+    ul = bool(getattr(tok, "underline", False))
+    st = bool(getattr(tok, "strikethrough", False))
+    if hl is None and not ul and not st:
+        return DEFAULT_SPAN_STYLE
+    return SpanStyle(highlight_rgb=hl, underline=ul, strikethrough=st)
+
+
+def _item_is_blank_space(tok: RenderItem) -> bool:
+    return isinstance(tok, RenderToken) and tok.char in (" ", "\t")
+
+
+def _render_decorations_runs(
+    linha_meta: list[tuple[RenderItem, float, float, list[tuple[Image.Image, float, float]]]],
+    predicate,
+    key_fn,
+) -> list[tuple[Any, float, float, float, float]]:
+    """Agrupa corridas contiguas na linha para desenho de marca-texto/sublinhado/rasura.
+
+    Retorna lista de (key, x0, x1, min_y, max_y) em coordenadas relativas a pagina.
+    """
+    runs: list[tuple[Any, float, float, float, float]] = []
+    cur_group: list[tuple[RenderItem, float, float, list[tuple[Image.Image, float, float]]]] = []
+    cur_key: Any = None
+
+    def _flush() -> None:
+        nonlocal cur_group, cur_key
+        if not cur_group:
+            return
+        start = 0
+        end = len(cur_group)
+        while start < end and _item_is_blank_space(cur_group[start][0]):
+            start += 1
+        while end > start and _item_is_blank_space(cur_group[end - 1][0]):
+            end -= 1
+        if start < end:
+            trimmed = cur_group[start:end]
+            x0 = trimmed[0][1]
+            x1 = trimmed[-1][1] + trimmed[-1][2]
+            min_y_vals: list[float] = []
+            max_y_vals: list[float] = []
+            for _, cx, _, ops in trimmed:
+                for im_op, rx, ry in ops:
+                    x0 = min(x0, cx + rx)
+                    x1 = max(x1, cx + rx + im_op.width)
+                    min_y_vals.append(ry)
+                    max_y_vals.append(ry + im_op.height)
+            min_y = min(min_y_vals) if min_y_vals else 0.0
+            max_y = max(max_y_vals) if max_y_vals else 0.0
+            runs.append((cur_key, x0, x1, min_y, max_y))
+        cur_group = []
+        cur_key = None
+
+    for entry in linha_meta:
+        tok = entry[0]
+        if predicate(tok):
+            k = key_fn(tok)
+            if cur_group and k == cur_key:
+                cur_group.append(entry)
+            else:
+                _flush()
+                cur_key = k
+                cur_group = [entry]
+        else:
+            _flush()
+    _flush()
+    return runs
 
 
 def _compor_glifo(
@@ -722,10 +1193,12 @@ def _quebrar_paragrafo_tokens(
             break
 
     palavras: list[list[RenderItem]] = []
+    separadores: list[RenderToken] = []
     atual: list[RenderItem] = []
     for tok in paragrafo:
         if isinstance(tok, RenderToken) and tok.char == " " and tok.modo == "normal":
             palavras.append(atual)
+            separadores.append(tok)
             atual = []
         else:
             atual.append(tok)
@@ -746,7 +1219,12 @@ def _quebrar_paragrafo_tokens(
         prefixo_espaco = space_w if idx > 0 and linha_atual else 0.0
 
         if linha_atual and (largura_atual + prefixo_espaco + largura_palavra <= limite):
-            linha_atual.append(RenderToken(" ", default_rgb))
+            sep_tok = (
+                separadores[idx - 1]
+                if idx > 0 and (idx - 1) < len(separadores)
+                else RenderToken(" ", default_rgb)
+            )
+            linha_atual.append(sep_tok)
             linha_atual.extend(palavra)
             largura_atual += prefixo_espaco + largura_palavra
             continue
@@ -1078,6 +1556,8 @@ def renderizar_paginas(
     pular_primeira_linha: bool = False,
     info_out: dict[str, Any] | None = None,
     micro_variacao: float = MICRO_VARIACAO_DEFAULT,
+    figuras: dict[str, Any] | list[dict[str, Any]] | None = None,
+    pasta_imagens: str | Path | None = None,
 ) -> tuple[list[Image.Image], list[str]]:
     """Renderiza texto em memoria para uma lista de paginas PIL RGBA."""
     if escala <= 0:
@@ -1173,25 +1653,36 @@ def renderizar_paginas(
         else first_baseline_y
     )
 
-    blocos = _normalizar_segmentos_em_blocos(texto, cor, segmentos, latex=latex)
-    linhas_render: list[tuple[bool, list[RenderItem]]] = []
-    for eh_bloco, itens_bloco in blocos:
+    figuras_map = _normalizar_mapa_figuras(figuras)
+    pasta_imagens_eff = Path(pasta_imagens) if pasta_imagens is not None else None
+
+    blocos_doc = _preparar_blocos_documento(texto, cor, segmentos, latex=latex)
+    linhas_render: list[tuple[str, Any]] = []
+    for kind_bloco, payload_bloco in blocos_doc:
+        if kind_bloco == "image":
+            linhas_render.append(("image", payload_bloco))
+            continue
+
+        eh_bloco = kind_bloco == "equation"
+        styled_bloco: list[StyledChar] = payload_bloco
         recuo_tokens: list[RenderItem] = []
         if not eh_bloco:
             idx_inicio = 0
-            while idx_inicio < len(itens_bloco) and itens_bloco[idx_inicio][0] in (" ", "\t"):
+            while idx_inicio < len(styled_bloco) and styled_bloco[idx_inicio].char in (" ", "\t"):
+                sc_rec = styled_bloco[idx_inicio]
                 recuo_tokens.append(
-                    RenderToken(itens_bloco[idx_inicio][0], itens_bloco[idx_inicio][1])
+                    apply_style_to_render_item(
+                        RenderToken(sc_rec.char, sc_rec.rgb), sc_rec.style
+                    )
                 )
                 idx_inicio += 1
-            itens_corpo = itens_bloco[idx_inicio:]
+            styled_corpo = styled_bloco[idx_inicio:]
         else:
-            itens_corpo = itens_bloco
+            styled_corpo = styled_bloco
 
-        if latex:
-            tokens_p = tokenizar_latex_paragrafo(itens_corpo, bloco=eh_bloco)
-        else:
-            tokens_p = [RenderToken(ch, ch_rgb) for ch, ch_rgb in itens_corpo]
+        tokens_p = _tokenizar_styled_chars(
+            styled_corpo, bloco=eh_bloco, latex=latex
+        )
         for linha_quebrada in _quebrar_paragrafo_tokens(
             tokens_p,
             usable_w,
@@ -1204,7 +1695,7 @@ def renderizar_paginas(
             recuo=recuo_tokens,
             tab_w=recuo_tab_px,
         ):
-            linhas_render.append((eh_bloco, linha_quebrada))
+            linhas_render.append(("equation" if eh_bloco else "text", linha_quebrada))
 
     rng = random.Random(seed)
     ultimo_var_por_char: dict[str, int] = {}
@@ -1778,7 +2269,309 @@ def renderizar_paginas(
     linha_idx = start_linha_idx
     margem_drift = rng.uniform(-3.0, 3.0) * dpi_scale if ritmo_humano else 0.0
 
-    for eh_bloco, linha in linhas_render:
+    def _iniciar_nova_pagina() -> bool:
+        nonlocal baseline_y, linha_idx, margem_drift
+        if max_paginas is not None and len(paginas) >= max_paginas:
+            if info_out is not None:
+                info_out["truncated"] = True
+            return False
+        paginas.append(_nova_pagina())
+        baseline_y = start_baseline_y
+        linha_idx = start_linha_idx
+        margem_drift = rng.uniform(-3.0, 3.0) * dpi_scale if ritmo_humano else 0.0
+        return True
+
+    def _desenhar_linha_com_estilos(
+        pagina_alvo: Image.Image,
+        linha_itens: list[RenderItem],
+        eh_bloco_flag: bool,
+        ref_origin_y_val: float,
+        escala_linha: float,
+        *,
+        forcar_centralizar: bool = False,
+    ) -> None:
+        nonlocal margem_drift
+        if ritmo_humano:
+            margem_drift = max(
+                -6.5 * dpi_scale,
+                min(
+                    6.5 * dpi_scale,
+                    0.65 * margem_drift + rng.uniform(-3.2, 3.2) * dpi_scale,
+                ),
+            )
+            cursor_x_local = margin_left_x + margem_drift
+            wave_amp_local = rng.uniform(1.5, 2.5) * dpi_scale
+            wave_phase_local = rng.uniform(0.0, math.tau)
+            wave_freq_local = rng.uniform(1.0, 2.0) * math.tau / max(400.0, usable_w)
+            pressao_local = [rng.uniform(0.88, 1.0)]
+        else:
+            cursor_x_local = margin_left_x
+            wave_amp_local = 0.0
+            wave_phase_local = 0.0
+            wave_freq_local = 0.0
+            pressao_local = [1.0]
+
+        prev_alto_local = False
+        preparados_local: list[tuple[RenderItem, list[tuple[Image.Image, float, float]], float]] = []
+        for item_tok in linha_itens:
+            i_ops, adv, _, _, _, eh_alto = _preparar_item(
+                item_tok,
+                escala_linha,
+                eh_bloco_flag,
+                pressao_local,
+                prev_alto=prev_alto_local,
+            )
+            preparados_local.append((item_tok, i_ops, adv))
+            prev_alto_local = eh_alto
+
+        if forcar_centralizar or (eh_bloco_flag and centralizar_equacoes):
+            cur_rel = 0.0
+            ink_min: float | None = None
+            ink_max: float | None = None
+            for _, i_ops, adv in preparados_local:
+                for im_op, rx, _ in i_ops:
+                    x0 = cur_rel + rx
+                    x1 = x0 + im_op.width
+                    ink_min = x0 if ink_min is None else min(ink_min, x0)
+                    ink_max = x1 if ink_max is None else max(ink_max, x1)
+                cur_rel += adv
+            if ink_min is None or ink_max is None:
+                ink_min = 0.0
+                ink_max = cur_rel
+            largura_eq = ink_max - ink_min
+            if largura_eq < usable_w:
+                x_ini = margin_left_x + (usable_w - largura_eq) / 2.0
+                if eh_bloco_flag and not forcar_centralizar and ritmo_humano:
+                    x_ini += (
+                        rng.choice((-1.0, 1.0)) * rng.uniform(8.0, 18.0) * dpi_scale
+                        + margem_drift
+                    )
+                x_ini = max(
+                    margin_left_x,
+                    min(x_ini, margin_left_x + usable_w - largura_eq),
+                )
+                cursor_x_local = x_ini - ink_min
+
+        linha_meta: list[
+            tuple[RenderItem, float, float, list[tuple[Image.Image, float, float]]]
+        ] = []
+        cur_pos_x = cursor_x_local
+        for item_tok, i_ops, adv in preparados_local:
+            linha_meta.append((item_tok, cur_pos_x, adv, i_ops))
+            cur_pos_x += adv
+
+        def _onda_em(x_val: float) -> float:
+            if wave_amp_local <= 0.0:
+                return 0.0
+            return wave_amp_local * math.sin(
+                (x_val - margin_left_x) * wave_freq_local + wave_phase_local
+            )
+
+        # Camada 1: Marca-texto translúcido (atras dos glifos)
+        hl_runs = _render_decorations_runs(
+            linha_meta,
+            lambda tok: getattr(tok, "highlight_rgb", None) is not None,
+            lambda tok: getattr(tok, "highlight_rgb", None),
+        )
+        for hl_rgb, hx0, hx1, h_min_y, h_max_y in hl_runs:
+            if hl_rgb is None or hx1 <= hx0:
+                continue
+            band_top = min(h_min_y - 2.0 * dpi_scale, -cell_height_px * 0.44 * escala_linha)
+            band_bot = max(h_max_y + 1.0 * dpi_scale, cell_height_px * 0.08 * escala_linha)
+            band_h = max(16.0, band_bot - band_top)
+            rgb_u8, alpha_u8, h_ox, h_oy = _criar_patch_marca_texto(
+                hx1 - hx0,
+                band_h,
+                hl_rgb,
+                escala_linha,
+                rng,
+                ritmo_humano=ritmo_humano,
+            )
+            onda_mid = _onda_em((hx0 + hx1) * 0.5)
+            _compor_multiply_patch(
+                pagina_alvo,
+                rgb_u8,
+                alpha_u8,
+                int(round(hx0 + h_ox)),
+                int(round(ref_origin_y_val + onda_mid + band_top + h_oy)),
+                modo_escaneado=modo_escaneado,
+            )
+
+        # Camada 2: Glifos manuscritos
+        for _, gx, _, i_ops in linha_meta:
+            if i_ops:
+                _desenhar_ops(pagina_alvo, i_ops, gx, ref_origin_y_val + _onda_em(gx))
+
+        # Camada 3: Sublinhado ondulado [u] e rasura manual [s]
+        ul_runs = _render_decorations_runs(
+            linha_meta,
+            lambda tok: bool(getattr(tok, "underline", False)),
+            lambda tok: tok.rgb,
+        )
+        ul_offset_y = max(5.0 * dpi_scale, cell_height_px * 0.09 * escala_linha)
+        for u_rgb, ux0, ux1, _, _ in ul_runs:
+            if ux1 <= ux0:
+                continue
+            u_patch, u_ox, u_oy = _criar_patch_sublinhado(
+                ux1 - ux0,
+                u_rgb,
+                escala_linha,
+                rng,
+                ritmo_humano=ritmo_humano,
+            )
+            onda_mid = _onda_em((ux0 + ux1) * 0.5)
+            _compor_glifo(
+                pagina_alvo,
+                u_patch,
+                int(round(ux0 + u_ox)),
+                int(round(ref_origin_y_val + onda_mid + ul_offset_y + u_oy)),
+            )
+
+        st_runs = _render_decorations_runs(
+            linha_meta,
+            lambda tok: bool(getattr(tok, "strikethrough", False)),
+            lambda tok: tok.rgb,
+        )
+        st_offset_y = -cell_height_px * 0.24 * escala_linha
+        for s_rgb, sx0, sx1, _, _ in st_runs:
+            if sx1 <= sx0:
+                continue
+            s_patch, s_ox, s_oy = _criar_patch_rasura(
+                sx1 - sx0,
+                s_rgb,
+                escala_linha,
+                rng,
+                ritmo_humano=ritmo_humano,
+            )
+            onda_mid = _onda_em((sx0 + sx1) * 0.5)
+            _compor_glifo(
+                pagina_alvo,
+                s_patch,
+                int(round(sx0 + s_ox)),
+                int(round(ref_origin_y_val + onda_mid + st_offset_y + s_oy)),
+            )
+
+    for tipo_linha, conteudo_linha in linhas_render:
+        if tipo_linha == "image":
+            img_block: ImageBlock = conteudo_linha
+            raw_fig = _carregar_imagem_figura(
+                img_block.image_id, figuras_map, pasta_imagens_eff
+            )
+            if raw_fig is None:
+                continue
+            try:
+                prep_fig = _preparar_figura_para_multiply(raw_fig)
+            finally:
+                raw_fig.close()
+
+            try:
+                page_bottom_limit = can_h - margin_bottom_px + line_height_px * 0.15
+                caption_reserve = (line_height_px * 1.15) if img_block.caption else 0.0
+                top_of_page_y = start_baseline_y - line_height_px * 0.75
+                max_fig_w = max(40.0, usable_w * img_block.width_ratio)
+                max_fig_h = max(
+                    line_height_px * 1.5,
+                    page_bottom_limit - top_of_page_y - caption_reserve,
+                )
+                scale_fig = min(
+                    max_fig_w / float(max(1, prep_fig.width)),
+                    max_fig_h / float(max(1, prep_fig.height)),
+                )
+                fig_w = max(1, int(round(prep_fig.width * scale_fig)))
+                fig_h = max(1, int(round(prep_fig.height * scale_fig)))
+
+                if baselines_custom is not None:
+                    at_top = linha_idx <= start_linha_idx
+                    cur_base = (
+                        baselines_custom[min(linha_idx, len(baselines_custom) - 1)]
+                        if baselines_custom
+                        else start_baseline_y
+                    )
+                else:
+                    at_top = baseline_y <= start_baseline_y + 1e-3
+                    cur_base = baseline_y
+
+                fig_top = cur_base - line_height_px * 0.75
+                available_h = page_bottom_limit - fig_top - caption_reserve
+                if not at_top and fig_h > available_h:
+                    if not _iniciar_nova_pagina():
+                        break
+                    cur_base = (
+                        baselines_custom[start_linha_idx]
+                        if baselines_custom is not None
+                        else start_baseline_y
+                    )
+                    fig_top = cur_base - line_height_px * 0.75
+
+                if prep_fig.size != (fig_w, fig_h):
+                    fig_resized = prep_fig.resize(
+                        (fig_w, fig_h), resample=Image.Resampling.LANCZOS
+                    )
+                else:
+                    fig_resized = prep_fig
+
+                try:
+                    dest_x = int(round(margin_left_x + (usable_w - fig_w) / 2.0))
+                    dest_y = int(round(fig_top))
+                    _compor_multiply_patch(
+                        paginas[-1],
+                        np.asarray(fig_resized, dtype=np.uint8),
+                        255,
+                        dest_x,
+                        dest_y,
+                        modo_escaneado=modo_escaneado,
+                    )
+                finally:
+                    if fig_resized is not prep_fig:
+                        fig_resized.close()
+            finally:
+                prep_fig.close()
+
+            fig_bottom = fig_top + fig_h
+            pad_after = max(6.0 * dpi_scale, line_height_px * 0.25)
+            target_next_y = fig_bottom + pad_after
+
+            if baselines_custom is not None:
+                while (
+                    linha_idx < len(baselines_custom)
+                    and baselines_custom[linha_idx] - line_height_px * 0.55 < target_next_y
+                ):
+                    linha_idx += 1
+            else:
+                while baseline_y - line_height_px * 0.55 < target_next_y:
+                    baseline_y += line_height_px
+
+            if img_block.caption:
+                cap_stream = [(ch, img_block.caption_rgb) for ch in img_block.caption]
+                cap_styled = parse_inline_spans(cap_stream, latex=latex)
+                cap_tokens = _tokenizar_styled_chars(
+                    cap_styled, bloco=False, latex=latex
+                )
+                cap_escala = max(0.25, escala * 0.85)
+                if baselines_custom is not None:
+                    if linha_idx < len(baselines_custom):
+                        cap_base_y = baselines_custom[linha_idx]
+                        linha_idx += 1
+                    else:
+                        cap_base_y = min(
+                            can_h - margin_bottom_px,
+                            fig_bottom + line_height_px * 0.82,
+                        )
+                else:
+                    cap_base_y = baseline_y
+                    baseline_y += line_height_px
+                _desenhar_linha_com_estilos(
+                    paginas[-1],
+                    cap_tokens,
+                    False,
+                    cap_base_y,
+                    cap_escala,
+                    forcar_centralizar=True,
+                )
+            continue
+
+        eh_bloco = tipo_linha == "equation"
+        linha = conteudo_linha
         if baselines_custom is not None:
             precisa_quebra = (
                 linha_idx > start_linha_idx
@@ -1796,34 +2589,8 @@ def renderizar_paginas(
                 )
             )
         if precisa_quebra:
-            if max_paginas is not None and len(paginas) >= max_paginas:
-                if info_out is not None:
-                    info_out["truncated"] = True
+            if not _iniciar_nova_pagina():
                 break
-            paginas.append(_nova_pagina())
-            baseline_y = start_baseline_y
-            linha_idx = start_linha_idx
-            margem_drift = rng.uniform(-3.0, 3.0) * dpi_scale if ritmo_humano else 0.0
-
-        if ritmo_humano:
-            margem_drift = max(
-                -6.5 * dpi_scale,
-                min(
-                    6.5 * dpi_scale,
-                    0.65 * margem_drift + rng.uniform(-3.2, 3.2) * dpi_scale,
-                ),
-            )
-            cursor_x = margin_left_x + margem_drift
-            wave_amp = rng.uniform(1.5, 2.5) * dpi_scale
-            wave_phase = rng.uniform(0.0, math.tau)
-            wave_freq = rng.uniform(1.0, 2.0) * math.tau / max(400.0, usable_w)
-            pressao_state = [rng.uniform(0.88, 1.0)]
-        else:
-            cursor_x = margin_left_x
-            wave_amp = 0.0
-            wave_phase = 0.0
-            wave_freq = 0.0
-            pressao_state = [1.0]
 
         pagina_atual = paginas[-1]
         if baselines_custom is not None:
@@ -1842,54 +2609,8 @@ def renderizar_paginas(
             ref_origin_y = (
                 baseline_y + 0.54 * line_height_px if eh_bloco else baseline_y
             )
-        prev_alto = False
-        preparados: list[tuple[list[tuple[Image.Image, float, float]], float]] = []
 
-        for item in linha:
-            i_ops, adv, _, _, _, eh_alto = _preparar_item(
-                item, escala, eh_bloco, pressao_state, prev_alto=prev_alto
-            )
-            preparados.append((i_ops, adv))
-            prev_alto = eh_alto
-
-        if eh_bloco and centralizar_equacoes:
-            cur_rel = 0.0
-            ink_min: float | None = None
-            ink_max: float | None = None
-            for i_ops, adv in preparados:
-                for im_op, rx, _ in i_ops:
-                    x0 = cur_rel + rx
-                    x1 = x0 + im_op.width
-                    ink_min = x0 if ink_min is None else min(ink_min, x0)
-                    ink_max = x1 if ink_max is None else max(ink_max, x1)
-                cur_rel += adv
-            if ink_min is None or ink_max is None:
-                ink_min = 0.0
-                ink_max = cur_rel
-            largura_eq = ink_max - ink_min
-            if largura_eq < usable_w:
-                x_ini = margin_left_x + (usable_w - largura_eq) / 2.0
-                if ritmo_humano:
-                    x_ini += (
-                        rng.choice((-1.0, 1.0)) * rng.uniform(8.0, 18.0) * dpi_scale
-                        + margem_drift
-                    )
-                x_ini = max(
-                    margin_left_x,
-                    min(x_ini, margin_left_x + usable_w - largura_eq),
-                )
-                cursor_x = x_ini - ink_min
-
-        for i_ops, adv in preparados:
-            if i_ops:
-                onda_y = (
-                    wave_amp
-                    * math.sin((cursor_x - margin_left_x) * wave_freq + wave_phase)
-                    if wave_amp > 0.0
-                    else 0.0
-                )
-                _desenhar_ops(pagina_atual, i_ops, cursor_x, ref_origin_y + onda_y)
-            cursor_x += adv
+        _desenhar_linha_com_estilos(pagina_atual, linha, eh_bloco, ref_origin_y, escala)
 
         if baselines_custom is not None:
             linha_idx += 2 if eh_bloco else 1
@@ -1935,6 +2656,8 @@ def renderizar_texto(
     fundo_personalizado: str | Path | None = None,
     pular_primeira_linha: bool = False,
     micro_variacao: float = MICRO_VARIACAO_DEFAULT,
+    figuras: dict[str, Any] | list[dict[str, Any]] | None = None,
+    pasta_imagens: str | Path | None = None,
 ) -> dict[str, Any]:
     """Renderiza arquivo .txt UTF-8 (ou segmentos coloridos) para PNGs e PDF A4."""
     if segmentos is not None:
@@ -1955,6 +2678,8 @@ def renderizar_texto(
             fundo_personalizado=fundo_personalizado,
             pular_primeira_linha=pular_primeira_linha,
             micro_variacao=micro_variacao,
+            figuras=figuras,
+            pasta_imagens=pasta_imagens,
         )
     else:
         if texto_path is None:
@@ -1976,6 +2701,8 @@ def renderizar_texto(
             fundo_personalizado=fundo_personalizado,
             pular_primeira_linha=pular_primeira_linha,
             micro_variacao=micro_variacao,
+            figuras=figuras,
+            pasta_imagens=pasta_imagens,
         )
 
     pdf_out, png_outs = _resolver_caminhos_saida(saida_path, len(paginas))
@@ -2124,6 +2851,12 @@ def main(argv: list[str] | None = None) -> int:
         default=MICRO_VARIACAO_DEFAULT,
         help="Intensidade da micro-variacao procedural nos glifos entre 0.0 e 1.0 (padrao: 0.5).",
     )
+    parser.add_argument(
+        "--pasta-imagens",
+        dest="pasta_imagens",
+        default=None,
+        help="Diretorio permitido para resolver tags de bloco [img:nome_arquivo].",
+    )
     args = parser.parse_args(argv)
     renderizar_texto(
         texto_path=args.texto,
@@ -2142,6 +2875,7 @@ def main(argv: list[str] | None = None) -> int:
         fundo_personalizado=args.fundo_personalizado,
         pular_primeira_linha=args.pular_primeira_linha,
         micro_variacao=args.micro_variacao,
+        pasta_imagens=args.pasta_imagens,
     )
     return 0
 

@@ -139,6 +139,9 @@ class RenderToken:
     escala_mult: float = 1.0
     alinhar_centro: bool = False
     fallback_char: str | None = None
+    highlight_rgb: tuple[int, int, int] | None = None
+    underline: bool = False
+    strikethrough: bool = False
 
 
 @dataclass(frozen=True)
@@ -148,6 +151,9 @@ class FractionToken:
     numerador: tuple[RenderItem, ...]
     denominador: tuple[RenderItem, ...]
     rgb: tuple[int, int, int]
+    highlight_rgb: tuple[int, int, int] | None = None
+    underline: bool = False
+    strikethrough: bool = False
 
 
 @dataclass(frozen=True)
@@ -158,6 +164,9 @@ class TallOpToken:
     rgb: tuple[int, int, int]
     sub: tuple[RenderItem, ...] = ()
     sup: tuple[RenderItem, ...] = ()
+    highlight_rgb: tuple[int, int, int] | None = None
+    underline: bool = False
+    strikethrough: bool = False
 
 
 @dataclass(frozen=True)
@@ -169,6 +178,9 @@ class SqrtToken:
     modo: str = "normal"  # "normal" | "sup" | "sub"
     bloco: bool = False
     indice: tuple[RenderItem, ...] = ()
+    highlight_rgb: tuple[int, int, int] | None = None
+    underline: bool = False
+    strikethrough: bool = False
 
 
 RenderItem = RenderToken | FractionToken | TallOpToken | SqrtToken

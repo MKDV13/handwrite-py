@@ -178,6 +178,8 @@ export function createEditor({
   hexSwatch,
   applyColorBtn,
   clearColorsBtn,
+  highlightButtons = [],
+  formatWrapButtons = [],
   latexButtons,
   cleanAiBtn,
   statsEl,
@@ -545,6 +547,33 @@ export function createEditor({
     }
   }
 
+  function wrapSelection(openTag, closeTag) {
+    const sel = readSelection() || lastSelection;
+    const plain = getPlainText();
+    const selected = plain.slice(sel.start, sel.end);
+    const snippet = `${openTag}${selected}${closeTag}`;
+    replaceRangeWithText(sel.start, sel.end, snippet, activeTypingColor);
+    if (!selected) {
+      const innerPos = sel.start + openTag.length;
+      restoreSelection(innerPos, innerPos);
+    } else {
+      restoreSelection(sel.start, sel.start + snippet.length);
+    }
+  }
+
+  function insertBlockSnippet(snippet) {
+    const clean = String(snippet ?? "").trim();
+    if (!clean) return;
+    const sel = readSelection() || lastSelection;
+    const plain = getPlainText();
+    const beforeChar = sel.start > 0 ? plain[sel.start - 1] : "";
+    const afterChar = sel.end < plain.length ? plain[sel.end] : "";
+    const prefix = beforeChar && beforeChar !== "\n" ? "\n" : "";
+    const suffix = afterChar && afterChar !== "\n" ? "\n" : "";
+    const payload = `${prefix}${clean}${suffix}`;
+    replaceRangeWithText(sel.start, sel.end, payload, activeTypingColor);
+  }
+
   function setState({ segments = [], defaultColor: nextDefault = DEFAULT_COLOR } = {}) {
     defaultColor = normalizeHex(nextDefault) || DEFAULT_COLOR;
     activeTypingColor = defaultColor;
@@ -712,6 +741,23 @@ export function createEditor({
     });
   });
 
+  highlightButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const hlColor = String(btn.dataset.hl || "amarelo").trim().toLowerCase();
+      const openTag = hlColor === "amarelo" ? "[hl]" : `[hl=${hlColor}]`;
+      wrapSelection(openTag, "[/hl]");
+    });
+  });
+
+  formatWrapButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tag = String(btn.dataset.wrap || "").trim().toLowerCase();
+      if (tag === "u" || tag === "s") {
+        wrapSelection(`[${tag}]`, `[/${tag}]`);
+      }
+    });
+  });
+
   cleanAiBtn?.addEventListener("click", () => {
     onCleanAi?.(getPlainText());
   });
@@ -725,6 +771,8 @@ export function createEditor({
     getDefaultColor,
     setState,
     replacePlainText,
+    wrapSelection,
+    insertBlockSnippet,
     refreshLabels: () => updateStats(),
     focus: () => surfaceEl.focus(),
   };

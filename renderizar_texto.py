@@ -44,6 +44,20 @@ from handwrite.latex import (  # noqa: E402, F401
     _pular_espaco_apos_partial,
     tokenizar_latex_paragrafo,
 )
+from handwrite.markup import (  # noqa: E402, F401
+    ALLOWED_FIGURE_EXTS,
+    DEFAULT_HIGHLIGHT_HEX,
+    HIGHLIGHT_COLOR_ALIASES,
+    PEN_COLOR_ALIASES,
+    ImageBlock,
+    SpanStyle,
+    StyledChar,
+    is_safe_figure_id,
+    parse_image_block_line,
+    parse_inline_spans,
+    resolve_figure_in_dir,
+    validate_figure_id,
+)
 from handwrite.paper import (  # noqa: E402, F401
     ESCALA_PAUTA_REF,
     MARGIN_BOTTOM_PX,

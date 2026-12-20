@@ -14,6 +14,7 @@ export function createDndHandlers(context) {
     DND_MAX_FILES,
     DND_MAX_BATCH_BYTES,
     DND_MAX_FILE_BYTES,
+    DND_DEDUP_WINDOW_MS = 2500,
     DND_PROJECT_EXTS,
     DND_LAYOUT_EXTS,
     DND_IMAGE_EXTS,

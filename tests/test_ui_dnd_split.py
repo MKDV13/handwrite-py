@@ -339,7 +339,15 @@ def test_i18n_split_and_dnd_keys_parity_and_html_elements() -> None:
     assert 'window.addEventListener("blur", () => finishSplitDrag())' in app_js
     assert "DND_MAX_FILES" in app_js
     assert "DND_MAX_BATCH_BYTES" in app_js
+    assert app_js.count("DND_DEDUP_WINDOW_MS") >= 2
     assert "Promise.all" not in app_js
+
+    dnd_js_path = ROOT_DIR / "ui" / "js" / "dnd.js"
+    assert dnd_js_path.is_file()
+    dnd_js = dnd_js_path.read_text(encoding="utf-8")
+    assert "DND_DEDUP_WINDOW_MS" in dnd_js
+    assert "Promise.all" not in dnd_js
+    assert "Promise.race" not in dnd_js
 
     sheets_js = (ROOT_DIR / "ui" / "js" / "sheets.js").read_text(encoding="utf-8")
     assert "clearScanFiles" in sheets_js

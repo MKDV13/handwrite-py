@@ -253,6 +253,8 @@ def test_open_release_page_validates_url(tmp_path: Path) -> None:
 
 
 def test_i18n_update_keys_parity() -> None:
+    import re
+
     dicts = _extract_i18n_dictionaries(ROOT_DIR / "ui" / "js" / "i18n.js")
     expected_langs = ("pt-BR", "en", "es", "ru", "fr")
     assert set(dicts.keys()) == set(expected_langs)
@@ -266,18 +268,86 @@ def test_i18n_update_keys_parity() -> None:
         "settings.checkUpdates",
         "settings.checkingUpdates",
         "settings.downloadUpdate",
+        "settings.openReleasePage",
+        "settings.cancelDownload",
+        "settings.cancellingDownload",
+        "settings.updateDownloadStarting",
+        "settings.updateDownloadProgress",
+        "settings.updateDownloadProgressUnknown",
+        "settings.updateVerifying",
+        "settings.updateReadyStaged",
+        "settings.updateDownloadCancelled",
+        "settings.updateDownloadFailed",
+        "settings.updateSelfUpdateUnavailable",
         "toast.updateAvailable",
         "toast.updateOpenRelease",
         "toast.upToDate",
         "toast.updateCheckError",
+        "toast.updateDownloadReady",
+        "toast.updateDownloadCancelled",
+        "toast.updateDownloadError",
     )
 
-    base_keys = set(dicts["pt-BR"].keys())
+    placeholder_re = re.compile(r"\{([A-Za-z0-9_]+)\}")
+    base_dict = dicts["pt-BR"]
+    base_keys = set(base_dict.keys())
     for lang in expected_langs:
-        assert set(dicts[lang].keys()) == base_keys
+        lang_dict = dicts[lang]
+        assert set(lang_dict.keys()) == base_keys
         for key in update_keys:
-            val = dicts[lang].get(key)
+            val = lang_dict.get(key)
             assert isinstance(val, str) and val.strip() != ""
+            assert set(placeholder_re.findall(val)) == set(
+                placeholder_re.findall(base_dict[key])
+            )
+
+
+def test_u2_ui_elements_and_static_safety() -> None:
+    import re
+
+    html = (ROOT_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    for elem_id in (
+        "settings-update-progress-wrap",
+        "settings-update-progress-bar",
+        "settings-update-progress-text",
+        "btn-cancel-update-download",
+        "btn-open-release-page",
+    ):
+        assert f'id="{elem_id}"' in html
+    assert re.search(r"\bon[a-z]+\s*=", html, flags=re.IGNORECASE) is None
+    assert 'type="file"' not in html.lower()
+
+    forbidden_js = (
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "URL.createObjectURL",
+        "Promise.all",
+        "Promise.allSettled",
+        "Promise.race",
+    )
+    for js_file in sorted((ROOT_DIR / "ui" / "js").rglob("*.js")):
+        text = js_file.read_text(encoding="utf-8")
+        for pat in forbidden_js:
+            assert pat not in text, f"{pat} encontrado em {js_file}"
+        assert 'type="file"' not in text.lower(), f'type="file" encontrado em {js_file}'
+
+    settings_js = (ROOT_DIR / "ui" / "js" / "settings.js").read_text(encoding="utf-8")
+    assert "createUpdatesController" in settings_js
+    assert "start_update_download" in settings_js
+    assert "get_update_download_status" in settings_js
+    assert "cancel_update_download" in settings_js
+    assert "get_update_capabilities" in settings_js
+
+    modals_js = (ROOT_DIR / "ui" / "js" / "modals.js").read_text(encoding="utf-8")
+    assert "durationMs" in modals_js
+
+    app_js = (ROOT_DIR / "ui" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "createUpdatesController" in app_js
+    assert "updates.loadCapabilities()" in app_js
+    assert "updates.syncDownloadStatus()" in app_js
+    assert "updates.runUpdateCheck(false)" in app_js
 
 
 def test_check_for_updates_blocks_redirects_and_oversized_response(tmp_path: Path) -> None:

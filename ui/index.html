@@ -801,9 +801,17 @@
                         <span id="settings-app-version">v1.2.0</span>
                         <span id="settings-update-status" class="update-status-inline"></span>
                       </span>
+                      <div id="settings-update-progress-wrap" class="is-hidden" style="margin-top: 8px; max-width: 340px;">
+                        <div class="progress-track">
+                          <div id="settings-update-progress-bar" class="progress-fill" style="width: 0%;"></div>
+                        </div>
+                        <span id="settings-update-progress-text" class="settings-row-desc"></span>
+                      </div>
                     </div>
                     <div class="actions-row">
                       <button id="btn-download-update" class="btn btn-primary is-hidden" type="button" data-i18n="settings.downloadUpdate">Baixar atualização</button>
+                      <button id="btn-cancel-update-download" class="btn btn-danger-ghost is-hidden" type="button" data-i18n="settings.cancelDownload">Cancelar download</button>
+                      <button id="btn-open-release-page" class="btn is-hidden" type="button" data-i18n="settings.openReleasePage">Abrir página da Release</button>
                       <button id="btn-check-updates" class="btn" type="button" data-i18n="settings.checkUpdates">Verificar atualizações</button>
                     </div>
                   </div>

@@ -24,10 +24,17 @@ export function createModals() {
       toast.appendChild(actionBtn);
     }
 
+    const durationMs =
+      Number.isFinite(options?.durationMs) && options.durationMs > 0
+        ? options.durationMs
+        : hasAction
+          ? 7000
+          : 4200;
+
     container.appendChild(toast);
     setTimeout(() => {
       toast.remove();
-    }, hasAction ? 7000 : 4200);
+    }, durationMs);
   }
 
   function confirmAction(title, message) {

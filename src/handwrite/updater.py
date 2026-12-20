@@ -1811,13 +1811,18 @@ def build_apply_update_env(
 
 
 def get_detached_creationflags() -> int:
-    """Retorna flags Win32 para processo desacoplado sem janela de console."""
+    """Retorna flags Win32 para helper sem janela de console em novo grupo de processos.
+
+    Nao combinar DETACHED_PROCESS com CREATE_NO_WINDOW: segundo a especificacao
+    Win32 de CreateProcess, CREATE_NO_WINDOW e ignorado quando DETACHED_PROCESS
+    esta presente, fazendo powershell.exe encerrar com codigo 0 sem executar o
+    script quando stdio aponta para DEVNULL.
+    """
     if sys.platform != "win32":
         return 0
-    detached = int(getattr(subprocess, "DETACHED_PROCESS", 0x00000008))
     new_group = int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200))
     no_window = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
-    return detached | new_group | no_window
+    return new_group | no_window
 
 
 def resolve_powershell_executable() -> str:

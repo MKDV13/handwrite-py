@@ -46,7 +46,7 @@ def _texto_de_tokens(itens) -> str:
 
 def _criar_glifos_teste(
     glifos_dir: Path,
-    chars: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,=-+x<>≤≥()[]{}|/",
+    chars: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,=-+x<>≤≥()[]{}|/&\\",
 ) -> Path:
     glifos_dir.mkdir(parents=True, exist_ok=True)
     meta_glifos: dict[str, list[dict]] = {}
@@ -492,7 +492,7 @@ def test_determinismo_micro_variacao_scan_quebra_pagina_e_degradacao(
     for bruto in malformados:
         p_bad, _ = renderizar_paginas(
             texto=bruto,
-            glifos_dir=demo_dir,
+            glifos_dir=glifos_dir,
             pauta=False,
             escala=0.65,
             seed=1,

@@ -5,13 +5,14 @@ from __future__ import annotations
 import base64
 import json
 import os
-import re
 import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 from PIL import Image, ImageDraw
+
+from _i18n_helper import _extract_i18n_dictionaries
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
@@ -78,25 +79,6 @@ def _criar_grafico_sintetico(destino: Path, size: tuple[int, int] = (600, 320)) 
     draw.line([(20, mid_y), (size[0] - 20, mid_y)], fill=(220, 20, 20), width=14)
     im.save(destino, format="PNG")
     return destino
-
-
-def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
-    text = i18n_path.read_text(encoding="utf-8")
-    match = re.search(
-        r"const\s+DICTIONARIES\s*=\s*(\{.*?\n\});",
-        text,
-        flags=re.DOTALL,
-    )
-    assert match is not None
-    raw_obj = match.group(1)
-    normalized = re.sub(
-        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
-        r'\1"\2": {',
-        raw_obj,
-        flags=re.MULTILINE,
-    )
-    normalized = re.sub(r",(\s*[}\]])", r"\1", normalized)
-    return json.loads(normalized)
 
 
 def test_parse_inline_spans_cores_hl_u_s_e_malformadas() -> None:
@@ -380,7 +362,7 @@ def test_seguranca_path_traversal_figuras(tmp_path: Path) -> None:
     try:
         os.symlink(segredo, link_path)
     except (OSError, NotImplementedError):
-        pass
+        pytest.skip("symlink nao suportado neste ambiente")
     else:
         with pytest.raises(ValueError):
             resolve_figure_in_dir("escape.png", pasta_ok)
@@ -420,7 +402,7 @@ def test_hwpy_roundtrip_bridge_cli_e_contratos_ui(tmp_path: Path) -> None:
     assert loaded_old["figures"] == []
 
     # 3. HandwriteBridge: attach, list, save, load, render_preview, export_pdf, remove
-    bridge = HandwriteBridge(base_dir=ROOT_DIR)
+    bridge = HandwriteBridge(base_dir=tmp_path, resource_dir=ROOT_DIR)
     att = bridge.attach_figure(str(grafico))
     assert att["ok"] is True
     assert att["figure"]["id"] == "fig1"
@@ -441,7 +423,7 @@ def test_hwpy_roundtrip_bridge_cli_e_contratos_ui(tmp_path: Path) -> None:
     )
     assert saved_bridge["ok"] is True
 
-    bridge2 = HandwriteBridge(base_dir=ROOT_DIR)
+    bridge2 = HandwriteBridge(base_dir=tmp_path, resource_dir=ROOT_DIR)
     loaded_b = bridge2.load_project(str(tmp_path / "bridge_proj.hwpy"))
     assert loaded_b["ok"] is True
     assert len(loaded_b["figures_meta"]) == 1

@@ -17,11 +17,13 @@ __pycache__/
 build/
 dist/
 *.spec
+!HandwritePy.spec
 
 # Privacy: personal handwriting profiles, generated outputs, and projects
 glifos/
 perfis/
 saida/
+dropped_papers/
 *.hwpy
 
 # Scans, temporary files, and personal documents

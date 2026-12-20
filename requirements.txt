@@ -1,9 +1,6 @@
-opencv-python-headless
-pillow
-reportlab
-numpy
-pytest
-customtkinter
-pymupdf
-pyinstaller
-pywebview
+opencv-python-headless>=4.8
+pillow>=9.1
+reportlab>=4.0
+numpy>=1.24
+pymupdf>=1.24
+pywebview>=5.0

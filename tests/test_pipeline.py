@@ -16,7 +16,6 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from app import limpar_texto_ia  # noqa: E402
 from extrair_glifos import extrair_glifos  # noqa: E402
 from gerar_folha import (  # noqa: E402
     CARACTERES_ALL,
@@ -28,7 +27,7 @@ from gerar_folha import (  # noqa: E402
     gerar_folha,
 )
 from handwrite.bridge import HandwriteBridge  # noqa: E402
-from handwrite.projects import load_project, save_project  # noqa: E402
+from handwrite.projects import limpar_texto_ia, load_project, save_project  # noqa: E402
 from handwrite.sheets import COLS, ROWS, ROWS_MATEMATICA  # noqa: E402
 from renderizar_texto import (  # noqa: E402
     MARGIN_LEFT_PX,
@@ -557,7 +556,6 @@ def test_extrair_glifos_acumular(tmp_path: Path) -> None:
         tipo="matematica",
     )
     # Reutiliza _criar_imagem_folha_sintetica desenhando traco para 'α' na celula
-    foto_math = _criar_imagem_folha_sintetica(layout_math)
     can_w, can_h = [int(v) for v in layout_math["canonical_size_px"]]
     # Cria pagina limpa com os fiduciais e um traco na primeira celula de 'α'
     page_math = np.full((can_h, can_w, 3), (250, 250, 248), dtype=np.uint8)
@@ -585,8 +583,6 @@ def test_extrair_glifos_acumular(tmp_path: Path) -> None:
     ok_m, buf_m = cv2.imencode(".png", page_math)
     assert ok_m
     buf_m.tofile(str(foto_math_path))
-    assert foto_math is not None
-
     meta3 = extrair_glifos(
         imagens=[foto_math_path],
         layout_path=layout_math_path,
@@ -1174,7 +1170,7 @@ def test_fundo_personalizado_deteccao_e_render(tmp_path: Path) -> None:
     )
     assert fundo_img.size == (2480, 3508)
     assert len(baselines_y) == len(esperados_y)
-    for detectado, esperado in zip(baselines_y, esperados_y):
+    for detectado, esperado in zip(baselines_y, esperados_y, strict=True):
         assert abs(detectado - esperado) <= 2.0
     assert 150.0 <= x_esq <= 320.0
     assert 2150.0 <= x_dir <= 2380.0
@@ -1403,7 +1399,7 @@ def test_pular_primeira_linha_todas_paginas(tmp_path: Path) -> None:
     )
     assert load_project(legacy_path)["pular_primeira_linha"] is False
 
-    bridge = HandwriteBridge(base_dir=ROOT_DIR)
+    bridge = HandwriteBridge(base_dir=tmp_path, resource_dir=ROOT_DIR)
     demo_dir = ROOT_DIR / "assets" / "demo_profile"
     payload = {
         "profile": str(demo_dir),

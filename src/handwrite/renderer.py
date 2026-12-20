@@ -53,11 +53,9 @@ from handwrite.markup import (
     StyledChar,
     apply_style_to_render_item,
     load_figure_image_from_value,
-    parse_image_block_line,
     parse_image_block_stream,
     parse_inline_spans,
     resolve_figure_in_dir,
-    split_styled_runs,
     validate_figure_id,
 )
 from handwrite.paper import (
@@ -73,8 +71,6 @@ from handwrite.paper import (
     _criar_pagina_a4,
     abrir_documento_raster,
     detectar_pautas_regiao,
-    inspecionar_documento_paginas,
-    rasterizar_pagina_documento,
 )
 from handwrite.profiles import (
     _validate_finite_float,
@@ -5030,7 +5026,7 @@ def renderizar_texto(
     pdf_out, png_outs = _resolver_caminhos_saida(saida_path, len(paginas))
     page_sizes_pt: list[tuple[float, float]] = []
     try:
-        for pagina_img, png_path in zip(paginas, png_outs):
+        for pagina_img, png_path in zip(paginas, png_outs, strict=False):
             pw, ph = pagina_img.size
             if (pw, ph) == (PAGE_W_PX, PAGE_H_PX):
                 page_sizes_pt.append(A4)
@@ -5048,7 +5044,7 @@ def renderizar_texto(
 
     pdf = Canvas(str(pdf_out), pagesize=page_sizes_pt[0] if page_sizes_pt else A4)
     pdf.setTitle("handwrite-py - Texto renderizado")
-    for png_path, (pg_w_pt, pg_h_pt) in zip(png_outs, page_sizes_pt):
+    for png_path, (pg_w_pt, pg_h_pt) in zip(png_outs, page_sizes_pt, strict=False):
         pdf.setPageSize((pg_w_pt, pg_h_pt))
         pdf.drawImage(str(png_path), 0, 0, width=pg_w_pt, height=pg_h_pt)
         pdf.showPage()

@@ -19,6 +19,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import main as app_main  # noqa: E402
+from handwrite.bridge import HandwriteBridge  # noqa: E402
 
 
 class _FakeSocket:
@@ -143,6 +144,49 @@ def test_escolher_porta_real_localhost_valida_e_livre() -> None:
         assert app_main.eh_porta_segura_localhost(porta) is True
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.bind(("127.0.0.1", porta))
+
+
+def test_attach_native_drop_registers_event_and_is_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registrations: list[Any] = []
+    evaluated: list[str] = []
+
+    class _DropEvents:
+        def __iadd__(self, handler: Any) -> _DropEvents:
+            registrations.append(handler)
+            return self
+
+    class _DOMEventHandler:
+        def __init__(self, callback: Any, *, prevent_default: bool) -> None:
+            self.callback = callback
+            self.prevent_default = prevent_default
+
+    class _FakeWindow:
+        def __init__(self) -> None:
+            self.dom = types.SimpleNamespace(
+                document=types.SimpleNamespace(
+                    events=types.SimpleNamespace(drop=_DropEvents())
+                )
+            )
+
+        def evaluate_js(self, script: str) -> None:
+            evaluated.append(script)
+
+    fake_dom = types.ModuleType("webview.dom")
+    fake_dom.DOMEventHandler = _DOMEventHandler  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "webview.dom", fake_dom)
+    window = _FakeWindow()
+    bridge = HandwriteBridge(base_dir=tmp_path)
+
+    app_main._attach_native_drop(window, bridge)
+    app_main._attach_native_drop(window, bridge)
+
+    assert bridge.get_initial_state()["native_drop_enabled"] is True
+    assert len(registrations) == 1
+    assert registrations[0].callback == bridge._handle_native_drop_event
+    assert registrations[0].prevent_default is False
+    assert evaluated == ["window.__handwriteNativeDropReady = true;"]
 
 
 def test_main_passa_http_port_seguro_para_webview_start(

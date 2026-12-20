@@ -240,7 +240,7 @@ def test_demo_profile_e_bridge_render_preview(tmp_path: Path) -> None:
         == inspecao["cobertura"]["matematica"]["total"]
     )
 
-    bridge = HandwriteBridge(base_dir=ROOT_DIR)
+    bridge = HandwriteBridge(base_dir=tmp_path, resource_dir=ROOT_DIR)
     init_state = bridge.get_initial_state()
     assert init_state["ok"] is True
     assert init_state["language"] == "pt-BR"
@@ -478,7 +478,7 @@ def test_criar_atalho_desktop_e_icone(
     if sys.platform == "win32":
         assert resolved_icon.suffix.lower() == ".ico"
 
-    bridge = HandwriteBridge(base_dir=ROOT_DIR)
+    bridge = HandwriteBridge(base_dir=tmp_path, resource_dir=ROOT_DIR)
     if sys.platform == "win32":
         res = bridge._criar_atalho_desktop(desktop_dir=tmp_path)
         assert res["ok"] is True

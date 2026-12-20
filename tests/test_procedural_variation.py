@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import random
-import re
 import sys
 from pathlib import Path
 
@@ -12,6 +11,8 @@ import cv2
 import numpy as np
 import pytest
 from PIL import Image
+
+from _i18n_helper import _extract_i18n_dictionaries
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
@@ -86,25 +87,6 @@ def _criar_perfil_uma_variacao(
         json.dumps(metadados, ensure_ascii=False), encoding="utf-8"
     )
     return glifos_dir
-
-
-def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
-    text = i18n_path.read_text(encoding="utf-8")
-    match = re.search(
-        r"const\s+DICTIONARIES\s*=\s*(\{.*?\n\});",
-        text,
-        flags=re.DOTALL,
-    )
-    assert match is not None, "DICTIONARIES nao encontrado em ui/js/i18n.js"
-    raw_obj = match.group(1)
-    normalized = re.sub(
-        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
-        r'\1"\2": {',
-        raw_obj,
-        flags=re.MULTILINE,
-    )
-    normalized = re.sub(r",(\s*[}\]])", r"\1", normalized)
-    return json.loads(normalized)
 
 
 def _segmentar_glifos_horizontais(pagina: Image.Image) -> list[np.ndarray]:
@@ -338,7 +320,7 @@ def test_ocorrencias_consecutivas_mesmo_caractere_distintas(tmp_path: Path) -> N
 
     # Ao menos um par consecutivo deve diferir (em forma ou intensidade de pixels)
     pares_distintos = 0
-    for g1, g2 in zip(ocorrencias, ocorrencias[1:]):
+    for g1, g2 in zip(ocorrencias, ocorrencias[1:], strict=False):
         if g1.shape != g2.shape or not np.array_equal(g1, g2):
             pares_distintos += 1
     assert pares_distintos >= 3
@@ -374,7 +356,7 @@ def test_retrocompatibilidade_hwpy_bridge_cli_latex_e_i18n(tmp_path: Path) -> No
 
     # 2. Bridge (get_initial_state, render_preview, export_pdf)
     demo_dir = ROOT_DIR / "assets" / "demo_profile"
-    bridge = HandwriteBridge(base_dir=ROOT_DIR)
+    bridge = HandwriteBridge(base_dir=tmp_path, resource_dir=ROOT_DIR)
     init_state = bridge.get_initial_state()
     assert init_state["ok"] is True
     assert init_state["defaults"]["micro_variacao"] == pytest.approx(0.5)

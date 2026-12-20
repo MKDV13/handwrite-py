@@ -14,6 +14,8 @@ import numpy as np
 import pymupdf
 from PIL import Image, ImageDraw
 
+from _i18n_helper import _extract_i18n_dictionaries
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
 if str(ROOT_DIR) not in sys.path:
@@ -52,25 +54,6 @@ from handwrite.sheets import (  # noqa: E402
 
 EXPECTED_LANGS = ("pt-BR", "en", "es", "ru", "fr")
 PLACEHOLDER_RE = re.compile(r"\{([A-Za-z0-9_]+)\}")
-
-
-def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
-    text = i18n_path.read_text(encoding="utf-8")
-    match = re.search(
-        r"const\s+DICTIONARIES\s*=\s*(\{.*?\n\});",
-        text,
-        flags=re.DOTALL,
-    )
-    assert match is not None, "DICTIONARIES nao encontrado em ui/js/i18n.js"
-    raw_obj = match.group(1)
-    normalized = re.sub(
-        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
-        r'\1"\2": {',
-        raw_obj,
-        flags=re.MULTILINE,
-    )
-    normalized = re.sub(r",(\s*[}\]])", r"\1", normalized)
-    return json.loads(normalized)
 
 
 def _rasterizar_pdf_para_pngs(pdf_path: Path, out_dir: Path, prefix: str = "fr") -> list[Path]:

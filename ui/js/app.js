@@ -145,7 +145,7 @@ async function initApp() {
   }
 
   const state = {
-    appVersion: initRes.app_version || initRes.app?.version || "1.0.1",
+    appVersion: initRes.app_version || initRes.app?.version || "1.1.0",
     updateInfo: null,
     baseDir: initRes.app?.base_dir || "",
     profiles: initRes.profiles || [],
@@ -321,7 +321,7 @@ async function initApp() {
 
   function formatVersion(raw) {
     const cleaned = String(raw ?? "").trim();
-    if (!cleaned) return "v1.0.1";
+    if (!cleaned) return "v1.1.0";
     return /^v/i.test(cleaned) ? `v${cleaned.slice(1)}` : `v${cleaned}`;
   }
 

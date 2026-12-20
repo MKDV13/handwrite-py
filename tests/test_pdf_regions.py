@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import base64
 import json
-import re
 import sys
 from pathlib import Path
 
 import numpy as np
 import pymupdf
 import pytest
+from _i18n_helper import _extract_i18n_dictionaries
 from PIL import Image, ImageDraw
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -71,25 +71,6 @@ def _criar_imagem_lista(destino: Path, size: tuple[int, int] = (1200, 1600)) -> 
     draw.rectangle([80, 60, size[0] - 80, 140], outline=(30, 30, 30), width=4)
     im.save(destino, format="PNG")
     return destino
-
-
-def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
-    text = i18n_path.read_text(encoding="utf-8")
-    match = re.search(
-        r"const\s+DICTIONARIES\s*=\s*(\{.*?\n\});",
-        text,
-        flags=re.DOTALL,
-    )
-    assert match is not None
-    raw_obj = match.group(1)
-    normalized = re.sub(
-        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
-        r'\1"\2": {',
-        raw_obj,
-        flags=re.MULTILINE,
-    )
-    normalized = re.sub(r",(\s*[}\]])", r"\1", normalized)
-    return json.loads(normalized)
 
 
 def test_inspecao_multipagina_imagem_validacao_e_preservacao_paginas(
@@ -211,6 +192,49 @@ def test_inspecao_multipagina_imagem_validacao_e_preservacao_paginas(
     orig_p1.close()
     for pg in res["pages"]:
         pg.close()
+
+
+def test_renderizar_lista_pdf_regioes_imagem_e_pdf_protegido(tmp_path: Path) -> None:
+    demo_dir = ROOT_DIR / "assets" / "demo_profile"
+    image_path = _criar_imagem_lista(tmp_path / "lista.png", size=(600, 800))
+    image_result = renderizar_lista_pdf_regioes(
+        documento=image_path,
+        regioes=[
+            {
+                "id": "imagem_r1",
+                "page": 0,
+                "x": 0.1,
+                "y": 0.2,
+                "w": 0.8,
+                "h": 0.3,
+                "text": "Resposta em imagem",
+            }
+        ],
+        dir_glifos=demo_dir,
+        dpi=96,
+    )
+    assert image_result["page_count"] == 1
+    assert len(image_result["pages"]) == 1
+    assert image_result["regions_meta"][0]["id"] == "imagem_r1"
+    for page in image_result["pages"]:
+        page.close()
+
+    protected_path = tmp_path / "protegido.pdf"
+    protected = pymupdf.open()
+    protected.new_page()
+    protected.save(
+        str(protected_path),
+        encryption=pymupdf.PDF_ENCRYPT_AES_256,
+        owner_pw="owner-secret",
+        user_pw="user-secret",
+    )
+    protected.close()
+    with pytest.raises(ValueError, match="protegido por senha"):
+        renderizar_lista_pdf_regioes(
+            documento=protected_path,
+            regioes=[],
+            dir_glifos=demo_dir,
+        )
 
 
 def test_clipping_estrito_destaques_latex_e_deteccao_pautas(tmp_path: Path) -> None:
@@ -525,7 +549,7 @@ def test_hwpy_roundtrip_bridge_i18n_e_contratos_ui(tmp_path: Path) -> None:
     assert loaded["pdf_document"]["data_b64"] == raw_b64
 
     # 3. HandwriteBridge: todos os novos endpoints
-    bridge = HandwriteBridge(base_dir=ROOT_DIR)
+    bridge = HandwriteBridge(base_dir=tmp_path, resource_dir=ROOT_DIR)
     pick_cancel = bridge.pick_pdf_regions_document()
     assert pick_cancel["ok"] is True and pick_cancel["cancelled"] is True
 
@@ -580,7 +604,7 @@ def test_hwpy_roundtrip_bridge_i18n_e_contratos_ui(tmp_path: Path) -> None:
     )
     assert sr["ok"] is True
 
-    bridge2 = HandwriteBridge(base_dir=ROOT_DIR)
+    bridge2 = HandwriteBridge(base_dir=tmp_path, resource_dir=ROOT_DIR)
     lr = bridge2.load_project(str(bridge_hwpy))
     assert lr["ok"] is True
     assert lr["state"]["mode"] == "pdf_regions"
@@ -644,7 +668,7 @@ def test_lote2_isolamento_sessao_pdf_regions_continuous_e_concorrencia(
     raw_b64 = base64.b64encode(pdf_path.read_bytes()).decode("ascii")
     bad_b64 = base64.b64encode(b"nao-eh-pdf").decode("ascii")
 
-    bridge = HandwriteBridge(base_dir=ROOT_DIR)
+    bridge = HandwriteBridge(base_dir=tmp_path, resource_dir=ROOT_DIR)
     assert "figure" in bridge._drop_batches_by_kind
 
     # 1. Falha ao carregar base64 invalido nao apaga documento/temp anterior
@@ -744,7 +768,7 @@ def test_lote2_isolamento_sessao_pdf_regions_continuous_e_concorrencia(
     monkeypatch.undo()
 
     # 7. Concorrencia em attach_figure_base64 / list_figures / remove_figure sem IDs duplicados
-    bridge_c = HandwriteBridge(base_dir=ROOT_DIR)
+    bridge_c = HandwriteBridge(base_dir=tmp_path, resource_dir=ROOT_DIR)
 
     def _add_fig(idx: int):
         return bridge_c.attach_figure_base64(f"f{idx}.png", fig_b64)

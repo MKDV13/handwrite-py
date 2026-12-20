@@ -377,26 +377,26 @@ def _criar_patch_sublinhado(
     pad_x = 3
     largura = span + 2 * pad_x
     espessura = max(2.2, 0.82 * _espessura_traco(escala))
-    amp = min(4.2, max(2.0, 4.2 * escala))
+    amp = min(2.4, max(1.1, 2.2 * escala))
     altura_patch = max(14, int(math.ceil((amp + espessura) * 3.0)))
     cy = altura_patch / 2.0
 
     xs = np.arange(span, dtype=np.float32)
     t = xs / max(1.0, float(span - 1))
-    periodo = max(24.0, 46.0 * escala)
+    periodo = max(95.0, 175.0 * escala)
     freq1 = math.tau / periodo
 
     if ritmo_humano:
         fase1 = rng.uniform(0.0, math.tau)
         fase2 = rng.uniform(0.0, math.tau)
-        amp_var = amp * rng.uniform(0.85, 1.22)
+        amp_var = amp * rng.uniform(0.85, 1.15)
         freq1 *= rng.uniform(0.88, 1.15)
-        inclinacao = rng.uniform(-1.1, 1.1) * min(1.5, escala * 2.0)
+        inclinacao = rng.uniform(-0.9, 0.9) * min(1.4, escala * 1.8)
         y_center = (
             cy
             + (t - 0.5) * inclinacao
             + amp_var * np.sin(xs * freq1 + fase1)
-            + (amp * 0.24) * np.sin(xs * (freq1 * 1.9) + fase2)
+            + (amp * 0.16) * np.sin(xs * (freq1 * 1.65) + fase2)
         )
         pressure_curve = 0.88 + 0.12 * np.sin(xs * rng.uniform(0.07, 0.13) + fase2)
     else:
@@ -3395,10 +3395,33 @@ def renderizar_paginas(
             lambda tok: bool(getattr(tok, "strikethrough", False)),
             lambda tok: tok.rgb,
         )
-        st_offset_y = -cell_height_px * 0.24 * escala_linha
-        for s_rgb, sx0, sx1, _, _ in st_runs:
+        for s_rgb, sx0, sx1, s_min_y, _ in st_runs:
             if sx1 <= sx0:
                 continue
+            token_tops = [
+                -min(ry for _, _, ry in ops)
+                for tok, cx, adv, ops in linha_meta
+                if bool(getattr(tok, "strikethrough", False))
+                and not _item_is_blank_space(tok)
+                and tok.rgb == s_rgb
+                and ops
+                and (cx + max(adv, 1.0)) >= (sx0 - 1.0)
+                and cx <= (sx1 + 1.0)
+                and min(ry for _, _, ry in ops) < 0.0
+            ]
+            if token_tops:
+                ref_h = float(statistics.median(token_tops))
+                st_offset_y = -max(
+                    3.0 * dpi_scale,
+                    min(ref_h * 0.38, cell_height_px * 0.20 * escala_linha),
+                )
+            elif s_min_y < -2.0:
+                st_offset_y = -max(
+                    3.0 * dpi_scale,
+                    min((-s_min_y) * 0.35, cell_height_px * 0.20 * escala_linha),
+                )
+            else:
+                st_offset_y = -cell_height_px * 0.13 * escala_linha
             s_patch, s_ox, s_oy = _criar_patch_rasura(
                 sx1 - sx0,
                 s_rgb,

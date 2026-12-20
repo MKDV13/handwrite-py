@@ -1,0 +1,143 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate release and UI versions
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          RELEASE_REF: ${{ github.ref }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tagVersion = $env:RELEASE_REF -replace '^refs/tags/v', ''
+          if (-not $tagVersion) {
+            throw "Release tag must contain a version after the v prefix."
+          }
+
+          $init = Get-Content 'src/handwrite/__init__.py' -Raw
+          if ($init -notmatch '__version__\s*=\s*["''](?<version>[^"'']+)["'']') {
+            throw "Could not read __version__ from src/handwrite/__init__.py."
+          }
+          $projectVersion = $Matches.version
+          if ($tagVersion -cne $projectVersion) {
+            throw "Tag version '$tagVersion' does not match project version '$projectVersion'."
+          }
+
+          $uiVersionChecks = @(
+            @{
+              Path = 'ui/index.html'
+              Pattern = 'id="settings-app-version">\s*v(?<version>[^<]+)<'
+            },
+            @{
+              Path = 'ui/js/app.js'
+              Pattern = 'appVersion:\s*initRes\.app_version\s*\|\|\s*initRes\.app\?\.version\s*\|\|\s*"(?<version>[^"]+)"'
+            },
+            @{
+              Path = 'ui/js/settings.js'
+              Pattern = 'if\s*\(!cleaned\)\s*return\s*"v(?<version>[^"]+)"'
+            }
+          )
+          foreach ($check in $uiVersionChecks) {
+            $content = Get-Content $check.Path -Raw
+            if ($content -notmatch $check.Pattern) {
+              throw "Could not read the UI version from $($check.Path)."
+            }
+            if ($Matches.version -cne $projectVersion) {
+              throw "$($check.Path) version '$($Matches.version)' does not match project version '$projectVersion'."
+            }
+          }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-dev.txt
+      - name: Lint Python
+        run: ruff check --select F,E9,B src tests main.py gerar_folha.py renderizar_texto.py
+      - name: Test updater
+        run: pytest tests/test_updater.py tests/test_updates.py -q
+      - name: Build Windows executable
+        run: python -m PyInstaller --noconfirm --clean HandwritePy.spec
+      - name: Generate and verify checksum manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exePath = Join-Path $PWD 'dist/HandwritePy.exe'
+          $manifestPath = Join-Path $PWD 'dist/SHA256SUMS.txt'
+          if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
+            throw "Executable not found at dist/HandwritePy.exe."
+          }
+
+          $hash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expectedManifest = $hash + '  HandwritePy.exe' + [Environment]::NewLine
+          [System.IO.File]::WriteAllText(
+            $manifestPath,
+            $expectedManifest,
+            (New-Object System.Text.UTF8Encoding($false))
+          )
+
+          $stream = [System.IO.File]::OpenRead($exePath)
+          try {
+            if ($stream.Length -lt 2 -or $stream.ReadByte() -ne 0x4D -or $stream.ReadByte() -ne 0x5A) {
+              throw "dist/HandwritePy.exe does not have a valid PE MZ header."
+            }
+          }
+          finally {
+            $stream.Dispose()
+          }
+
+          $actualManifest = [System.IO.File]::ReadAllText($manifestPath)
+          if ($actualManifest -cne $expectedManifest) {
+            throw "SHA-256 manifest does not match dist/HandwritePy.exe."
+          }
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HandwritePy-windows
+          path: |
+            dist/HandwritePy.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: HandwritePy-windows
+          path: dist
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/HandwritePy.exe dist/SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+          elif [[ "$RELEASE_TAG" == *-* ]]; then
+            gh release create "$RELEASE_TAG" dist/HandwritePy.exe dist/SHA256SUMS.txt --generate-notes --title "HandwritePy $RELEASE_TAG" --prerelease --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$RELEASE_TAG" dist/HandwritePy.exe dist/SHA256SUMS.txt --generate-notes --title "HandwritePy $RELEASE_TAG" --latest --repo "$GITHUB_REPOSITORY"
+          fi

@@ -755,3 +755,316 @@ def test_lote2_isolamento_sessao_pdf_regions_continuous_e_concorrencia(
     ids = [r["figure"]["id"] for r in results]
     assert len(ids) == len(set(ids))
     assert len(bridge_c.list_figures()["figures"]) == 12
+
+
+def test_lote4_paridade_pautas_120_vs_300_dpi(tmp_path: Path) -> None:
+    pdf_path = _criar_pdf_multipagina(
+        tmp_path / "pautas_dpi.pdf", num_paginas=1, com_pautas_pag0=True
+    )
+    img_120, _, _ = rasterizar_pagina_documento(pdf_path, page_index=0, dpi=120)
+    img_300, _, _ = rasterizar_pagina_documento(pdf_path, page_index=0, dpi=300)
+    try:
+        for crop_box_norm in ((0.12, 0.24, 0.88, 0.52), (0.12, 0.25, 0.45, 0.40)):
+            x0n, y0n, x1n, y1n = crop_box_norm
+            crop_120 = img_120.crop(
+                (
+                    int(img_120.width * x0n),
+                    int(img_120.height * y0n),
+                    int(img_120.width * x1n),
+                    int(img_120.height * y1n),
+                )
+            )
+            crop_300 = img_300.crop(
+                (
+                    int(img_300.width * x0n),
+                    int(img_300.height * y0n),
+                    int(img_300.width * x1n),
+                    int(img_300.height * y1n),
+                )
+            )
+            try:
+                l_120 = detectar_pautas_regiao(
+                    crop_120,
+                    line_height_fallback=40.0 * (120.0 / 300.0),
+                    dpi=120,
+                )
+                l_300 = detectar_pautas_regiao(
+                    crop_300,
+                    line_height_fallback=40.0,
+                    dpi=300,
+                )
+                assert len(l_300) >= 3
+                assert len(l_120) == len(l_300)
+                for y120, y300 in zip(l_120, l_300, strict=True):
+                    assert abs((y120 / crop_120.height) - (y300 / crop_300.height)) < 0.015
+            finally:
+                crop_120.close()
+                crop_300.close()
+    finally:
+        img_120.close()
+        img_300.close()
+
+
+def test_lote4_abertura_unica_pymupdf_streaming_e_cleanup_excecao(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from handwrite import renderer as renderer_mod
+
+    demo_dir = ROOT_DIR / "assets" / "demo_profile"
+    pdf_path = _criar_pdf_multipagina(tmp_path / "multi_3p.pdf", num_paginas=3)
+    regioes = [
+        {
+            "id": f"r{i}",
+            "label": f"Q{i + 1}",
+            "page": i,
+            "x": 0.1,
+            "y": 0.2,
+            "w": 0.7,
+            "h": 0.2,
+            "text": f"Resp {i + 1}",
+        }
+        for i in range(3)
+    ]
+
+    open_count = 0
+    orig_open = pymupdf.open
+
+    def _counting_open(*args, **kwargs):
+        nonlocal open_count
+        open_count += 1
+        return orig_open(*args, **kwargs)
+
+    monkeypatch.setattr(pymupdf, "open", _counting_open)
+
+    # 1. Abertura unica com retornar_paginas=True
+    r_mem = renderizar_lista_pdf_regioes(
+        documento=pdf_path,
+        regioes=regioes,
+        dir_glifos=demo_dir,
+        seed=11,
+        dpi=120,
+        retornar_paginas=True,
+    )
+    assert open_count == 1
+    assert len(r_mem["pages"]) == 3
+    for pg in r_mem["pages"]:
+        pg.close()
+
+    # 2. Abertura unica com streaming para PDF (retornar_paginas=False)
+    open_count = 0
+    out_pdf = tmp_path / "streaming_3p.pdf"
+    r_stream = renderizar_lista_pdf_regioes(
+        documento=pdf_path,
+        regioes=regioes,
+        dir_glifos=demo_dir,
+        seed=11,
+        dpi=120,
+        saida_pdf=out_pdf,
+        retornar_paginas=False,
+    )
+    assert open_count == 1
+    assert r_stream["pages"] == []
+    assert out_pdf.is_file()
+    with orig_open(str(out_pdf)) as doc_out:
+        assert len(doc_out) == 3
+
+    # 3. Excecao no meio de PDF multipagina fecha paginas ja renderizadas
+    monkeypatch.undo()
+    closed_imgs: list[int] = []
+    real_compor = renderer_mod._compor_regiao_rgba_em_pagina
+    call_counter = 0
+
+    def _boom_on_page2(destino, regiao_rgba, x0, y0, *, modo_escaneado=False):
+        nonlocal call_counter
+        call_counter += 1
+        if call_counter == 1 or call_counter == 2:
+            orig_close = destino.close
+            idx_track = call_counter
+
+            def _tracked_close():
+                closed_imgs.append(idx_track)
+                return orig_close()
+
+            destino.close = _tracked_close  # type: ignore[method-assign]
+        if call_counter == 3:
+            raise RuntimeError("falha simulada na pagina 3")
+        return real_compor(destino, regiao_rgba, x0, y0, modo_escaneado=modo_escaneado)
+
+    monkeypatch.setattr(renderer_mod, "_compor_regiao_rgba_em_pagina", _boom_on_page2)
+    with pytest.raises(RuntimeError, match="falha simulada na pagina 3"):
+        renderizar_lista_pdf_regioes(
+            documento=pdf_path,
+            regioes=regioes,
+            dir_glifos=demo_dir,
+            seed=11,
+            dpi=120,
+            retornar_paginas=True,
+        )
+    assert 1 in closed_imgs and 2 in closed_imgs
+
+
+def test_lote4_box_mode_colisao_pos_figura_matriz_overflow_e_legenda(
+    tmp_path: Path,
+) -> None:
+    from handwrite.renderer import _renderizar_paginas_core
+
+    demo_dir = ROOT_DIR / "assets" / "demo_profile"
+
+    # 1. Linha 1 x Linha 2 sem colisao em box_mode com baselines_custom=None
+    meta_l12: dict = {}
+    p_l12, _ = _renderizar_paginas_core(
+        texto=r"[cor=#1D4ED8]$$\frac{a}{b}$$[/cor]" + "\n" + "[cor=#B91C1C]Linha 2[/cor]",
+        glifos_dir=demo_dir,
+        escala=0.65,
+        seed=5,
+        ritmo_humano=False,
+        _box_size=(600, 420),
+        _box_baselines=None,
+        _transparent_canvas=True,
+        _box_meta_out=meta_l12,
+    )
+    arr_l12 = np.asarray(p_l12[0], dtype=np.int16)
+    blue_ys = np.where((arr_l12[:, :, 3] > 30) & (arr_l12[:, :, 2] > 150) & (arr_l12[:, :, 0] < 90))[0]
+    red_ys = np.where((arr_l12[:, :, 3] > 30) & (arr_l12[:, :, 0] > 150) & (arr_l12[:, :, 2] < 90))[0]
+    assert len(blue_ys) > 50 and len(red_ys) > 50
+    assert int(red_ys.min()) > int(blue_ys.max())
+    p_l12[0].close()
+
+    # 2. Avanco pos-matriz (Nivel 3) quando linha_idx >= len(baselines_custom)
+    meta_mat: dict = {}
+    p_mat, _ = _renderizar_paginas_core(
+        texto=(
+            "[cor=#1D4ED8]$$\n\\begin{pmatrix}\n1 \\\\ 2 \\\\ 3 \\\\ 4\n\\end{pmatrix}\n$$[/cor]\n"
+            "[cor=#B91C1C]Depois matriz[/cor]"
+        ),
+        glifos_dir=demo_dir,
+        escala=0.58,
+        seed=6,
+        ritmo_humano=False,
+        _box_size=(700, 700),
+        _box_baselines=[60.0, 120.0],
+        _transparent_canvas=True,
+        _box_meta_out=meta_mat,
+    )
+    arr_mat = np.asarray(p_mat[0], dtype=np.int16)
+    b_ys_m = np.where((arr_mat[:, :, 3] > 30) & (arr_mat[:, :, 2] > 150) & (arr_mat[:, :, 0] < 90))[0]
+    r_ys_m = np.where((arr_mat[:, :, 3] > 30) & (arr_mat[:, :, 0] > 150) & (arr_mat[:, :, 2] < 90))[0]
+    assert len(b_ys_m) > 100 and len(r_ys_m) > 50
+    assert int(r_ys_m.min()) > int(b_ys_m.max())
+    p_mat[0].close()
+
+    # 3. Avanco pos-figura + legenda longa sem sobrepor a figura em box_mode
+    fig_img = Image.new("RGB", (400, 300), (20, 160, 60))
+    meta_fig_short: dict = {}
+    p_fig_s, _ = _renderizar_paginas_core(
+        texto=(
+            "[img:fg|largura=70%|legenda=[cor=#B91C1C]Legenda bem longa para quebrar em varias linhas dentro da regiao estreita[/cor]]\n"
+            "[cor=#1D4ED8]Apos figura[/cor]"
+        ),
+        glifos_dir=demo_dir,
+        escala=0.55,
+        seed=7,
+        ritmo_humano=False,
+        figuras={"fg": fig_img},
+        _box_size=(460, 520),
+        _box_baselines=[55.0, 110.0],
+        _transparent_canvas=True,
+        _box_meta_out=meta_fig_short,
+    )
+    arr_fig_s = np.asarray(p_fig_s[0], dtype=np.int16)
+    g_ys_s = np.where((arr_fig_s[:, :, 3] > 30) & (arr_fig_s[:, :, 1] > 120) & (arr_fig_s[:, :, 0] < 80) & (arr_fig_s[:, :, 2] < 100))[0]
+    r_ys_s = np.where((arr_fig_s[:, :, 3] > 30) & (arr_fig_s[:, :, 0] > 150) & (arr_fig_s[:, :, 2] < 90))[0]
+    assert len(g_ys_s) > 1000 and len(r_ys_s) > 50
+    assert int(r_ys_s.min()) > int(g_ys_s.max())
+    assert meta_fig_short["overflow"] is True
+    p_fig_s[0].close()
+
+    meta_fig: dict = {}
+    p_fig, _ = _renderizar_paginas_core(
+        texto=(
+            "[img:fg|largura=70%|legenda=[cor=#B91C1C]Legenda bem longa para quebrar em varias linhas dentro da regiao estreita[/cor]]\n"
+            "[cor=#1D4ED8]Apos figura[/cor]"
+        ),
+        glifos_dir=demo_dir,
+        escala=0.45,
+        seed=7,
+        ritmo_humano=False,
+        figuras={"fg": fig_img},
+        _box_size=(460, 760),
+        _box_baselines=[85.0, 170.0],
+        _transparent_canvas=True,
+        _box_meta_out=meta_fig,
+    )
+    arr_fig = np.asarray(p_fig[0], dtype=np.int16)
+    green_ys = np.where((arr_fig[:, :, 3] > 30) & (arr_fig[:, :, 1] > 120) & (arr_fig[:, :, 0] < 80) & (arr_fig[:, :, 2] < 100))[0]
+    cap_red_ys = np.where((arr_fig[:, :, 3] > 30) & (arr_fig[:, :, 0] > 150) & (arr_fig[:, :, 2] < 90))[0]
+    after_blue_ys = np.where((arr_fig[:, :, 3] > 30) & (arr_fig[:, :, 2] > 150) & (arr_fig[:, :, 0] < 90))[0]
+    assert len(green_ys) > 1000 and len(cap_red_ys) > 50 and len(after_blue_ys) > 50
+    # Legenda comeca estritamente abaixo da figura (nunca sobreposta)
+    assert int(cap_red_ys.min()) > int(green_ys.max())
+    # Texto apos figura fica estritamente abaixo da legenda
+    assert int(after_blue_ys.min()) > int(cap_red_ys.max())
+    p_fig[0].close()
+
+    # 4. Deteccao real de overflow na borda direita (sem folga artificial +16px) e no topo/esquerda
+    # Usa caixa justa onde o texto passa ~6px da largura real
+    meta_probe: dict = {}
+    p_probe, _ = _renderizar_paginas_core(
+        texto="ABCDE",
+        glifos_dir=demo_dir,
+        escala=0.60,
+        seed=3,
+        ritmo_humano=False,
+        _box_size=(1000, 160),
+        _box_baselines=[100.0],
+        _transparent_canvas=True,
+        _box_meta_out=meta_probe,
+    )
+    p_probe[0].close()
+    just_w = int(meta_probe["max_x_px"]) - 6
+    meta_right: dict = {}
+    p_right, _ = _renderizar_paginas_core(
+        texto="ABCDE",
+        glifos_dir=demo_dir,
+        escala=0.60,
+        seed=3,
+        ritmo_humano=False,
+        _box_size=(just_w, 160),
+        _box_baselines=[100.0],
+        _transparent_canvas=True,
+        _box_meta_out=meta_right,
+    )
+    p_right[0].close()
+    assert meta_right["overflow"] is True
+
+    # Topo (baseline muito proxima de y=0)
+    meta_top: dict = {}
+    p_top, _ = _renderizar_paginas_core(
+        texto="ABCDE",
+        glifos_dir=demo_dir,
+        escala=0.65,
+        seed=3,
+        ritmo_humano=False,
+        _box_size=(600, 200),
+        _box_baselines=[8.0],
+        _transparent_canvas=True,
+        _box_meta_out=meta_top,
+    )
+    p_top[0].close()
+    assert meta_top["overflow"] is True
+
+    # Esquerda: linha com [hl] em caixa bem estreita deve vazar x < -1 ou x > can_w + 1
+    meta_left: dict = {}
+    p_left, _ = _renderizar_paginas_core(
+        texto="[hl]A[/hl]",
+        glifos_dir=demo_dir,
+        escala=0.80,
+        seed=3,
+        ritmo_humano=False,
+        _box_size=(20, 140),
+        _box_baselines=[90.0],
+        _transparent_canvas=True,
+        _box_meta_out=meta_left,
+    )
+    p_left[0].close()
+    assert meta_left["overflow"] is True

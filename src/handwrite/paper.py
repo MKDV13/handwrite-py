@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -351,6 +353,185 @@ def calcular_escala_raster_pdf(w_pt: float, h_pt: float, target_dpi: int) -> flo
     return max(1e-6, scale)
 
 
+def _inspecionar_pdf_doc(doc: Any, safe_name: str) -> dict[str, Any]:
+    """Extrai metadados de paginas de um documento PyMuPDF ja aberto."""
+    if getattr(doc, "needs_pass", False):
+        raise ValueError(
+            f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
+        )
+    page_count = len(doc)
+    if page_count == 0:
+        raise ValueError(f"O arquivo PDF '{safe_name}' nao possui paginas.")
+    if page_count > DOCUMENT_MAX_PAGES:
+        raise ValueError(
+            f"O arquivo PDF excede o limite de {DOCUMENT_MAX_PAGES} paginas ({page_count})."
+        )
+    pages: list[dict[str, Any]] = []
+    for idx in range(page_count):
+        rect = doc[idx].rect
+        w_pt = max(1.0, float(rect.width))
+        h_pt = max(1.0, float(rect.height))
+        w_300, h_300 = _limitar_dimensao_canonica(
+            max(1, int(round(w_pt * DOCUMENT_EXPORT_DPI / 72.0))),
+            max(1, int(round(h_pt * DOCUMENT_EXPORT_DPI / 72.0))),
+        )
+        pages.append(
+            {
+                "page": idx,
+                "width_pt": w_pt,
+                "height_pt": h_pt,
+                "width_px_300": w_300,
+                "height_px_300": h_300,
+            }
+        )
+    return {
+        "is_pdf": True,
+        "name": safe_name,
+        "page_count": len(pages),
+        "pages": pages,
+    }
+
+
+def _rasterizar_pagina_pdf_doc(
+    doc: Any,
+    page_index: int,
+    target_dpi: int,
+    safe_name: str,
+) -> tuple[Image.Image, float, float]:
+    """Rasteriza uma pagina de um documento PyMuPDF ja aberto em RGB."""
+    import pymupdf
+
+    if getattr(doc, "needs_pass", False):
+        raise ValueError(
+            f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
+        )
+    page_count = len(doc)
+    if page_count == 0:
+        raise ValueError(f"O arquivo PDF '{safe_name}' nao possui paginas.")
+    if page_count > DOCUMENT_MAX_PAGES:
+        raise ValueError(
+            f"O arquivo PDF excede o limite de {DOCUMENT_MAX_PAGES} paginas ({page_count})."
+        )
+    if page_index >= page_count:
+        raise IndexError(
+            f"Pagina {page_index} fora do intervalo (total: {page_count})."
+        )
+    page = doc[page_index]
+    rect = page.rect
+    w_pt = max(1.0, float(rect.width))
+    h_pt = max(1.0, float(rect.height))
+    scale = calcular_escala_raster_pdf(w_pt, h_pt, target_dpi)
+    pix = page.get_pixmap(
+        matrix=pymupdf.Matrix(scale, scale),
+        colorspace=pymupdf.csRGB,
+        alpha=False,
+    )
+    if (
+        pix.width * pix.height > DOCUMENT_MAX_PIXELS
+        or max(pix.width, pix.height) > DOCUMENT_MAX_RASTER_DIM
+    ):
+        raise ValueError("Pagina PDF excede os limites maximos de rasterizacao.")
+    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    img.load()
+    return img, w_pt, h_pt
+
+
+def _validar_params_raster(page_index: int, dpi: int) -> tuple[int, int]:
+    if isinstance(page_index, bool) or int(page_index) < 0:
+        raise ValueError("page_index deve ser um inteiro >= 0.")
+    if isinstance(dpi, bool) or not (36 <= int(dpi) <= 600):
+        raise ValueError("dpi deve estar entre 36 e 600.")
+    return int(page_index), int(dpi)
+
+
+@contextlib.contextmanager
+def abrir_documento_raster(
+    origem: str | Path | bytes,
+    *,
+    filename: str | None = None,
+    max_bytes: int = DOCUMENT_MAX_BYTES,
+) -> Iterator[tuple[dict[str, Any], Callable[[int, int], tuple[Image.Image, float, float]]]]:
+    """Abre um PDF ou imagem uma unica vez e fornece (doc_info, rasterizar_fn(page_index, dpi))."""
+    is_pdf, caminho, raw_bytes, safe_name = _validar_documento_origem(
+        origem, filename=filename, max_bytes=max_bytes
+    )
+
+    if is_pdf:
+        import pymupdf
+
+        open_kwargs: dict[str, Any] = (
+            {"filename": str(caminho)}
+            if caminho is not None
+            else {"stream": raw_bytes, "filetype": "pdf"}
+        )
+        try:
+            doc_ctx = pymupdf.open(**open_kwargs)
+        except Exception as exc:
+            raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
+
+        with doc_ctx as doc:
+            doc_info = _inspecionar_pdf_doc(doc, safe_name)
+
+            def _raster_pdf(page_index: int, target_dpi: int) -> tuple[Image.Image, float, float]:
+                p_idx, dpi_eff = _validar_params_raster(page_index, target_dpi)
+                return _rasterizar_pagina_pdf_doc(doc, p_idx, dpi_eff, safe_name)
+
+            yield doc_info, _raster_pdf
+        return
+
+    src_img: Path | bytes = caminho if caminho is not None else (raw_bytes or b"")
+    try:
+        base_img = _abrir_imagem_rgb_plana(src_img)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Arquivo de imagem invalido: {exc}") from exc
+
+    try:
+        orig_w, orig_h = base_img.size
+        w_300, h_300 = _limitar_dimensao_canonica(orig_w, orig_h)
+        w_pt = float(w_300 * 72.0 / float(DOCUMENT_EXPORT_DPI))
+        h_pt = float(h_300 * 72.0 / float(DOCUMENT_EXPORT_DPI))
+        doc_info = {
+            "is_pdf": False,
+            "name": safe_name,
+            "page_count": 1,
+            "pages": [
+                {
+                    "page": 0,
+                    "width_pt": w_pt,
+                    "height_pt": h_pt,
+                    "width_px_300": w_300,
+                    "height_px_300": h_300,
+                }
+            ],
+        }
+
+        def _raster_img(page_index: int, target_dpi: int) -> tuple[Image.Image, float, float]:
+            p_idx, dpi_eff = _validar_params_raster(page_index, target_dpi)
+            if p_idx != 0:
+                raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")
+            if dpi_eff == DOCUMENT_EXPORT_DPI:
+                target_w, target_h = w_300, h_300
+            else:
+                scale = dpi_eff / float(DOCUMENT_EXPORT_DPI)
+                target_w = max(1, int(round(w_300 * scale)))
+                target_h = max(1, int(round(h_300 * scale)))
+                target_w, target_h = _limitar_dimensao_canonica(target_w, target_h)
+            if base_img.size != (target_w, target_h):
+                out_img = base_img.resize(
+                    (target_w, target_h), resample=Image.Resampling.LANCZOS
+                )
+            else:
+                out_img = base_img.copy()
+                out_img.load()
+            return out_img, w_pt, h_pt
+
+        yield doc_info, _raster_img
+    finally:
+        base_img.close()
+
+
 def inspecionar_documento_paginas(
     origem: str | Path | bytes,
     *,
@@ -376,41 +557,7 @@ def inspecionar_documento_paginas(
             raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
 
         with doc_ctx as doc:
-            if getattr(doc, "needs_pass", False):
-                raise ValueError(
-                    f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
-                )
-            page_count = len(doc)
-            if page_count == 0:
-                raise ValueError(f"O arquivo PDF '{safe_name}' nao possui paginas.")
-            if page_count > DOCUMENT_MAX_PAGES:
-                raise ValueError(
-                    f"O arquivo PDF excede o limite de {DOCUMENT_MAX_PAGES} paginas ({page_count})."
-                )
-            pages: list[dict[str, Any]] = []
-            for idx in range(page_count):
-                rect = doc[idx].rect
-                w_pt = max(1.0, float(rect.width))
-                h_pt = max(1.0, float(rect.height))
-                w_300, h_300 = _limitar_dimensao_canonica(
-                    max(1, int(round(w_pt * DOCUMENT_EXPORT_DPI / 72.0))),
-                    max(1, int(round(h_pt * DOCUMENT_EXPORT_DPI / 72.0))),
-                )
-                pages.append(
-                    {
-                        "page": idx,
-                        "width_pt": w_pt,
-                        "height_pt": h_pt,
-                        "width_px_300": w_300,
-                        "height_px_300": h_300,
-                    }
-                )
-        return {
-            "is_pdf": True,
-            "name": safe_name,
-            "page_count": len(pages),
-            "pages": pages,
-        }
+            return _inspecionar_pdf_doc(doc, safe_name)
 
     src_img: Path | bytes = caminho if caminho is not None else (raw_bytes or b"")
     try:
@@ -452,13 +599,7 @@ def rasterizar_pagina_documento(
     max_bytes: int = DOCUMENT_MAX_BYTES,
 ) -> tuple[Image.Image, float, float]:
     """Rasteriza uma pagina especifica de PDF ou imagem unica em RGB na resolucao desejada."""
-    if isinstance(page_index, bool) or int(page_index) < 0:
-        raise ValueError("page_index deve ser um inteiro >= 0.")
-    if isinstance(dpi, bool) or not (36 <= int(dpi) <= 600):
-        raise ValueError("dpi deve estar entre 36 e 600.")
-
-    p_idx = int(page_index)
-    target_dpi = int(dpi)
+    p_idx, target_dpi = _validar_params_raster(page_index, dpi)
     is_pdf, caminho, raw_bytes, safe_name = _validar_documento_origem(
         origem, filename=filename, max_bytes=max_bytes
     )
@@ -477,39 +618,7 @@ def rasterizar_pagina_documento(
             raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
 
         with doc_ctx as doc:
-            if getattr(doc, "needs_pass", False):
-                raise ValueError(
-                    f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
-                )
-            page_count = len(doc)
-            if page_count == 0:
-                raise ValueError(f"O arquivo PDF '{safe_name}' nao possui paginas.")
-            if page_count > DOCUMENT_MAX_PAGES:
-                raise ValueError(
-                    f"O arquivo PDF excede o limite de {DOCUMENT_MAX_PAGES} paginas ({page_count})."
-                )
-            if p_idx >= page_count:
-                raise IndexError(
-                    f"Pagina {p_idx} fora do intervalo (total: {page_count})."
-                )
-            page = doc[p_idx]
-            rect = page.rect
-            w_pt = max(1.0, float(rect.width))
-            h_pt = max(1.0, float(rect.height))
-            scale = calcular_escala_raster_pdf(w_pt, h_pt, target_dpi)
-            pix = page.get_pixmap(
-                matrix=pymupdf.Matrix(scale, scale),
-                colorspace=pymupdf.csRGB,
-                alpha=False,
-            )
-            if (
-                pix.width * pix.height > DOCUMENT_MAX_PIXELS
-                or max(pix.width, pix.height) > DOCUMENT_MAX_RASTER_DIM
-            ):
-                raise ValueError("Pagina PDF excede os limites maximos de rasterizacao.")
-            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-            img.load()
-            return img, w_pt, h_pt
+            return _rasterizar_pagina_pdf_doc(doc, p_idx, target_dpi, safe_name)
 
     if p_idx != 0:
         raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")
@@ -540,21 +649,34 @@ def detectar_pautas_regiao(
     recorte_rgb: Image.Image,
     *,
     line_height_fallback: float,
+    dpi: int = DOCUMENT_EXPORT_DPI,
 ) -> list[float]:
     """Detecta linhas horizontais impressas dentro de um recorte de regiao.
 
     Retorna lista ordenada de coordenadas Y (em pixels locais do recorte)
     ou [] quando a regiao for em branco/nao pautada.
     """
+    dpi_scale = max(36.0, float(dpi)) / float(DOCUMENT_EXPORT_DPI)
+    min_rw = max(12, int(round(30.0 * dpi_scale)))
+    min_rh = max(10, int(round(24.0 * dpi_scale)))
     rw, rh = recorte_rgb.size
-    if rw < 30 or rh < 24:
+    if rw < min_rw or rh < min_rh:
         return []
 
-    lh_fb = max(12.0, float(line_height_fallback))
-    arr_rgb = np.asarray(recorte_rgb.convert("RGB"), dtype=np.uint8)
+    lh_fb = max(12.0 * dpi_scale, float(line_height_fallback))
+    if recorte_rgb.mode == "RGB":
+        arr_rgb = np.asarray(recorte_rgb, dtype=np.uint8)
+    else:
+        rgb_conv = recorte_rgb.convert("RGB")
+        try:
+            arr_rgb = np.array(rgb_conv, dtype=np.uint8, copy=True)
+        finally:
+            rgb_conv.close()
     gray = cv2.cvtColor(arr_rgb, cv2.COLOR_RGB2GRAY)
 
-    k_blur_h = max(9, min(31, (rh // 3) | 1))
+    blur_min = max(5, int(round(9.0 * dpi_scale)) | 1)
+    blur_max = max(blur_min, int(round(31.0 * dpi_scale)) | 1)
+    k_blur_h = max(blur_min, min(blur_max, (rh // 3) | 1)) | 1
     bg = cv2.GaussianBlur(gray, (1, k_blur_h), 0)
     diff = np.clip(bg.astype(np.float32) - gray.astype(np.float32), 0.0, 255.0)
 
@@ -565,9 +687,11 @@ def detectar_pautas_regiao(
     thr_px = max(6.0, p75 * 3.0 + 3.0)
 
     mask_full = (diff >= thr_px).astype(np.uint8)
-    k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 1))
+    k_close_w = max(3, int(round(7.0 * dpi_scale)) | 1)
+    k_open_min = max(6, int(round(15.0 * dpi_scale)))
+    k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (k_close_w, 1))
     k_open = cv2.getStructuringElement(
-        cv2.MORPH_RECT, (max(15, int(round(rw * 0.18))), 1)
+        cv2.MORPH_RECT, (max(k_open_min, int(round(rw * 0.18))), 1)
     )
     horiz_lines = cv2.morphologyEx(
         cv2.morphologyEx(mask_full, cv2.MORPH_CLOSE, k_close),
@@ -581,12 +705,13 @@ def detectar_pautas_regiao(
     if len(ys) == 0:
         return []
 
-    max_band_h = max(12, int(round(rh * 0.08)))
-    y_min_valid = max(6.0, lh_fb * 0.20)
-    y_max_valid = float(rh) - 2.0
+    max_band_h = max(max(5, int(round(12.0 * dpi_scale))), int(round(rh * 0.08)))
+    y_min_valid = max(6.0 * dpi_scale, lh_fb * 0.20)
+    y_max_valid = float(rh) - max(1.0, 2.0 * dpi_scale)
 
     raw_centroids: list[float] = []
-    splits = np.where(np.diff(ys) > 3)[0] + 1
+    split_gap = max(1, int(round(3.0 * dpi_scale)))
+    splits = np.where(np.diff(ys) > split_gap)[0] + 1
     for grupo in np.split(ys, splits):
         if int(grupo[-1] - grupo[0] + 1) > max_band_h:
             continue
@@ -602,7 +727,7 @@ def detectar_pautas_regiao(
     if len(raw_centroids) == 1:
         return raw_centroids
 
-    min_step = max(12.0, lh_fb * 0.35)
+    min_step = max(12.0 * dpi_scale, lh_fb * 0.35)
     if len(raw_centroids) == 2:
         gap = raw_centroids[1] - raw_centroids[0]
         if min_step <= gap <= lh_fb * 3.5:

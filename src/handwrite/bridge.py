@@ -1966,8 +1966,9 @@ class HandwriteBridge:
                     dpi=DOCUMENT_EXPORT_DPI,
                     page_index=None,
                     saida_pdf=destino_path,
+                    retornar_paginas=False,
                 )
-            for pg_img in res["pages"]:
+            for pg_img in res.get("pages", ()):
                 pg_img.close()
             with self._state_lock:
                 self._session_output_dirs.add(Path(res["pdf"]).resolve().parent)

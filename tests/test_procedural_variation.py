@@ -495,3 +495,35 @@ def test_retrocompatibilidade_hwpy_bridge_cli_latex_e_i18n(tmp_path: Path) -> No
     assert "micro_variacao" in app_js
     assert "slider-micro-variation" in app_js
     assert "syncMicroVariationUI" in app_js
+
+
+def test_lote4_paridade_escaneado_continuo_max_paginas(tmp_path: Path) -> None:
+    glifos_dir = _criar_perfil_uma_variacao(tmp_path / "g_scan_par", chars="ao")
+    texto = "\n".join(["ao ao ao"] * 120)
+
+    pags_trunc, _ = renderizar_paginas(
+        texto=texto,
+        glifos_dir=glifos_dir,
+        pauta=True,
+        escala=0.72,
+        seed=2026,
+        max_paginas=3,
+        ritmo_humano=True,
+        modo_escaneado=True,
+    )
+    pags_full, _ = renderizar_paginas(
+        texto=texto,
+        glifos_dir=glifos_dir,
+        pauta=True,
+        escala=0.72,
+        seed=2026,
+        max_paginas=None,
+        ritmo_humano=True,
+        modo_escaneado=True,
+    )
+    assert len(pags_trunc) == 3
+    assert len(pags_full) > 3
+    for i in range(3):
+        assert np.array_equal(np.asarray(pags_trunc[i]), np.asarray(pags_full[i]))
+    for pg in pags_trunc + pags_full:
+        pg.close()

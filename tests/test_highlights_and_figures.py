@@ -628,3 +628,99 @@ def test_lote3_moeda_dolar_aninhamento_recursao_legenda_e_latex_false(
     assert blocos_nl[0][1] == []
     assert blocos_nl[1][1] == []
     assert "".join(sc.char for sc in blocos_nl[2][1]) == "Texto"
+
+
+def test_lote4_destaques_u_s_hl_sobre_fracao_e_vetor_coluna(tmp_path: Path) -> None:
+    glifos_dir = _criar_glifos_teste(
+        tmp_path / "g_lote4_hl",
+        chars="abx0123456789=-+()[]{}|",
+    )
+
+    # 1. [u] sobre fracao: sublinhado fica estritamente abaixo do denominador
+    p_base, _ = renderizar_paginas(
+        texto=r"$$\frac{a}{b}$$",
+        glifos_dir=glifos_dir,
+        pauta=False,
+        escala=0.65,
+        seed=1,
+        ritmo_humano=False,
+        modo_escaneado=False,
+    )
+    arr_base = np.asarray(p_base[0].convert("RGB"), dtype=np.int16)
+    dark_ys_base = np.where(arr_base.max(axis=2) < 60)[0]
+    assert len(dark_ys_base) > 100
+    p_base[0].close()
+
+    p_u, _ = renderizar_paginas(
+        texto=r"$$[u]\frac{a}{b}[/u]$$",
+        glifos_dir=glifos_dir,
+        pauta=False,
+        escala=0.65,
+        seed=1,
+        ritmo_humano=False,
+        modo_escaneado=False,
+    )
+    arr_u = np.asarray(p_u[0].convert("RGB"), dtype=np.int16)
+    diff_u_ys = np.where(np.abs(arr_u - arr_base).max(axis=2) > 40)[0]
+    assert len(diff_u_ys) > 50
+    assert int(diff_u_ys.min()) > int(dark_ys_base.max())
+    p_u[0].close()
+
+    # 2. [s] sobre fracao: rasura fica proxima do centro vertical (nao apenas no numerador)
+    p_s, _ = renderizar_paginas(
+        texto=r"$$[s]\frac{a}{b}[/s]$$",
+        glifos_dir=glifos_dir,
+        pauta=False,
+        escala=0.65,
+        seed=1,
+        ritmo_humano=False,
+        modo_escaneado=False,
+    )
+    arr_s = np.asarray(p_s[0].convert("RGB"), dtype=np.int16)
+    diff_s_ys = np.where(np.abs(arr_s - arr_base).max(axis=2) > 40)[0]
+    assert len(diff_s_ys) > 50
+    dark_mid = (float(dark_ys_base.min()) + float(dark_ys_base.max())) * 0.5
+    strike_mid = float(diff_s_ys.mean())
+    assert abs(strike_mid - dark_mid) <= 18.0
+    p_s[0].close()
+
+    # 3. [hl] sobre vetor coluna 4x1 (alto e estreito): cobre tercos superior, medio e inferior
+    p_vec, _ = renderizar_paginas(
+        texto="$$[hl]\\begin{pmatrix} 1 \\\\ 2 \\\\ 3 \\\\ 4 \\end{pmatrix}[/hl]$$",
+        glifos_dir=glifos_dir,
+        pauta=False,
+        escala=0.65,
+        seed=2,
+        ritmo_humano=False,
+        modo_escaneado=False,
+    )
+    arr_v = np.asarray(p_vec[0].convert("RGB"), dtype=np.int16)
+    hl_v = (arr_v[:, :, 0] > 215) & (arr_v[:, :, 1] > 200) & (arr_v[:, :, 2] < 185)
+    dark_ys_v = np.where(arr_v.max(axis=2) < 60)[0]
+    assert len(dark_ys_v) > 200
+    y0_v, y1_v = int(dark_ys_v.min()), int(dark_ys_v.max())
+    t1 = y0_v + (y1_v - y0_v) // 3
+    t2 = y0_v + 2 * (y1_v - y0_v) // 3
+    assert int(np.count_nonzero(hl_v[y0_v:t1])) > 100
+    assert int(np.count_nonzero(hl_v[t1:t2])) > 100
+    assert int(np.count_nonzero(hl_v[t2 : y1_v + 1])) > 100
+    p_vec[0].close()
+
+    # 4. [hl] sobre equacao em bloco simples acompanha rel_baseline_eq
+    p_blk, _ = renderizar_paginas(
+        texto="$$[hl]x = 1[/hl]$$",
+        glifos_dir=glifos_dir,
+        pauta=False,
+        escala=0.65,
+        seed=2,
+        ritmo_humano=False,
+        modo_escaneado=False,
+    )
+    arr_b = np.asarray(p_blk[0].convert("RGB"), dtype=np.int16)
+    hl_b = (arr_b[:, :, 0] > 215) & (arr_b[:, :, 1] > 200) & (arr_b[:, :, 2] < 185)
+    dark_ys_b = np.where(arr_b.max(axis=2) < 60)[0]
+    hl_ys_b = np.where(hl_b.any(axis=1))[0]
+    assert len(dark_ys_b) > 50 and len(hl_ys_b) > 20
+    assert int(hl_ys_b.min()) <= int(dark_ys_b.min()) + 2
+    assert int(hl_ys_b.max()) >= int(dark_ys_b.max()) - 2
+    p_blk[0].close()

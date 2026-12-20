@@ -692,3 +692,41 @@ def test_lote3_tags_inline_em_blocos_latex_e_edge_cases(tmp_path: Path) -> None:
         latex=True,
     )
     assert len(blocos_in_p) == 1 and blocos_in_p[0][0] is False
+
+
+def test_lote4_expoente_multicaractere_apos_elemento_alto(tmp_path: Path) -> None:
+    glifos_dir = _criar_glifos_teste(
+        tmp_path / "g_lote4_sup",
+        chars="0123456789=-+()[]{}",
+    )
+    for expr in (
+        [
+            ("$$\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}^{", "#141414"),
+            ("-", "#1D4ED8"),
+            ("1", "#B91C1C"),
+            ("}$$", "#141414"),
+        ],
+        [
+            ("$$\\left(\\frac{1}{2}\\right)^{", "#141414"),
+            ("2", "#1D4ED8"),
+            ("0", "#B91C1C"),
+            ("}$$", "#141414"),
+        ],
+    ):
+        pags, aus = renderizar_paginas(
+            segmentos=expr,
+            glifos_dir=glifos_dir,
+            pauta=False,
+            escala=0.65,
+            seed=4,
+            ritmo_humano=False,
+            modo_escaneado=False,
+        )
+        assert aus == []
+        arr = np.asarray(pags[0].convert("RGB"), dtype=np.int16)
+        blue_ys = np.where((arr[:, :, 2] > 150) & (arr[:, :, 0] < 90))[0]
+        red_ys = np.where((arr[:, :, 0] > 150) & (arr[:, :, 2] < 90))[0]
+        assert len(blue_ys) > 20 and len(red_ys) > 20
+        assert abs(float(blue_ys.mean()) - float(red_ys.mean())) <= 4.0
+        assert abs(int(blue_ys.min()) - int(red_ys.min())) <= 4
+        pags[0].close()

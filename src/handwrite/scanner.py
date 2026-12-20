@@ -8,7 +8,13 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-from handwrite.paper import MARGIN_BOTTOM_PX, MARGIN_LEFT_PX, PAGE_H_PX, PAGE_W_PX
+from handwrite.paper import (
+    DOCUMENT_EXPORT_DPI,
+    MARGIN_BOTTOM_PX,
+    MARGIN_LEFT_PX,
+    PAGE_H_PX,
+    PAGE_W_PX,
+)
 
 _OPENCV_MAX_DIM = 32767
 
@@ -22,9 +28,18 @@ def _finalizar_pagina_escaneada(
     can_h: int,
     rng: random.Random,
     fundo_base: Image.Image | None = None,
+    *,
+    dpi: int = DOCUMENT_EXPORT_DPI,
 ) -> Image.Image:
     """Compoe papel off-white (ou fundo personalizado), pauta, tinta multiply, textura e micro-rotacao."""
     oversize = can_w >= _OPENCV_MAX_DIM or can_h >= _OPENCV_MAX_DIM
+    dpi_scale = max(36.0, float(dpi)) / float(DOCUMENT_EXPORT_DPI)
+    line_w = max(1, int(round(2.0 * dpi_scale)))
+    pauta_k = max(3, int(round(3.0 * dpi_scale)) | 1)
+    pauta_sigma = max(0.15, 0.8 * dpi_scale)
+    ink_k = max(3, int(round(3.0 * dpi_scale)) | 1)
+    ink_sigma = max(0.10, 0.45 * dpi_scale)
+
     sx = can_w / float(PAGE_W_PX)
     sy = can_h / float(PAGE_H_PX)
     margin_bottom = float(MARGIN_BOTTOM_PX) * sy
@@ -34,9 +49,16 @@ def _finalizar_pagina_escaneada(
 
     if fundo_base is not None:
         base_rgb = fundo_base.convert("RGB")
-        if base_rgb.size != (can_w, can_h):
-            base_rgb = base_rgb.resize((can_w, can_h), resample=Image.Resampling.LANCZOS)
-        paper = np.asarray(base_rgb, dtype=np.float32)
+        try:
+            if base_rgb.size != (can_w, can_h):
+                resized_base = base_rgb.resize(
+                    (can_w, can_h), resample=Image.Resampling.LANCZOS
+                )
+                base_rgb.close()
+                base_rgb = resized_base
+            paper = np.array(base_rgb, dtype=np.float32, copy=True)
+        finally:
+            base_rgb.close()
         borda = max(4, min(20, can_w // 100, can_h // 100))
         amostras = np.concatenate(
             [
@@ -48,37 +70,49 @@ def _finalizar_pagina_escaneada(
             axis=0,
         )
         med = np.median(amostras, axis=0)
+        del amostras
         border_value = (int(round(med[0])), int(round(med[1])), int(round(med[2])))
     else:
         gx = np.linspace(1.004, 0.968, can_w, dtype=np.float32)[None, :]
         gy = np.linspace(1.003, 0.962, can_h, dtype=np.float32)[:, None]
         illum = gx * gy
+        del gx, gy
         paper = np.empty((can_h, can_w, 3), dtype=np.float32)
-        paper[:, :, 0] = 246.0 * illum
-        paper[:, :, 1] = 244.0 * illum
-        paper[:, :, 2] = 239.0 * illum
+        paper[:, :, 0] = illum * np.float32(246.0)
+        paper[:, :, 1] = illum * np.float32(244.0)
+        paper[:, :, 2] = illum * np.float32(239.0)
+        del illum
 
         if pauta:
-            paper_u8 = np.clip(paper, 0, 255).astype(np.uint8)
+            np.clip(paper, 0.0, 255.0, out=paper)
+            paper_u8 = paper.astype(np.uint8)
             if oversize:
                 paper_pil = Image.fromarray(paper_u8, mode="RGB")
-                draw = ImageDraw.Draw(paper_pil)
-                y = first_baseline_y
-                while y <= can_h - margin_bottom:
-                    yi = int(round(y))
+                del paper_u8
+                try:
+                    draw = ImageDraw.Draw(paper_pil)
+                    y = first_baseline_y
+                    while y <= can_h - margin_bottom:
+                        yi = int(round(y))
+                        draw.line(
+                            [(x_start, yi), (x_end, yi)],
+                            fill=(213, 224, 234),
+                            width=line_w,
+                        )
+                        y += line_height_px
                     draw.line(
-                        [(x_start, yi), (x_end, yi)],
-                        fill=(213, 224, 234),
-                        width=2,
+                        [(margin_x, 0), (margin_x, can_h)],
+                        fill=(234, 194, 198),
+                        width=line_w,
                     )
-                    y += line_height_px
-                draw.line(
-                    [(margin_x, 0), (margin_x, can_h)],
-                    fill=(234, 194, 198),
-                    width=2,
-                )
-                paper_pil = paper_pil.filter(ImageFilter.GaussianBlur(radius=0.8))
-                paper = np.asarray(paper_pil, dtype=np.float32)
+                    blurred_pil = paper_pil.filter(
+                        ImageFilter.GaussianBlur(radius=pauta_sigma)
+                    )
+                    paper_pil.close()
+                    paper_pil = blurred_pil
+                    paper = np.array(paper_pil, dtype=np.float32, copy=True)
+                finally:
+                    paper_pil.close()
             else:
                 y = first_baseline_y
                 while y <= can_h - margin_bottom:
@@ -88,7 +122,7 @@ def _finalizar_pagina_escaneada(
                         (x_start, yi),
                         (x_end, yi),
                         (213, 224, 234),
-                        thickness=2,
+                        thickness=line_w,
                     )
                     y += line_height_px
                 cv2.line(
@@ -96,58 +130,104 @@ def _finalizar_pagina_escaneada(
                     (margin_x, 0),
                     (margin_x, can_h),
                     (234, 194, 198),
-                    thickness=2,
+                    thickness=line_w,
                 )
-                paper_u8 = cv2.GaussianBlur(paper_u8, (3, 3), 0.8)
+                paper_u8 = cv2.GaussianBlur(paper_u8, (pauta_k, pauta_k), pauta_sigma)
                 paper = paper_u8.astype(np.float32)
+                del paper_u8
         border_value = (243, 241, 236)
 
-    paper_f = paper / 255.0
+    paper *= np.float32(1.0 / 255.0)
 
-    ink_arr = np.asarray(camada_tinta, dtype=np.float32) / 255.0
-    ink_rgb = ink_arr[:, :, :3]
-    ink_alpha = ink_arr[:, :, 3:4]
-    absorption = ink_alpha * (1.0 - ink_rgb)
-    if oversize:
-        abs_eff = absorption
-    else:
-        abs_blur = cv2.GaussianBlur(absorption, (3, 3), 0.45)
-        abs_eff = np.clip(0.75 * absorption + 0.25 * abs_blur, 0.0, 1.0)
+    ink_u8 = np.asarray(camada_tinta, dtype=np.uint8)
+    absorption = np.empty((can_h, can_w, 3), dtype=np.float32)
+    np.copyto(absorption, ink_u8[:, :, :3])
+    absorption *= np.float32(-1.0 / 255.0)
+    absorption += np.float32(1.0)
+    ink_alpha = ink_u8[:, :, 3:4].astype(np.float32)
+    ink_alpha *= np.float32(1.0 / 255.0)
+    absorption *= ink_alpha
+    del ink_alpha, ink_u8
 
-    comp = paper_f * (1.0 - abs_eff) * 255.0
+    if not oversize:
+        abs_blur = cv2.GaussianBlur(absorption, (ink_k, ink_k), ink_sigma)
+        absorption *= np.float32(0.75)
+        abs_blur *= np.float32(0.25)
+        absorption += abs_blur
+        del abs_blur
+        np.clip(absorption, 0.0, 1.0, out=absorption)
+
+    absorption *= np.float32(-1.0)
+    absorption += np.float32(1.0)
+    paper *= absorption
+    del absorption
+    paper *= np.float32(255.0)
 
     np_rng = np.random.default_rng(rng.randrange(0, 2**32))
-    coarse_std = 1.0 if fundo_base is not None else 1.4
-    coarse = np_rng.normal(
-        0.0, coarse_std, size=(max(8, can_h // 4), max(8, can_w // 4))
-    ).astype(np.float32)
+    coarse_div = max(1.0, 4.0 * dpi_scale)
+    coarse_h = max(
+        8,
+        (can_h // 4)
+        if int(dpi) == DOCUMENT_EXPORT_DPI
+        else int(round(can_h / coarse_div)),
+    )
+    coarse_w = max(
+        8,
+        (can_w // 4)
+        if int(dpi) == DOCUMENT_EXPORT_DPI
+        else int(round(can_w / coarse_div)),
+    )
+    coarse_std = (1.0 if fundo_base is not None else 1.4) * dpi_scale
+    coarse = np_rng.normal(0.0, coarse_std, size=(coarse_h, coarse_w)).astype(np.float32)
     if oversize:
-        fibra_pil = Image.fromarray(coarse, mode="F").resize(
-            (can_w, can_h), resample=Image.Resampling.BILINEAR
-        )
-        fibra = np.asarray(fibra_pil, dtype=np.float32)
+        fibra_pil = Image.fromarray(coarse, mode="F")
+        del coarse
+        try:
+            resized_fibra = fibra_pil.resize(
+                (can_w, can_h), resample=Image.Resampling.BILINEAR
+            )
+            fibra_pil.close()
+            fibra_pil = resized_fibra
+            fibra = np.array(fibra_pil, dtype=np.float32, copy=True)
+        finally:
+            fibra_pil.close()
     else:
         fibra = cv2.resize(coarse, (can_w, can_h), interpolation=cv2.INTER_LINEAR)
-    if fundo_base is not None:
-        grao = np_rng.integers(-1, 2, size=(can_h, can_w), dtype=np.int16).astype(
-            np.float32
-        )
-    else:
-        grao = np_rng.integers(-2, 3, size=(can_h, can_w), dtype=np.int16).astype(
-            np.float32
-        )
-    ruido = (fibra + grao)[:, :, None]
-    comp_u8 = np.clip(np.rint(comp + ruido), 0, 255).astype(np.uint8)
+        del coarse
+
+    grao_lim = 1 if fundo_base is not None else 2
+    grao = np_rng.integers(
+        -grao_lim, grao_lim + 1, size=(can_h, can_w), dtype=np.int16
+    ).astype(np.float32)
+    if dpi_scale != 1.0:
+        grao *= np.float32(dpi_scale)
+    fibra += grao
+    del grao
+    paper += fibra[:, :, None]
+    del fibra
+
+    np.rint(paper, out=paper)
+    np.clip(paper, 0.0, 255.0, out=paper)
+    comp_u8 = paper.astype(np.uint8)
+    del paper
 
     angle_deg = rng.uniform(0.08, 0.30) * rng.choice((-1.0, 1.0))
     if oversize:
-        rotated_pil = Image.fromarray(comp_u8, mode="RGB").rotate(
-            angle_deg,
-            resample=Image.Resampling.BILINEAR,
-            expand=False,
-            fillcolor=border_value,
-        )
-        return rotated_pil.convert("RGBA")
+        comp_pil = Image.fromarray(comp_u8, mode="RGB")
+        del comp_u8
+        try:
+            rotated_pil = comp_pil.rotate(
+                angle_deg,
+                resample=Image.Resampling.BILINEAR,
+                expand=False,
+                fillcolor=border_value,
+            )
+        finally:
+            comp_pil.close()
+        try:
+            return rotated_pil.convert("RGBA")
+        finally:
+            rotated_pil.close()
 
     matriz = cv2.getRotationMatrix2D((can_w / 2.0, can_h / 2.0), angle_deg, 1.0)
     rotated = cv2.warpAffine(
@@ -158,4 +238,10 @@ def _finalizar_pagina_escaneada(
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=border_value,
     )
-    return Image.fromarray(rotated, mode="RGB").convert("RGBA")
+    del comp_u8
+    rotated_pil = Image.fromarray(rotated, mode="RGB")
+    del rotated
+    try:
+        return rotated_pil.convert("RGBA")
+    finally:
+        rotated_pil.close()

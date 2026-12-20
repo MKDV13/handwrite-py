@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-import atexit
+import atexit  # noqa: F401
 import base64
 import binascii
 import contextlib
 import ctypes
-import hashlib
+import hashlib  # noqa: F401
 import io
 import json
 import math
 import os
-import platform
+import platform  # noqa: F401
 import posixpath
 import re
 import shutil
@@ -25,7 +25,7 @@ import urllib.error
 import urllib.request
 import uuid
 import warnings
-import webbrowser
+import webbrowser  # noqa: F401
 import weakref
 from pathlib import Path
 from typing import Any
@@ -33,7 +33,7 @@ from urllib.parse import unquote, urlparse
 
 from PIL import Image
 
-from handwrite import __version__
+from handwrite import __version__  # noqa: F401
 
 from handwrite.extractor import (
     _ler_imagem_bgr,
@@ -42,37 +42,37 @@ from handwrite.extractor import (
     validar_layout,
 )
 from handwrite.markup import (
-    MAX_PROJECT_FIGURES,
-    decode_figure_base64,
-    open_validated_figure_bytes,
-    validate_figure_id,
+    MAX_PROJECT_FIGURES,  # noqa: F401
+    decode_figure_base64,  # noqa: F401
+    open_validated_figure_bytes,  # noqa: F401
+    validate_figure_id,  # noqa: F401
 )
 from handwrite.paper import (
-    DOCUMENT_DEFAULT_PREVIEW_DPI,
-    DOCUMENT_EXPORT_DPI,
+    DOCUMENT_DEFAULT_PREVIEW_DPI,  # noqa: F401
+    DOCUMENT_EXPORT_DPI,  # noqa: F401
     DOCUMENT_MAX_PAGES,
     DOCUMENT_MAX_PIXELS,
     DOCUMENT_MAX_RASTER_DIM,
     calcular_escala_raster_pdf,
-    inspecionar_documento_paginas,
-    rasterizar_pagina_documento,
+    inspecionar_documento_paginas,  # noqa: F401
+    rasterizar_pagina_documento,  # noqa: F401
 )
 from handwrite.profiles import (
     _WINDOWS_RESERVED_NAMES,
     _is_readonly_profile,
-    _resolve_demo_dir,
+    _resolve_demo_dir,  # noqa: F401
     _resolve_package_root,
     _validate_finite_float,
     _validate_strict_int,
-    atomic_write_json,
+    atomic_write_json,  # noqa: F401
     build_digital_capture_queue,
     clone_profile,
     create_profile,
     delete_glyph_variation,
-    get_profile_lock,
-    is_unc_path,
+    get_profile_lock,  # noqa: F401
+    is_unc_path,  # noqa: F401
     list_glyphs,
-    list_profiles,
+    list_profiles,  # noqa: F401
     reject_unc_path,
     resolve_writable_base_dir,
     salvar_glifo_digital,
@@ -80,19 +80,19 @@ from handwrite.profiles import (
 )
 from handwrite.projects import (
     DEFAULT_PROJECT_STATE,
-    MAX_PROJECT_FIGURES_TOTAL_BYTES,
-    PDF_DOCUMENT_EMBED_MAX_BYTES,
-    PROJECT_SCHEMA_VERSION,
+    MAX_PROJECT_FIGURES_TOTAL_BYTES,  # noqa: F401
+    PDF_DOCUMENT_EMBED_MAX_BYTES,  # noqa: F401
+    PROJECT_SCHEMA_VERSION,  # noqa: F401
     limpar_texto_ia,
     load_project,
-    normalizar_regioes,
+    normalizar_regioes,  # noqa: F401
     save_project,
 )
 from handwrite.renderer import (
     MAX_RENDER_PAGES,
-    renderizar_lista_pdf_regioes,
+    renderizar_lista_pdf_regioes,  # noqa: F401
     renderizar_paginas,
-    renderizar_texto,
+    renderizar_texto,  # noqa: F401
 )
 from handwrite.sheets import build_layout_for_sheet_type, gerar_folha
 
@@ -121,15 +121,24 @@ _ACTIVE_DROP_TEMP_DIRS: set[str] = set()
 _ACTIVE_DROP_TEMP_DIRS_LOCK = threading.Lock()
 _UNSAFE_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _WHITESPACE_RE = re.compile(r"\s+")
-_ASCII_WHITESPACE_CHARS = (" ", "\n", "\r", "\t", "\f", "\v", "\x1c", "\x1d", "\x1e", "\x1f")
+_ASCII_WHITESPACE_CHARS = (
+    " ",
+    "\n",
+    "\r",
+    "\t",
+    "\f",
+    "\v",
+    "\x1c",
+    "\x1d",
+    "\x1e",
+    "\x1f",
+)
 
 GITHUB_REPO = "MKDV13/handwrite-py"
 GITHUB_RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 GITHUB_RELEASES_WEB_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 ALLOWED_RELEASE_PATH_PREFIX = f"/{GITHUB_REPO}/releases"
-OPEN_IN_OS_SAFE_EXTS: frozenset[str] = frozenset(
-    {".pdf", ".png", ".jpg", ".jpeg"}
-)
+OPEN_IN_OS_SAFE_EXTS: frozenset[str] = frozenset({".pdf", ".png", ".jpg", ".jpeg"})
 UPDATE_CHECK_TIMEOUT_S = 4.0
 UPDATE_CHECK_MAX_BYTES = 512 * 1024
 
@@ -154,6 +163,7 @@ class _RestrictedUpdateRedirectHandler(urllib.request.HTTPRedirectHandler):
                 fp,
             )
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
 
 _SEMVER_RE = re.compile(
     r"^\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\s*$",
@@ -202,7 +212,11 @@ def _is_allowed_release_url(url: str | None) -> bool:
     if not url:
         return False
     text = str(url).strip()
-    if not text or "\\" in text or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text):
+    if (
+        not text
+        or "\\" in text
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text)
+    ):
         return False
     parsed = urlparse(text)
     if (
@@ -266,8 +280,7 @@ def _normalize_ui_theme(theme: str | None, *, strict: bool = False) -> str:
         return raw
     if strict:
         raise ValueError(
-            f"Tema de interface nao suportado: {theme!r}. "
-            "Use: system, light ou dark."
+            f"Tema de interface nao suportado: {theme!r}. Use: system, light ou dark."
         )
     return "system"
 
@@ -305,13 +318,17 @@ def _normalize_editor_split_ratio(value: Any, *, strict: bool = False) -> float:
         raw = str(value).strip()
         if not raw:
             if strict:
-                raise ValueError("Proporcao do editor invalida: informe um numero finito.")
+                raise ValueError(
+                    "Proporcao do editor invalida: informe um numero finito."
+                )
             return EDITOR_SPLIT_RATIO_DEFAULT
         try:
             num = float(raw)
         except ValueError as exc:
             if strict:
-                raise ValueError("Proporcao do editor invalida: informe um numero finito.") from exc
+                raise ValueError(
+                    "Proporcao do editor invalida: informe um numero finito."
+                ) from exc
             return EDITOR_SPLIT_RATIO_DEFAULT
 
     if not math.isfinite(num):
@@ -349,9 +366,7 @@ def _sanitize_dropped_filename(raw_name: Any) -> str:
     return name
 
 
-def _decode_dropped_base64(
-    content_b64: Any, *, max_bytes: int | None = None
-) -> bytes:
+def _decode_dropped_base64(content_b64: Any, *, max_bytes: int | None = None) -> bytes:
     limit = DROP_MAX_FILE_BYTES if max_bytes is None else int(max_bytes)
     if not isinstance(content_b64, str) or not content_b64.strip():
         raise ValueError("Conteudo base64 invalido.")
@@ -361,14 +376,18 @@ def _decode_dropped_base64(
         b64_str = b64_str.split(",", 1)[1]
     max_b64_len = limit * 4 // 3 + 16
     if len(b64_str) > max_b64_len:
-        raise ValueError(f"Arquivo excede o limite de {max(1, limit // (1024 * 1024))} MB.")
+        raise ValueError(
+            f"Arquivo excede o limite de {max(1, limit // (1024 * 1024))} MB."
+        )
     if not b64_str.isascii() or any(ws in b64_str for ws in _ASCII_WHITESPACE_CHARS):
         b64_str = _WHITESPACE_RE.sub("", b64_str)
     if not b64_str:
         raise ValueError("Arquivo vazio nao pode ser importado.")
 
     if len(b64_str) > max_b64_len:
-        raise ValueError(f"Arquivo excede o limite de {max(1, limit // (1024 * 1024))} MB.")
+        raise ValueError(
+            f"Arquivo excede o limite de {max(1, limit // (1024 * 1024))} MB."
+        )
 
     try:
         raw = base64.b64decode(b64_str, validate=True)
@@ -378,7 +397,9 @@ def _decode_dropped_base64(
     if len(raw) == 0:
         raise ValueError("Arquivo vazio nao pode ser importado.")
     if len(raw) > limit:
-        raise ValueError(f"Arquivo excede o limite de {max(1, limit // (1024 * 1024))} MB.")
+        raise ValueError(
+            f"Arquivo excede o limite de {max(1, limit // (1024 * 1024))} MB."
+        )
     return raw
 
 
@@ -458,6 +479,7 @@ def _windows_known_desktop_dir() -> Path | None:
         return None
     return None
 
+
 PAPER_PRESETS: dict[str, dict[str, Any]] = {
     "Pauta Compacta (6 mm)": {"pauta": True, "pauta_mm": 6.0},
     "Pauta Universitária (7 mm)": {"pauta": True, "pauta_mm": 7.0},
@@ -509,7 +531,20 @@ def _extract_multiple_paths(result: Any) -> list[str]:
     return [text] if text else []
 
 
-class HandwriteBridge:
+from handwrite.bridge_utils import BridgeUtilsMixin
+from handwrite.bridge_figures import BridgeFiguresMixin
+from handwrite.bridge_pdf_regions import BridgePdfRegionsMixin
+from handwrite.bridge_drops import BridgeDropsMixin
+from handwrite.bridge_updates import BridgeUpdatesMixin
+
+
+class HandwriteBridge(
+    BridgeUtilsMixin,
+    BridgeFiguresMixin,
+    BridgePdfRegionsMixin,
+    BridgeDropsMixin,
+    BridgeUpdatesMixin,
+):
     """API JS exposta ao frontend via pywebview.create_window(..., js_api=bridge)."""
 
     def __init__(
@@ -554,250 +589,6 @@ class HandwriteBridge:
         self._session_output_dirs: set[Path] = set()
         self._cleanup_orphaned_drop_temp_dirs()
 
-    def _set_window(self, window: Any | None) -> None:
-        """Associa a janela pywebview ativa para dialogos nativos de arquivo."""
-        self._window = window
-        self._native_drop_enabled = False
-
-    def _demo_dir_override(self) -> Path | None:
-        cand_base = self._base_dir / "assets" / "demo_profile"
-        if (cand_base / "metadados.json").is_file():
-            return cand_base
-        cand_res = self._resource_dir / "assets" / "demo_profile"
-        if (cand_res / "metadados.json").is_file():
-            return cand_res
-        return None
-
-    def _resolve_icon_ico(self) -> Path | None:
-        for root in (self._base_dir, self._resource_dir):
-            cand = root / "assets" / "icon.ico"
-            if cand.is_file():
-                return cand.resolve()
-        return None
-
-    def _available_profiles(self) -> list[dict[str, Any]]:
-        return list_profiles(
-            self._base_dir,
-            demo_dir=self._demo_dir_override(),
-            include_builtin_demo=True,
-        )
-
-    def _is_authorized_profile_dir(self, candidate: Path) -> bool:
-        """Garante que o diretorio de perfil esta contido em perfis/, glifos/ ou demo_profile."""
-        try:
-            resolved = candidate.resolve()
-        except OSError:
-            return False
-        perfis_root = (self._base_dir / "perfis").resolve()
-        if resolved != perfis_root and resolved.is_relative_to(perfis_root):
-            return True
-        glifos_root = (self._base_dir / "glifos").resolve()
-        if resolved == glifos_root and resolved.is_relative_to(glifos_root):
-            return True
-        demo_dir = _resolve_demo_dir(self._base_dir, self._demo_dir_override())
-        if demo_dir is not None:
-            try:
-                demo_root = demo_dir.resolve()
-            except OSError:
-                demo_root = None
-            if (
-                demo_root is not None
-                and resolved == demo_root
-                and resolved.is_relative_to(demo_root)
-            ):
-                return True
-        return False
-
-    def _match_available_profile(self, ref: str | Path | None) -> dict[str, Any] | None:
-        """Localiza perfil disponivel apenas contra _available_profiles() (sem tocar caminhos arbitrários)."""
-        if ref is None or str(ref).strip() == "":
-            return None
-        raw = str(ref).strip()
-        if is_unc_path(raw):
-            return None
-        raw_cf = raw.casefold()
-        disponiveis = self._available_profiles()
-
-        for item in disponiveis:
-            if item["id"].casefold() == raw_cf:
-                return item
-
-        raw_norm = os.path.normcase(os.path.normpath(raw))
-        rel_base_norm = (
-            os.path.normcase(os.path.normpath(os.path.join(str(self._base_dir), raw)))
-            if not os.path.isabs(raw)
-            else None
-        )
-        rel_perfis_norm = (
-            os.path.normcase(
-                os.path.normpath(os.path.join(str(self._base_dir), "perfis", raw))
-            )
-            if not os.path.isabs(raw)
-            else None
-        )
-
-        for item in disponiveis:
-            item_path_norm = os.path.normcase(os.path.normpath(item["caminho"]))
-            if (
-                item["caminho"].casefold() == raw_cf
-                or item_path_norm == raw_norm
-                or (rel_base_norm is not None and item_path_norm == rel_base_norm)
-                or (rel_perfis_norm is not None and item_path_norm == rel_perfis_norm)
-            ):
-                return item
-
-        for item in disponiveis:
-            if item["nome"].casefold() == raw_cf:
-                return item
-
-        folder_name = Path(raw.replace("\\", "/")).name.casefold()
-        if folder_name == "demo_profile":
-            for item in disponiveis:
-                if item["id"].casefold() == "demo":
-                    return item
-        elif folder_name == "glifos":
-            for item in disponiveis:
-                if item["id"].casefold() == "legacy_glifos":
-                    return item
-        elif folder_name:
-            for item in disponiveis:
-                if item["id"].casefold() == folder_name:
-                    return item
-
-        return None
-
-    def _normalize_profile_id(self, profile_ref: Any) -> str:
-        """Converte referencia de perfil em id estavel para persistencia em .hwpy."""
-        if profile_ref is None or str(profile_ref).strip() == "":
-            return ""
-        matched = self._match_available_profile(profile_ref)
-        if matched is not None:
-            return str(matched["id"])
-        raw = str(profile_ref).strip()
-        folder_name = Path(raw.replace("\\", "/")).name.casefold()
-        if folder_name == "demo_profile":
-            return "demo"
-        if folder_name == "glifos":
-            return "legacy_glifos"
-        return raw
-
-    def _resolve_profile_dir(self, profile: str | Path | None) -> Path:
-        """Resolve caminho de perfil estritamente dentro das raizes autorizadas."""
-        disponiveis = self._available_profiles()
-        if profile is None or str(profile).strip() == "":
-            if not disponiveis:
-                raise FileNotFoundError(
-                    "Nenhum perfil de caligrafia disponivel."
-                )
-            primeiro = Path(disponiveis[0]["caminho"])
-            if not self._is_authorized_profile_dir(primeiro):
-                raise ValueError("Perfil padrao fora das pastas autorizadas.")
-            return primeiro.resolve()
-
-        ref = reject_unc_path(profile, "Perfil")
-        cand = Path(ref)
-
-        if cand.is_absolute():
-            if not self._is_authorized_profile_dir(cand):
-                raise ValueError(
-                    f"Perfil fora das pastas autorizadas bloqueado: {profile!r}"
-                )
-            if cand.is_dir() and (cand / "metadados.json").is_file():
-                return cand.resolve()
-            raise FileNotFoundError(f"Perfil de caligrafia nao encontrado: {profile!r}")
-
-        has_sep_or_parent = "/" in ref or "\\" in ref or ".." in cand.parts
-        if has_sep_or_parent:
-            for rel_cand in (
-                self._base_dir / cand,
-                self._base_dir / "perfis" / cand,
-            ):
-                if (
-                    self._is_authorized_profile_dir(rel_cand)
-                    and rel_cand.is_dir()
-                    and (rel_cand / "metadados.json").is_file()
-                ):
-                    return rel_cand.resolve()
-            if not any(
-                self._is_authorized_profile_dir(c)
-                for c in (self._base_dir / cand, self._base_dir / "perfis" / cand)
-            ):
-                raise ValueError(
-                    f"Perfil fora das pastas autorizadas bloqueado: {profile!r}"
-                )
-            raise FileNotFoundError(f"Perfil de caligrafia nao encontrado: {profile!r}")
-
-        for rel_cand in (
-            self._base_dir / "perfis" / cand,
-            self._base_dir / cand,
-        ):
-            if (
-                self._is_authorized_profile_dir(rel_cand)
-                and rel_cand.is_dir()
-                and (rel_cand / "metadados.json").is_file()
-            ):
-                return rel_cand.resolve()
-
-        matched = self._match_available_profile(ref)
-        if matched is not None:
-            matched_path = Path(matched["caminho"])
-            if not self._is_authorized_profile_dir(matched_path):
-                raise ValueError(
-                    f"Perfil fora das pastas autorizadas bloqueado: {profile!r}"
-                )
-            return matched_path.resolve()
-
-        raise FileNotFoundError(f"Perfil de caligrafia nao encontrado: {profile!r}")
-
-    def _get_active_window(self) -> Any | None:
-        """Retorna a janela pywebview ativa (injetada ou webview.windows[0])."""
-        if self._window is not None:
-            return self._window
-        try:
-            import webview
-        except ImportError:
-            return None
-        windows = getattr(webview, "windows", None)
-        if windows:
-            return windows[0]
-        return None
-
-    def _open_file_dialog(
-        self,
-        dialog_kind: str,
-        *,
-        allow_multiple: bool = False,
-        file_types: tuple[str, ...] = (),
-        save_filename: str = "",
-        directory: str = "",
-    ) -> list[str] | str | None:
-        """Abre dialogo nativo via pywebview somente quando houver janela ativa."""
-        win = self._get_active_window()
-        if win is None:
-            return None
-        import webview  # Importacao tardia para manter pywebview opcional
-
-        if dialog_kind == "save":
-            mode = _dialog_constant(webview, "SAVE_DIALOG", "SAVE")
-        elif dialog_kind == "folder":
-            mode = _dialog_constant(webview, "FOLDER_DIALOG", "FOLDER")
-        else:
-            mode = _dialog_constant(webview, "OPEN_DIALOG", "OPEN")
-
-        kwargs: dict[str, Any] = {}
-        if directory and Path(directory).is_dir():
-            kwargs["directory"] = str(Path(directory))
-        elif self._base_dir.is_dir():
-            kwargs["directory"] = str(self._base_dir)
-        if dialog_kind == "open":
-            kwargs["allow_multiple"] = allow_multiple
-        if file_types and dialog_kind != "folder":
-            kwargs["file_types"] = file_types
-        if save_filename and dialog_kind == "save":
-            kwargs["save_filename"] = save_filename
-
-        return win.create_file_dialog(mode, **kwargs)
-
     def _parse_render_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Normaliza payload de renderizacao vindo do frontend."""
         if not isinstance(payload, dict):
@@ -807,7 +598,9 @@ class HandwriteBridge:
             payload.get("profile") or payload.get("glifos_dir")
         )
         cor_padrao = str(
-            payload.get("cor_padrao") or payload.get("cor") or DEFAULT_PROJECT_STATE["cor_padrao"]
+            payload.get("cor_padrao")
+            or payload.get("cor")
+            or DEFAULT_PROJECT_STATE["cor_padrao"]
         ).strip()
 
         raw_segments = payload.get("segments")
@@ -823,7 +616,10 @@ class HandwriteBridge:
                     segmentos.append((str(item[0]), str(item[1] or cor_padrao)))
                 elif isinstance(item, dict):
                     segmentos.append(
-                        (str(item.get("text", "")), str(item.get("color") or cor_padrao))
+                        (
+                            str(item.get("text", "")),
+                            str(item.get("color") or cor_padrao),
+                        )
                     )
                 else:
                     raise ValueError("Segmento invalido no payload.")
@@ -937,400 +733,10 @@ class HandwriteBridge:
     # ------------------------------------------------------------------
     # Figuras anexadas a sessao / projeto .hwpy
     # ------------------------------------------------------------------
-    def _next_figure_id(self) -> str:
-        with self._state_lock:
-            idx = 1
-            while f"fig{idx}" in self._figures:
-                idx += 1
-            return f"fig{idx}"
-
-    @staticmethod
-    def _make_figure_thumb(img: Image.Image) -> str:
-        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
-            rgba = img.convert("RGBA")
-            bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
-            thumb = Image.alpha_composite(bg, rgba).convert("RGB")
-            rgba.close()
-            bg.close()
-        else:
-            thumb = img.convert("RGB")
-        try:
-            thumb.thumbnail((120, 120), Image.Resampling.LANCZOS)
-            buf = io.BytesIO()
-            thumb.save(buf, format="PNG", optimize=True)
-            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-            return f"data:image/png;base64,{b64}"
-        finally:
-            thumb.close()
-
-    @staticmethod
-    def _figure_meta(entry: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "id": str(entry["id"]),
-            "name": str(entry["name"]),
-            "mime": str(entry["mime"]),
-            "width": int(entry["width"]),
-            "height": int(entry["height"]),
-            "thumb_data_url": str(entry.get("thumb_data_url") or ""),
-        }
-
-    def _list_figures_meta(self) -> list[dict[str, Any]]:
-        with self._state_lock:
-            return [self._figure_meta(entry) for entry in self._figures.values()]
-
-    def _build_figure_entry(
-        self,
-        raw_bytes: bytes,
-        filename: str,
-        figure_id: str | None = None,
-    ) -> dict[str, Any]:
-        safe_name = _sanitize_dropped_filename(filename)
-        ext = Path(safe_name).suffix.lower()
-        if ext not in DROP_IMAGE_EXTS:
-            raise ValueError(
-                f"Extensao de figura nao suportada ({ext or 'sem extensao'}): {safe_name}"
-            )
-        has_explicit_id = figure_id is not None and str(figure_id).strip() != ""
-        with self._state_lock:
-            fig_id = (
-                validate_figure_id(figure_id)
-                if has_explicit_id
-                else self._next_figure_id()
-            )
-            if fig_id not in self._figures and len(self._figures) >= MAX_PROJECT_FIGURES:
-                raise ValueError(
-                    f"Limite maximo de {MAX_PROJECT_FIGURES} figuras por projeto atingido."
-                )
-        img, mime = open_validated_figure_bytes(raw_bytes, max_bytes=DROP_MAX_FILE_BYTES)
-        try:
-            width, height = img.size
-            thumb_url = self._make_figure_thumb(img)
-        finally:
-            img.close()
-        return {
-            "id": fig_id,
-            "name": safe_name,
-            "mime": mime,
-            "width": int(width),
-            "height": int(height),
-            "data_b64": base64.b64encode(raw_bytes).decode("ascii"),
-            "thumb_data_url": thumb_url,
-        }
-
-    def _commit_figure_entry(
-        self,
-        entry: dict[str, Any],
-        *,
-        explicit_id: bool = False,
-    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        with self._state_lock:
-            fig_id = str(entry["id"])
-            if not explicit_id and fig_id in self._figures:
-                fig_id = self._next_figure_id()
-                entry["id"] = fig_id
-            if fig_id not in self._figures and len(self._figures) >= MAX_PROJECT_FIGURES:
-                raise ValueError(
-                    f"Limite maximo de {MAX_PROJECT_FIGURES} figuras por projeto atingido."
-                )
-            self._figures[fig_id] = entry
-            return self._figure_meta(entry), [
-                self._figure_meta(item) for item in self._figures.values()
-            ]
-
-    def _prepare_session_figures(self, raw_figures: Any) -> dict[str, dict[str, Any]]:
-        novas: dict[str, dict[str, Any]] = {}
-        total_bytes = 0
-        if isinstance(raw_figures, list):
-            for entry in raw_figures:
-                if not isinstance(entry, dict):
-                    continue
-                fig_id = validate_figure_id(str(entry.get("id") or ""))
-                b64 = str(entry.get("data_b64") or entry.get("content_b64") or "")
-                raw_bytes = decode_figure_base64(b64, max_bytes=DROP_MAX_FILE_BYTES)
-                total_bytes += len(raw_bytes)
-                if total_bytes > MAX_PROJECT_FIGURES_TOTAL_BYTES:
-                    max_mb = max(1, MAX_PROJECT_FIGURES_TOTAL_BYTES // (1024 * 1024))
-                    raise ValueError(
-                        f"Tamanho total das figuras embutidas excede o limite de {max_mb} MB."
-                    )
-                img, mime = open_validated_figure_bytes(
-                    raw_bytes, max_bytes=DROP_MAX_FILE_BYTES
-                )
-                try:
-                    width, height = img.size
-                    thumb_url = self._make_figure_thumb(img)
-                finally:
-                    img.close()
-                novas[fig_id] = {
-                    "id": fig_id,
-                    "name": str(entry.get("name") or fig_id),
-                    "mime": mime,
-                    "width": int(width),
-                    "height": int(height),
-                    "data_b64": base64.b64encode(raw_bytes).decode("ascii"),
-                    "thumb_data_url": thumb_url,
-                }
-        return novas
-
-    def _set_session_figures(self, raw_figures: Any) -> None:
-        novas = self._prepare_session_figures(raw_figures)
-        with self._state_lock:
-            self._figures = novas
-
-    def _resolve_render_figures(self, payload: dict[str, Any]) -> dict[str, Any]:
-        with self._state_lock:
-            merged: dict[str, Any] = dict(self._figures)
-        raw = payload.get("figures")
-        if raw is None:
-            raw = payload.get("figuras")
-        if not raw:
-            return merged
-        if isinstance(raw, dict):
-            for raw_id, value in raw.items():
-                safe_id = validate_figure_id(str(raw_id))
-                if isinstance(value, dict) and not (
-                    value.get("data_b64") or value.get("content_b64")
-                ):
-                    continue
-                merged[safe_id] = value
-        elif isinstance(raw, (list, tuple)):
-            for entry in raw:
-                if not isinstance(entry, dict):
-                    continue
-                safe_id = validate_figure_id(str(entry.get("id") or ""))
-                if not (entry.get("data_b64") or entry.get("content_b64")):
-                    continue
-                merged[safe_id] = entry
-        else:
-            raise ValueError("'figures' deve ser uma lista ou dicionario.")
-        return merged
-
-    def pick_figure_file(self) -> dict[str, Any]:
-        """Abre dialogo nativo para selecionar imagem de figura."""
-        try:
-            escolhido = self._open_file_dialog(
-                "open",
-                allow_multiple=False,
-                file_types=(
-                    "Imagens (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff)",
-                ),
-                directory=str(self._base_dir),
-            )
-            path = _extract_single_path(escolhido)
-            return _ok({"path": path, "cancelled": path is None})
-        except Exception as exc:
-            return _err(exc, {"path": None})
-
-    def attach_figure(
-        self,
-        path: str | None = None,
-        figure_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Anexa uma figura via caminho fornecido ou dialogo nativo do pywebview."""
-        try:
-            origem_str = path
-            if not origem_str:
-                if self._get_active_window() is not None:
-                    pick = self.pick_figure_file()
-                    if not pick.get("ok"):
-                        return _err(
-                            pick.get("error") or "Falha ao abrir dialogo.",
-                            {"figure": None, "figures": self._list_figures_meta()},
-                        )
-                    if pick.get("cancelled") or not pick.get("path"):
-                        return {
-                            "ok": False,
-                            "cancelled": True,
-                            "error": None,
-                            "figure": None,
-                            "figures": self._list_figures_meta(),
-                        }
-                    origem_str = str(pick["path"])
-                else:
-                    return {
-                        "ok": False,
-                        "cancelled": True,
-                        "error": None,
-                        "figure": None,
-                        "figures": self._list_figures_meta(),
-                    }
-
-            origem_str = reject_unc_path(origem_str, "Caminho de figura")
-            src = Path(origem_str)
-            if not src.is_file():
-                raise FileNotFoundError(f"Arquivo de figura nao encontrado: {src}")
-            if src.suffix.lower() not in DROP_IMAGE_EXTS:
-                raise ValueError(
-                    f"Extensao de figura nao suportada ({src.suffix or 'sem extensao'}): {src.name}"
-                )
-            if src.stat().st_size > DROP_MAX_FILE_BYTES:
-                max_mb = max(1, DROP_MAX_FILE_BYTES // (1024 * 1024))
-                raise ValueError(f"Figura excede o limite de {max_mb} MB.")
-
-            entry = self._build_figure_entry(
-                src.read_bytes(), src.name, figure_id=figure_id
-            )
-            explicit_id = figure_id is not None and str(figure_id).strip() != ""
-            fig_meta, figs_meta = self._commit_figure_entry(
-                entry, explicit_id=explicit_id
-            )
-            return _ok(
-                {
-                    "figure": fig_meta,
-                    "figures": figs_meta,
-                }
-            )
-        except Exception as exc:
-            return _err(exc, {"figure": None, "figures": self._list_figures_meta()})
-
-    def attach_figure_base64(
-        self,
-        filename: str,
-        content_b64: str,
-        figure_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Anexa figura enviada em base64 (drag-and-drop fallback / integracao)."""
-        try:
-            raw = _decode_dropped_base64(content_b64, max_bytes=DROP_MAX_FILE_BYTES)
-            entry = self._build_figure_entry(raw, filename, figure_id=figure_id)
-            explicit_id = figure_id is not None and str(figure_id).strip() != ""
-            fig_meta, figs_meta = self._commit_figure_entry(
-                entry, explicit_id=explicit_id
-            )
-            return _ok(
-                {
-                    "figure": fig_meta,
-                    "figures": figs_meta,
-                }
-            )
-        except Exception as exc:
-            return _err(exc, {"figure": None, "figures": self._list_figures_meta()})
-
-    def list_figures(self) -> dict[str, Any]:
-        """Lista metadados e miniaturas das figuras anexadas na sessao."""
-        try:
-            return _ok({"figures": self._list_figures_meta()})
-        except Exception as exc:
-            return _err(exc, {"figures": []})
-
-    def remove_figure(self, figure_id: str) -> dict[str, Any]:
-        """Remove uma figura anexada pelo seu ID seguro."""
-        try:
-            safe_id = validate_figure_id(figure_id)
-            with self._state_lock:
-                removed = self._figures.pop(safe_id, None) is not None
-                figs_meta = [
-                    self._figure_meta(entry) for entry in self._figures.values()
-                ]
-            return _ok(
-                {
-                    "removed": removed,
-                    "id": safe_id,
-                    "figures": figs_meta,
-                }
-            )
-        except Exception as exc:
-            return _err(exc, {"removed": False, "figures": self._list_figures_meta()})
 
     # ------------------------------------------------------------------
     # Preferencias de interface e estado inicial
     # ------------------------------------------------------------------
-    def _prefs_path(self) -> Path:
-        return self._base_dir / "perfis" / "preferencias.json"
-
-    def _load_ui_preferences(self) -> dict[str, Any]:
-        prefs_file = self._prefs_path()
-        if not prefs_file.is_file():
-            return {}
-        try:
-            data = json.loads(prefs_file.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            return {}
-        return data if isinstance(data, dict) else {}
-
-    def _save_ui_preferences(self, updates: dict[str, Any]) -> dict[str, Any]:
-        prefs_file = self._prefs_path()
-        with get_profile_lock(prefs_file.parent):
-            prefs_file.parent.mkdir(parents=True, exist_ok=True)
-            prefs = self._load_ui_preferences()
-            prefs.update(updates)
-            atomic_write_json(prefs_file, prefs)
-            return prefs
-
-    def set_language(self, language: str) -> dict[str, Any]:
-        """Persiste a preferencia de idioma da interface (pt-BR, en, es, ru ou fr)."""
-        try:
-            norm = _normalize_ui_language(language, strict=True)
-            self._save_ui_preferences({"language": norm})
-            return _ok({"language": norm})
-        except Exception as exc:
-            return _err(exc)
-
-    def set_theme(self, theme: str) -> dict[str, Any]:
-        """Persiste a preferencia de tema da interface (system, light ou dark)."""
-        try:
-            norm = _normalize_ui_theme(theme, strict=True)
-            self._save_ui_preferences({"theme": norm})
-            return _ok({"theme": norm})
-        except Exception as exc:
-            return _err(exc)
-
-    def set_seed(self, seed: int | str | None) -> dict[str, Any]:
-        """Persiste a preferencia de seed de aleatoriedade (inteiro ou None)."""
-        try:
-            norm = _normalize_seed(seed, strict=True)
-            self._save_ui_preferences({"seed": norm})
-            return _ok({"seed": norm})
-        except Exception as exc:
-            return _err(exc)
-
-    def set_editor_split_ratio(self, ratio: float | int | str) -> dict[str, Any]:
-        """Persiste e valida a proporcao da divisoria entre Editor e Previa."""
-        try:
-            norm = _normalize_editor_split_ratio(ratio, strict=True)
-            self._save_ui_preferences({"editor_split_ratio": norm})
-            return _ok({"editor_split_ratio": norm})
-        except Exception as exc:
-            return _err(exc)
-
-    def get_initial_state(self) -> dict[str, Any]:
-        """Retorna estado inicial do app: perfis, idioma/tema/seed padrao e metadados."""
-        try:
-            perfis = self._available_profiles()
-            default_profile = perfis[0]["caminho"] if perfis else ""
-            prefs = self._load_ui_preferences()
-            language = _normalize_ui_language(prefs.get("language"), strict=False)
-            theme = _normalize_ui_theme(prefs.get("theme"), strict=False)
-            seed = _normalize_seed(prefs.get("seed"), strict=False)
-            editor_split_ratio = _normalize_editor_split_ratio(
-                prefs.get("editor_split_ratio"), strict=False
-            )
-            return _ok(
-                {
-                    "app_version": __version__,
-                    "app": {
-                        "name": "HandwritePy",
-                        "version": __version__,
-                        "schema_version": PROJECT_SCHEMA_VERSION,
-                        "base_dir": str(self._base_dir),
-                    },
-                    "language": language,
-                    "language_configured": bool(prefs.get("language")),
-                    "languages": list(SUPPORTED_UI_LANGUAGES),
-                    "theme": theme,
-                    "seed": seed,
-                    "editor_split_ratio": editor_split_ratio,
-                    "native_drop_enabled": bool(self._native_drop_enabled),
-                    "profiles": perfis,
-                    "default_profile": default_profile,
-                    "paper_presets": [
-                        {"label": k, **v} for k, v in PAPER_PRESETS.items()
-                    ],
-                    "defaults": dict(DEFAULT_PROJECT_STATE),
-                }
-            )
-        except Exception as exc:
-            return _err(exc)
 
     def render_preview(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Renderiza paginas e retorna JPEGs (<= 1100px largura) em data URL."""
@@ -1431,644 +837,6 @@ class HandwriteBridge:
             return f"data:image/jpeg;base64,{b64}", int(out_w), int(out_h)
         finally:
             rgb.close()
-
-    def _reset_pdf_region_session(self, *, clear_temp_batches: bool = True) -> None:
-        with self._state_lock:
-            self._pdf_region_doc_path = None
-            self._pdf_region_doc_meta = None
-            self._pdf_region_doc_allow_auto_embed = False
-        if clear_temp_batches:
-            self.clear_dropped_temp_files("pdf_list")
-
-    def _resolve_pdf_regions_doc_path(self, explicit_path: str | None = None) -> Path:
-        if explicit_path is not None and str(explicit_path).strip():
-            safe_path = reject_unc_path(explicit_path, "Caminho do documento")
-            cand = Path(safe_path)
-            if not cand.is_file():
-                raise FileNotFoundError(f"Arquivo da lista nao encontrado: {cand}")
-            return cand.resolve()
-        with self._state_lock:
-            current_path = self._pdf_region_doc_path
-        if current_path is not None and current_path.is_file():
-            return current_path
-        raise FileNotFoundError("Nenhum PDF ou imagem de lista carregado.")
-
-    def _build_pdf_document_state_for_save(
-        self, raw_doc: Any
-    ) -> dict[str, Any] | None:
-        with self._state_lock:
-            session_doc_path = self._pdf_region_doc_path
-            session_doc_meta = (
-                dict(self._pdf_region_doc_meta)
-                if isinstance(self._pdf_region_doc_meta, dict)
-                else None
-            )
-            session_allow_auto_embed = self._pdf_region_doc_allow_auto_embed
-
-        doc_path: Path | None = None
-        base_meta: dict[str, Any] = {}
-        if isinstance(raw_doc, dict):
-            base_meta = dict(raw_doc)
-            if raw_doc.get("path") and str(raw_doc["path"]).strip():
-                safe_raw_path = reject_unc_path(
-                    raw_doc["path"], "Caminho em pdf_document"
-                )
-                cand = Path(safe_raw_path)
-                if cand.is_file():
-                    doc_path = cand.resolve()
-        elif isinstance(raw_doc, str) and raw_doc.strip():
-            safe_raw_path = reject_unc_path(raw_doc, "Caminho em pdf_document")
-            cand = Path(safe_raw_path)
-            if cand.is_file():
-                doc_path = cand.resolve()
-
-        if doc_path is None and session_doc_path is not None:
-            if session_doc_path.is_file():
-                doc_path = session_doc_path
-
-        if doc_path is None and not base_meta:
-            return None
-
-        if doc_path is not None:
-            can_auto_embed = (
-                session_doc_path is not None
-                and doc_path == session_doc_path
-                and session_allow_auto_embed
-            )
-            info = session_doc_meta
-            if not info or info.get("path") != str(doc_path):
-                inspected = inspecionar_documento_paginas(doc_path)
-                info = {
-                    "name": inspected["name"],
-                    "path": str(doc_path),
-                    "is_pdf": bool(inspected["is_pdf"]),
-                    "page_count": int(inspected["page_count"]),
-                }
-            payload: dict[str, Any] = {
-                "name": str(base_meta.get("name") or info["name"]),
-                "path": str(doc_path),
-                "is_pdf": bool(info["is_pdf"]),
-                "page_count": int(info["page_count"]),
-            }
-            if base_meta.get("data_b64"):
-                payload["data_b64"] = str(base_meta["data_b64"])
-            elif (
-                can_auto_embed
-                and doc_path.stat().st_size <= PDF_DOCUMENT_EMBED_MAX_BYTES
-            ):
-                payload["data_b64"] = base64.b64encode(doc_path.read_bytes()).decode("ascii")
-            return payload
-
-        return base_meta
-
-    def _hydrate_pdf_document_from_project(
-        self, state: dict[str, Any]
-    ) -> dict[str, Any] | None:
-        if state.get("mode") != "pdf_regions":
-            self._reset_pdf_region_session(clear_temp_batches=True)
-            return None
-        doc_meta = state.get("pdf_document")
-        if not isinstance(doc_meta, dict):
-            self._reset_pdf_region_session(clear_temp_batches=True)
-            return None
-
-        raw_path = doc_meta.get("path")
-        resolved_path: Path | None = None
-        allow_auto_embed = False
-
-        # Prioriza sempre data_b64 embutido sobre qualquer path externo vindo do .hwpy
-        # (tambem atua como fallback automatico caso raw_path nao exista).
-        if doc_meta.get("data_b64"):
-            self._reset_pdf_region_session(clear_temp_batches=False)
-            safe_name = _sanitize_dropped_filename(doc_meta.get("name") or "lista.pdf")
-            staged = self.receive_dropped_files(
-                [{"name": safe_name, "data_b64": str(doc_meta["data_b64"])}],
-                kind="pdf_list",
-                replace_existing=True,
-            )
-            if staged.get("ok") and staged.get("path"):
-                resolved_path = Path(staged["path"]).resolve()
-                allow_auto_embed = True
-            else:
-                self._reset_pdf_region_session(clear_temp_batches=True)
-        else:
-            self._reset_pdf_region_session(clear_temp_batches=True)
-            if raw_path and str(raw_path).strip():
-                raw_path_str = str(raw_path).strip()
-                if not is_unc_path(raw_path_str):
-                    cand = Path(raw_path_str)
-                    if cand.is_file():
-                        resolved_path = cand.resolve()
-                        allow_auto_embed = False
-
-        if resolved_path is None:
-            self._reset_pdf_region_session(clear_temp_batches=True)
-            return {
-                "missing": True,
-                "document": {
-                    "name": str(doc_meta.get("name") or "documento.pdf"),
-                    "path": None if (raw_path and is_unc_path(str(raw_path))) else raw_path,
-                    "is_pdf": bool(doc_meta.get("is_pdf", True)),
-                    "page_count": doc_meta.get("page_count"),
-                },
-                "page_image": None,
-                "image_width": 0,
-                "image_height": 0,
-            }
-
-        try:
-            loaded = self._load_pdf_regions_document_internal(
-                resolved_path, allow_auto_embed=allow_auto_embed
-            )
-            if not loaded.get("ok"):
-                self._reset_pdf_region_session(clear_temp_batches=True)
-                return {
-                    "missing": True,
-                    "document": {
-                        "name": str(doc_meta.get("name") or resolved_path.name),
-                        "path": str(resolved_path),
-                        "is_pdf": bool(doc_meta.get("is_pdf", True)),
-                        "page_count": doc_meta.get("page_count"),
-                    },
-                    "page_image": None,
-                    "image_width": 0,
-                    "image_height": 0,
-                }
-            return {
-                "missing": False,
-                "document": loaded["document"],
-                "page_index": 0,
-                "page_image": loaded["page_image"],
-                "image_width": loaded["image_width"],
-                "image_height": loaded["image_height"],
-            }
-        except Exception:
-            self._reset_pdf_region_session(clear_temp_batches=True)
-            return {
-                "missing": True,
-                "document": {
-                    "name": str(doc_meta.get("name") or resolved_path.name),
-                    "path": str(resolved_path),
-                    "is_pdf": bool(doc_meta.get("is_pdf", True)),
-                    "page_count": doc_meta.get("page_count"),
-                },
-                "page_image": None,
-                "image_width": 0,
-                "image_height": 0,
-            }
-
-    def _load_pdf_regions_document_internal(
-        self, doc_path: Path, *, allow_auto_embed: bool = True
-    ) -> dict[str, Any]:
-        info = inspecionar_documento_paginas(doc_path)
-        img, _, _ = rasterizar_pagina_documento(
-            doc_path,
-            page_index=0,
-            dpi=DOCUMENT_DEFAULT_PREVIEW_DPI,
-        )
-        try:
-            data_url, out_w, out_h = self._encode_preview_image(img)
-        finally:
-            img.close()
-
-        doc_meta = {
-            "name": str(info["name"]),
-            "path": str(doc_path),
-            "is_pdf": bool(info["is_pdf"]),
-            "page_count": int(info["page_count"]),
-            "pages": list(info["pages"]),
-        }
-        with self._state_lock:
-            self._pdf_region_doc_path = doc_path
-            self._pdf_region_doc_meta = doc_meta
-            self._pdf_region_doc_allow_auto_embed = allow_auto_embed
-
-        return _ok(
-            {
-                "document": doc_meta,
-                "page_index": 0,
-                "page_image": data_url,
-                "image_width": out_w,
-                "image_height": out_h,
-            }
-        )
-
-    def pick_pdf_regions_document(self) -> dict[str, Any]:
-        """Abre dialogo nativo para selecionar PDF multipagina ou imagem de lista."""
-        try:
-            escolhido = self._open_file_dialog(
-                "open",
-                allow_multiple=False,
-                file_types=(
-                    "Lista em PDF ou Imagem (*.pdf;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff)",
-                    "Documentos PDF (*.pdf)",
-                    "Imagens (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff)",
-                ),
-                directory=str(self._base_dir),
-            )
-            path = _extract_single_path(escolhido)
-            return _ok({"path": path, "cancelled": path is None})
-        except Exception as exc:
-            return _err(exc, {"path": None})
-
-    def load_pdf_regions_document(self, path: str | None = None) -> dict[str, Any]:
-        """Carrega PDF/imagem para preenchimento por regioes e retorna previa da pagina 0."""
-        try:
-            origem_str = path
-            if not origem_str:
-                if self._get_active_window() is not None:
-                    pick = self.pick_pdf_regions_document()
-                    if not pick.get("ok"):
-                        return _err(
-                            pick.get("error") or "Falha ao abrir dialogo.",
-                            {"document": None, "page_image": None},
-                        )
-                    if pick.get("cancelled") or not pick.get("path"):
-                        return {
-                            "ok": False,
-                            "cancelled": True,
-                            "error": None,
-                            "document": None,
-                            "page_image": None,
-                        }
-                    origem_str = str(pick["path"])
-                else:
-                    return {
-                        "ok": False,
-                        "cancelled": True,
-                        "error": None,
-                        "document": None,
-                        "page_image": None,
-                    }
-
-            origem_str = reject_unc_path(origem_str, "Caminho do documento")
-            doc_path = Path(origem_str).resolve()
-            return self._load_pdf_regions_document_internal(
-                doc_path, allow_auto_embed=True
-            )
-        except Exception as exc:
-            return _err(exc, {"document": None, "page_image": None})
-
-    def load_pdf_regions_document_base64(
-        self,
-        filename: str,
-        content_b64: str,
-    ) -> dict[str, Any]:
-        """Recebe PDF/imagem em base64 (drag-and-drop), valida em temp e substitui lote anterior."""
-        new_batch_dir: Path | None = None
-        try:
-            staged = self.receive_dropped_files(
-                [{"name": filename, "data_b64": content_b64}],
-                kind="pdf_list",
-                replace_existing=False,
-            )
-            if not staged.get("ok") or not staged.get("path"):
-                return _err(
-                    staged.get("error") or "Falha ao salvar documento temporario.",
-                    {"document": None, "page_image": None},
-                )
-            new_path = Path(str(staged["path"])).resolve()
-            with self._state_lock:
-                for cand_dir in self._drop_batches_by_kind.get("pdf_list", []):
-                    cand_resolved = cand_dir.resolve()
-                    if cand_resolved in new_path.parents:
-                        new_batch_dir = cand_dir
-                        break
-            if new_batch_dir is None:
-                new_batch_dir = new_path.parent
-
-            loaded = self.load_pdf_regions_document(str(new_path))
-            if not loaded.get("ok"):
-                with self._state_lock:
-                    tracked = self._drop_batches_by_kind.get("pdf_list", [])
-                    self._drop_batches_by_kind["pdf_list"] = [
-                        d for d in tracked if d != new_batch_dir
-                    ]
-                shutil.rmtree(new_batch_dir, ignore_errors=True)
-                return loaded
-
-            prev_dirs: list[Path] = []
-            with self._state_lock:
-                tracked = self._drop_batches_by_kind.get("pdf_list", [])
-                prev_dirs = [d for d in tracked if d != new_batch_dir]
-                self._drop_batches_by_kind["pdf_list"] = [new_batch_dir]
-            for prev_dir in prev_dirs:
-                shutil.rmtree(prev_dir, ignore_errors=True)
-            return loaded
-        except Exception as exc:
-            if new_batch_dir is not None:
-                with self._state_lock:
-                    tracked = self._drop_batches_by_kind.get("pdf_list", [])
-                    self._drop_batches_by_kind["pdf_list"] = [
-                        d for d in tracked if d != new_batch_dir
-                    ]
-                shutil.rmtree(new_batch_dir, ignore_errors=True)
-            return _err(exc, {"document": None, "page_image": None})
-
-    def get_pdf_regions_page(
-        self,
-        page_index: int = 0,
-        dpi: int = DOCUMENT_DEFAULT_PREVIEW_DPI,
-        path: str | None = None,
-    ) -> dict[str, Any]:
-        """Retorna imagem base (sem texto manuscrito) de uma pagina especifica."""
-        try:
-            doc_path = self._resolve_pdf_regions_doc_path(path)
-            info = inspecionar_documento_paginas(doc_path)
-            img, _, _ = rasterizar_pagina_documento(
-                doc_path,
-                page_index=int(page_index),
-                dpi=int(dpi),
-            )
-            try:
-                data_url, out_w, out_h = self._encode_preview_image(img)
-            finally:
-                img.close()
-            return _ok(
-                {
-                    "page_index": int(page_index),
-                    "page_count": int(info["page_count"]),
-                    "page_image": data_url,
-                    "image_width": out_w,
-                    "image_height": out_h,
-                }
-            )
-        except Exception as exc:
-            return _err(exc, {"page_image": None})
-
-    def _parse_pdf_regions_render_payload(
-        self, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        if not isinstance(payload, dict):
-            raise ValueError("Payload de renderizacao por regioes deve ser um dicionario.")
-
-        glifos_dir = self._resolve_profile_dir(
-            payload.get("profile") or payload.get("glifos_dir")
-        )
-        cor_hex = str(
-            payload.get("cor_padrao")
-            or payload.get("cor")
-            or DEFAULT_PROJECT_STATE["cor_padrao"]
-        ).strip()
-        regioes = normalizar_regioes(payload.get("regions"))
-
-        raw_doc = payload.get("pdf_document")
-        explicit_path: str | None = None
-        if isinstance(raw_doc, dict) and raw_doc.get("path"):
-            explicit_path = str(raw_doc["path"])
-        elif isinstance(raw_doc, str) and raw_doc.strip():
-            explicit_path = raw_doc.strip()
-        elif payload.get("document_path"):
-            explicit_path = str(payload["document_path"])
-        doc_path = self._resolve_pdf_regions_doc_path(explicit_path)
-
-        seed = _normalize_seed(payload.get("seed"), strict=True)
-        escala = _validate_finite_float(
-            payload.get("escala", DEFAULT_PROJECT_STATE["escala"]),
-            "escala",
-            positive=True,
-        )
-        espacamento = _validate_finite_float(
-            payload.get("espacamento", DEFAULT_PROJECT_STATE["espacamento"]),
-            "espacamento",
-            positive=True,
-        )
-
-        micro_raw = payload.get(
-            "micro_variacao", DEFAULT_PROJECT_STATE["micro_variacao"]
-        )
-        if micro_raw is None or isinstance(micro_raw, bool):
-            micro_variacao = float(DEFAULT_PROJECT_STATE["micro_variacao"])
-        else:
-            micro_num = float(micro_raw)
-            if not math.isfinite(micro_num):
-                raise ValueError("micro_variacao invalido: informe um numero finito.")
-            micro_variacao = max(0.0, min(1.0, micro_num))
-
-        return {
-            "documento": doc_path,
-            "regioes": regioes,
-            "dir_glifos": glifos_dir,
-            "cor_hex": cor_hex,
-            "escala": escala,
-            "espacamento": espacamento,
-            "ritmo_humano": bool(
-                payload.get("ritmo_humano", DEFAULT_PROJECT_STATE["ritmo_humano"])
-            ),
-            "micro_variacao": micro_variacao,
-            "usar_latex": bool(payload.get("latex", DEFAULT_PROJECT_STATE["latex"])),
-            "modo_escaneado": bool(
-                payload.get("modo_escaneado", DEFAULT_PROJECT_STATE["modo_escaneado"])
-            ),
-            "centralizar_equacoes": bool(
-                payload.get(
-                    "centralizar_equacoes",
-                    DEFAULT_PROJECT_STATE["centralizar_equacoes"],
-                )
-            ),
-            "seed": seed,
-            "figuras": self._resolve_render_figures(payload),
-        }
-
-    def render_pdf_regions_preview(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Renderiza previa de uma unica pagina com as regioes manuscritas compostas."""
-        t0 = time.perf_counter()
-        try:
-            params = self._parse_pdf_regions_render_payload(payload)
-            page_index = int(payload.get("page_index", 0))
-            dpi = int(payload.get("dpi", DOCUMENT_DEFAULT_PREVIEW_DPI))
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)
-                res = renderizar_lista_pdf_regioes(
-                    **params,
-                    dpi=dpi,
-                    page_index=page_index,
-                    saida_pdf=None,
-                )
-            img = res["pages"][0]
-            try:
-                data_url, out_w, out_h = self._encode_preview_image(img)
-            finally:
-                img.close()
-
-            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            return _ok(
-                {
-                    "page_index": page_index,
-                    "page_count": int(res["page_count"]),
-                    "page_image": data_url,
-                    "image_width": out_w,
-                    "image_height": out_h,
-                    "regions_meta": list(res["regions_meta"]),
-                    "overflow_ids": list(res["overflow_ids"]),
-                    "ausentes": list(res["caracteres_ausentes"]),
-                    "elapsed_ms": elapsed_ms,
-                }
-            )
-        except Exception as exc:
-            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            return _err(
-                exc,
-                {
-                    "page_image": None,
-                    "regions_meta": [],
-                    "overflow_ids": [],
-                    "ausentes": [],
-                    "elapsed_ms": elapsed_ms,
-                },
-            )
-
-    def export_pdf_regions(
-        self,
-        payload: dict[str, Any],
-        output_path: str | None = None,
-    ) -> dict[str, Any]:
-        """Exporta todas as paginas do PDF preenchido por regioes em 300 DPI."""
-        try:
-            destino_str = output_path or (
-                payload.get("output_path") if isinstance(payload, dict) else None
-            )
-            if not destino_str:
-                if self._get_active_window() is not None:
-                    escolhido = self._open_file_dialog(
-                        "save",
-                        file_types=("Documentos PDF (*.pdf)",),
-                        save_filename="lista_preenchida.pdf",
-                        directory=str(self._base_dir / "saida"),
-                    )
-                    destino_str = _extract_single_path(escolhido)
-                    if not destino_str:
-                        return {
-                            "ok": False,
-                            "cancelled": True,
-                            "error": None,
-                            "pdf": None,
-                            "num_pages": 0,
-                            "overflow_ids": [],
-                            "regions_meta": [],
-                            "ausentes": [],
-                        }
-                else:
-                    raise ValueError("Informe output_path para exportar o PDF.")
-
-            destino_str = reject_unc_path(destino_str, "Caminho de exportacao")
-            destino_path = Path(destino_str)
-            if destino_path.suffix.lower() != ".pdf":
-                destino_path = destino_path.with_name(f"{destino_path.name}.pdf")
-
-            params = self._parse_pdf_regions_render_payload(payload)
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)
-                res = renderizar_lista_pdf_regioes(
-                    **params,
-                    dpi=DOCUMENT_EXPORT_DPI,
-                    page_index=None,
-                    saida_pdf=destino_path,
-                    retornar_paginas=False,
-                )
-            for pg_img in res.get("pages", ()):
-                pg_img.close()
-            with self._state_lock:
-                self._session_output_dirs.add(Path(res["pdf"]).resolve().parent)
-
-            return _ok(
-                {
-                    "pdf": str(res["pdf"]),
-                    "pngs": [],
-                    "num_pages": int(res["page_count"]),
-                    "overflow_ids": list(res["overflow_ids"]),
-                    "regions_meta": list(res["regions_meta"]),
-                    "ausentes": list(res["caracteres_ausentes"]),
-                }
-            )
-        except Exception as exc:
-            return _err(
-                exc,
-                {
-                    "pdf": None,
-                    "pngs": [],
-                    "num_pages": 0,
-                    "overflow_ids": [],
-                    "regions_meta": [],
-                    "ausentes": [],
-                },
-            )
-
-    def export_pdf(
-        self,
-        payload: dict[str, Any],
-        output_path: str | None = None,
-    ) -> dict[str, Any]:
-        """Exporta PDF 300 DPI via renderizar_texto (ou por regioes quando mode='pdf_regions')."""
-        if isinstance(payload, dict) and payload.get("mode") == "pdf_regions":
-            return self.export_pdf_regions(payload, output_path=output_path)
-        try:
-            destino_str = output_path or (
-                payload.get("output_path") if isinstance(payload, dict) else None
-            )
-            if not destino_str:
-                if self._get_active_window() is not None:
-                    escolhido = self._open_file_dialog(
-                        "save",
-                        file_types=("Documentos PDF (*.pdf)",),
-                        save_filename="documento.pdf",
-                        directory=str(self._base_dir / "saida"),
-                    )
-                    destino_str = _extract_single_path(escolhido)
-                    if not destino_str:
-                        return {
-                            "ok": False,
-                            "cancelled": True,
-                            "error": None,
-                            "pdf": None,
-                            "pngs": [],
-                            "num_pages": 0,
-                            "ausentes": [],
-                        }
-                else:
-                    raise ValueError("Informe output_path para exportar o PDF.")
-
-            destino_str = reject_unc_path(destino_str, "Caminho de exportacao")
-            destino_path = Path(destino_str)
-            if destino_path.suffix.lower() != ".pdf":
-                destino_path = destino_path.with_name(f"{destino_path.name}.pdf")
-
-            params = self._parse_render_payload(payload)
-            params.pop("max_paginas", None)
-            texto_arg = params.pop("texto")
-            segmentos_arg = params.pop("segmentos")
-            if segmentos_arg is None:
-                segmentos_arg = [(texto_arg, params["cor"])]
-
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)
-                res = renderizar_texto(
-                    texto_path=None,
-                    saida_path=destino_path,
-                    segmentos=segmentos_arg,
-                    **params,
-                )
-            with self._state_lock:
-                self._session_output_dirs.add(Path(res["pdf"]).resolve().parent)
-
-            return _ok(
-                {
-                    "pdf": str(res["pdf"]),
-                    "pngs": list(res["pngs"]),
-                    "num_pages": int(res["num_paginas"]),
-                    "ausentes": list(res["caracteres_ausentes"]),
-                }
-            )
-        except Exception as exc:
-            return _err(
-                exc,
-                {
-                    "pdf": None,
-                    "pngs": [],
-                    "num_pages": 0,
-                    "ausentes": [],
-                },
-            )
 
     # ------------------------------------------------------------------
     # Perfis e inspetor de glifos
@@ -2204,7 +972,12 @@ class HandwriteBridge:
                     )
                     destino_str = _extract_single_path(escolhido)
                     if not destino_str:
-                        return {"ok": False, "cancelled": True, "error": None, "path": None}
+                        return {
+                            "ok": False,
+                            "cancelled": True,
+                            "error": None,
+                            "path": None,
+                        }
                 else:
                     raise ValueError("Informe o caminho para salvar o projeto .hwpy.")
 
@@ -2218,11 +991,7 @@ class HandwriteBridge:
                     figures_snap = dict(self._figures)
                 if raw_figs is None:
                     state_to_save["figures"] = [
-                        {
-                            k: v
-                            for k, v in entry.items()
-                            if k != "thumb_data_url"
-                        }
+                        {k: v for k, v in entry.items() if k != "thumb_data_url"}
                         for entry in figures_snap.values()
                     ]
                 elif isinstance(raw_figs, list):
@@ -2232,7 +1001,10 @@ class HandwriteBridge:
                             item.get("data_b64") or item.get("content_b64")
                         ):
                             hydrated.append(item)
-                        elif isinstance(item, dict) and str(item.get("id") or "") in figures_snap:
+                        elif (
+                            isinstance(item, dict)
+                            and str(item.get("id") or "") in figures_snap
+                        ):
                             hydrated.append(
                                 {
                                     k: v
@@ -2251,10 +1023,14 @@ class HandwriteBridge:
                         else:
                             hydrated.append(item)
                     state_to_save["figures"] = hydrated
-                mode_val = str(state_to_save.get("mode") or "continuous").strip().lower()
+                mode_val = (
+                    str(state_to_save.get("mode") or "continuous").strip().lower()
+                )
                 if mode_val == "pdf_regions":
-                    state_to_save["pdf_document"] = self._build_pdf_document_state_for_save(
-                        state_to_save.get("pdf_document")
+                    state_to_save["pdf_document"] = (
+                        self._build_pdf_document_state_for_save(
+                            state_to_save.get("pdf_document")
+                        )
                     )
                 elif mode_val == "continuous":
                     state_to_save["pdf_document"] = None
@@ -2280,7 +1056,12 @@ class HandwriteBridge:
                     )
                     origem_str = _extract_single_path(escolhido)
                     if not origem_str:
-                        return {"ok": False, "cancelled": True, "error": None, "state": None}
+                        return {
+                            "ok": False,
+                            "cancelled": True,
+                            "error": None,
+                            "state": None,
+                        }
                 else:
                     raise ValueError("Informe o caminho do projeto .hwpy.")
 
@@ -2291,7 +1072,9 @@ class HandwriteBridge:
             with self._state_lock:
                 self._figures = prepared_figures
             raw_profile = str(state.get("profile") or "").strip()
-            matched = self._match_available_profile(raw_profile) if raw_profile else None
+            matched = (
+                self._match_available_profile(raw_profile) if raw_profile else None
+            )
             return _ok(
                 {
                     "path": str(Path(origem_str)),
@@ -2326,9 +1109,15 @@ class HandwriteBridge:
                 tipo_norm = "fr"
 
             if tipo_norm in ("matematica", "math"):
-                pdf_nome, layout_nome = "folha_guia_matematica.pdf", "layout_matematica.json"
+                pdf_nome, layout_nome = (
+                    "folha_guia_matematica.pdf",
+                    "layout_matematica.json",
+                )
             elif tipo_norm in ("pt", "en", "es", "ru", "fr", "all"):
-                pdf_nome, layout_nome = f"folha_guia_{tipo_norm}.pdf", f"layout_{tipo_norm}.json"
+                pdf_nome, layout_nome = (
+                    f"folha_guia_{tipo_norm}.pdf",
+                    f"layout_{tipo_norm}.json",
+                )
             else:
                 pdf_nome, layout_nome = "folha_guia_texto.pdf", "layout_texto.json"
 
@@ -2398,7 +1187,9 @@ class HandwriteBridge:
                     )
                 fsize = src.stat().st_size
                 if fsize <= 0:
-                    raise ValueError(f"Arquivo vazio nao pode ser importado: {src.name}")
+                    raise ValueError(
+                        f"Arquivo vazio nao pode ser importado: {src.name}"
+                    )
                 if fsize > DROP_MAX_FILE_BYTES:
                     raise ValueError(
                         f"Arquivo excede o limite de {max_mb} MB: {src.name}"
@@ -2471,12 +1262,15 @@ class HandwriteBridge:
                                     )
                                     if (
                                         pix.width * pix.height > DOCUMENT_MAX_PIXELS
-                                        or max(pix.width, pix.height) > DOCUMENT_MAX_RASTER_DIM
+                                        or max(pix.width, pix.height)
+                                        > DOCUMENT_MAX_RASTER_DIM
                                     ):
                                         raise ValueError(
                                             f"Pagina {page_counter} de '{src.name}' excede os limites de rasterizacao."
                                         )
-                                    img_out = tmp_path / f"pdf_pagina_{page_counter:03d}.png"
+                                    img_out = (
+                                        tmp_path / f"pdf_pagina_{page_counter:03d}.png"
+                                    )
                                     pix.save(str(img_out))
                                     imagens_para_processar.append(img_out)
                         else:
@@ -2497,7 +1291,9 @@ class HandwriteBridge:
                         {
                             "profile_dir": str(pdir),
                             "caracteres_unicos": len(glifos_dict),
-                            "total_variacoes": sum(len(v) for v in glifos_dict.values()),
+                            "total_variacoes": sum(
+                                len(v) for v in glifos_dict.values()
+                            ),
                             "auto_detected": False,
                         }
                     )
@@ -2532,7 +1328,9 @@ class HandwriteBridge:
                         if orient_tmp_path is None:
                             orient_tmp_path = Path(
                                 stack.enter_context(
-                                    tempfile.TemporaryDirectory(prefix="handwrite_orient_")
+                                    tempfile.TemporaryDirectory(
+                                        prefix="handwrite_orient_"
+                                    )
                                 )
                             )
                         rot_out = orient_tmp_path / f"oriented_{idx:03d}.png"
@@ -2614,166 +1412,6 @@ class HandwriteBridge:
         except Exception as exc:
             return _err(exc)
 
-    def pick_paper_file(self) -> dict[str, Any]:
-        try:
-            escolhido = self._open_file_dialog(
-                "open",
-                allow_multiple=False,
-                file_types=("PDF ou Imagens (*.pdf;*.png;*.jpg;*.jpeg)",),
-                directory=str(self._base_dir),
-            )
-            path = _extract_single_path(escolhido)
-            return _ok({"path": path, "cancelled": path is None})
-        except Exception as exc:
-            return _err(exc, {"path": None})
-
-    def pick_scan_files(self, allow_multiple: bool = True) -> dict[str, Any]:
-        try:
-            escolhido = self._open_file_dialog(
-                "open",
-                allow_multiple=bool(allow_multiple),
-                file_types=(
-                    "Folhas escaneadas (*.pdf;*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff)",
-                    "Documentos PDF (*.pdf)",
-                    "Imagens (*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff)",
-                ),
-                directory=str(self._base_dir),
-            )
-            paths = _extract_multiple_paths(escolhido)
-            return _ok({"files": paths, "cancelled": len(paths) == 0})
-        except Exception as exc:
-            return _err(exc, {"files": []})
-
-    def pick_folder(self, initial_dir: str | None = None) -> dict[str, Any]:
-        try:
-            start_dir = str(initial_dir) if initial_dir else str(self._base_dir)
-            escolhido = self._open_file_dialog(
-                "folder",
-                directory=start_dir,
-            )
-            path = _extract_single_path(escolhido)
-            return _ok({"path": path, "cancelled": path is None})
-        except Exception as exc:
-            return _err(exc, {"path": None})
-
-    def pick_project_file(self) -> dict[str, Any]:
-        try:
-            escolhido = self._open_file_dialog(
-                "open",
-                allow_multiple=False,
-                file_types=("Projeto HandwritePy (*.hwpy)", "Todos (*.*)"),
-                directory=str(self._base_dir),
-            )
-            path = _extract_single_path(escolhido)
-            return _ok({"path": path, "cancelled": path is None})
-        except Exception as exc:
-            return _err(exc, {"path": None})
-
-    def pick_layout_file(self) -> dict[str, Any]:
-        try:
-            saida_dir = self._base_dir / "saida"
-            escolhido = self._open_file_dialog(
-                "open",
-                allow_multiple=False,
-                file_types=("Layout JSON (*.json)", "Todos (*.*)"),
-                directory=str(saida_dir if saida_dir.is_dir() else self._base_dir),
-            )
-            path = _extract_single_path(escolhido)
-            return _ok({"path": path, "cancelled": path is None})
-        except Exception as exc:
-            return _err(exc, {"path": None})
-
-    def save_project_dialog(self, default_name: str = "projeto.hwpy") -> dict[str, Any]:
-        try:
-            nome = str(default_name or "projeto.hwpy").strip() or "projeto.hwpy"
-            escolhido = self._open_file_dialog(
-                "save",
-                file_types=("Projeto HandwritePy (*.hwpy)",),
-                save_filename=nome,
-                directory=str(self._base_dir),
-            )
-            path = _extract_single_path(escolhido)
-            if path and Path(path).suffix.lower() != ".hwpy":
-                path = f"{path}.hwpy"
-            return _ok({"path": path, "cancelled": path is None})
-        except Exception as exc:
-            return _err(exc, {"path": None})
-
-    def save_pdf_dialog(self, default_name: str = "documento.pdf") -> dict[str, Any]:
-        try:
-            nome = str(default_name or "documento.pdf").strip() or "documento.pdf"
-            saida_dir = self._base_dir / "saida"
-            escolhido = self._open_file_dialog(
-                "save",
-                file_types=("Documentos PDF (*.pdf)",),
-                save_filename=nome,
-                directory=str(saida_dir if saida_dir.is_dir() else self._base_dir),
-            )
-            path = _extract_single_path(escolhido)
-            if path and Path(path).suffix.lower() != ".pdf":
-                path = f"{path}.pdf"
-            return _ok({"path": path, "cancelled": path is None})
-        except Exception as exc:
-            return _err(exc, {"path": None})
-
-    def open_profiles_folder(self) -> dict[str, Any]:
-        try:
-            perfis_dir = self._base_dir / "perfis"
-            perfis_dir.mkdir(parents=True, exist_ok=True)
-            return self.open_in_os(str(perfis_dir))
-        except Exception as exc:
-            return _err(exc)
-
-    def open_in_os(self, path: str) -> dict[str, Any]:
-        try:
-            raw_path = reject_unc_path(path, "Caminho")
-            if not raw_path:
-                raise ValueError("Informe um caminho valido.")
-            alvo = Path(raw_path)
-            if not alvo.is_absolute():
-                rel_base = self._base_dir / alvo
-                if rel_base.exists():
-                    alvo = rel_base
-            alvo_resolved = alvo.resolve()
-            if not alvo_resolved.exists():
-                raise FileNotFoundError(f"Arquivo nao encontrado: {alvo}")
-
-            if alvo_resolved.is_dir():
-                perfis_dir = (self._base_dir / "perfis").resolve()
-                with self._state_lock:
-                    session_out_dirs = list(self._session_output_dirs)
-                is_allowed_dir = (
-                    alvo_resolved.is_relative_to(self._base_dir)
-                    or alvo_resolved.is_relative_to(perfis_dir)
-                    or any(
-                        alvo_resolved == out_dir
-                        or alvo_resolved.is_relative_to(out_dir)
-                        for out_dir in session_out_dirs
-                    )
-                )
-                if not is_allowed_dir:
-                    raise PermissionError(
-                        f"Abertura de diretorio nao autorizado bloqueada: {alvo_resolved}"
-                    )
-            else:
-                ext_orig = alvo.suffix.lower()
-                ext_resolved = alvo_resolved.suffix.lower()
-                if (
-                    ext_orig not in OPEN_IN_OS_SAFE_EXTS
-                    or ext_resolved not in OPEN_IN_OS_SAFE_EXTS
-                ):
-                    raise PermissionError(
-                        f"Extensao de arquivo nao permitida para abertura no SO: {ext_resolved or 'sem extensao'}"
-                    )
-
-            if hasattr(os, "startfile"):
-                os.startfile(str(alvo_resolved))
-            else:
-                webbrowser.open(alvo_resolved.as_uri())
-            return _ok({"path": str(alvo_resolved)})
-        except Exception as exc:
-            return _err(exc)
-
     def _resolve_desktop_dir(self) -> Path:
         known_desktop = _windows_known_desktop_dir()
         if known_desktop is not None:
@@ -2809,525 +1447,10 @@ class HandwriteBridge:
             return cand_onedrive.resolve()
         return (base_home / "Desktop").resolve()
 
-    def criar_atalho_desktop(self) -> dict[str, Any]:
-        """Cria um atalho HandwritePy.lnk na Area de Trabalho do Windows."""
-        return self._criar_atalho_desktop(desktop_dir=None)
-
-    def _criar_atalho_desktop(
-        self, desktop_dir: str | Path | None = None
-    ) -> dict[str, Any]:
-        """Helper interno para criacao de atalho sem interpolacao na linha PowerShell."""
-        try:
-            if platform.system() != "Windows":
-                return _err(
-                    "A criação de atalho na Área de Trabalho é suportada apenas no Windows."
-                )
-
-            if getattr(sys, "frozen", False):
-                target_path = Path(sys.executable).resolve()
-                arguments = ""
-                working_dir = target_path.parent
-                icon_location = f"{target_path},0"
-            else:
-                base_main = (self._base_dir / "main.py").resolve()
-                repo_main = (_resolve_package_root() / "main.py").resolve()
-                script_path = base_main if base_main.is_file() else repo_main
-                exe_path = Path(sys.executable).resolve()
-                pythonw_path = exe_path.with_name("pythonw.exe")
-                target_path = pythonw_path if pythonw_path.is_file() else exe_path
-                arguments = f'"{script_path}"'
-                working_dir = script_path.parent
-                icon_ico = self._resolve_icon_ico()
-                icon_location = f"{icon_ico},0" if icon_ico else f"{target_path},0"
-
-            if desktop_dir is not None:
-                safe_desk = reject_unc_path(desktop_dir, "Diretorio da Area de Trabalho")
-                desk_path = Path(safe_desk).resolve()
-            else:
-                desk_path = self._resolve_desktop_dir()
-            desk_path.mkdir(parents=True, exist_ok=True)
-            lnk_path = desk_path / "HandwritePy.lnk"
-
-            ps_script = (
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-                "$WshShell = New-Object -ComObject WScript.Shell; "
-                "$Shortcut = $WshShell.CreateShortcut($env:HW_LNK_PATH); "
-                "$Shortcut.TargetPath = $env:HW_TARGET_PATH; "
-                "$Shortcut.WorkingDirectory = $env:HW_WORKING_DIR; "
-                "$Shortcut.Description = 'HandwritePy'; "
-                "$Shortcut.IconLocation = $env:HW_ICON_LOCATION; "
-                "if ($env:HW_ARGUMENTS) { $Shortcut.Arguments = $env:HW_ARGUMENTS }; "
-                "$Shortcut.Save()"
-            )
-            ps_env = {
-                **os.environ,
-                "HW_LNK_PATH": str(lnk_path),
-                "HW_TARGET_PATH": str(target_path),
-                "HW_WORKING_DIR": str(working_dir),
-                "HW_ICON_LOCATION": icon_location,
-                "HW_ARGUMENTS": arguments,
-            }
-
-            proc = subprocess.run(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-Command",
-                    ps_script,
-                ],
-                env=ps_env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=15,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            if proc.returncode != 0 or not lnk_path.is_file():
-                msg = (
-                    proc.stderr
-                    or proc.stdout
-                    or f"Falha ao criar atalho (código {proc.returncode})."
-                ).strip()
-                return _err(msg)
-
-            return _ok(
-                {
-                    "path": str(lnk_path),
-                    "target": str(target_path),
-                    "icon": icon_location,
-                    "message": "Atalho criado com sucesso na Área de Trabalho!",
-                }
-            )
-        except Exception as exc:
-            return _err(exc)
-
     # ------------------------------------------------------------------
     # Verificacao de atualizacoes (GitHub Releases)
     # ------------------------------------------------------------------
-    def check_for_updates(self, manual: bool = False) -> dict[str, Any]:
-        """Consulta a ultima Release no GitHub sem bloquear nem lancar excecoes."""
-        current_version = __version__
-        try:
-            req = urllib.request.Request(
-                GITHUB_RELEASES_API_URL,
-                headers={
-                    "User-Agent": f"HandwritePy/{current_version}",
-                    "Accept": "application/vnd.github+json",
-                },
-            )
-            opener = urllib.request.build_opener(_RestrictedUpdateRedirectHandler())
-            with opener.open(req, timeout=UPDATE_CHECK_TIMEOUT_S) as resp:
-                raw_bytes = resp.read(UPDATE_CHECK_MAX_BYTES + 1)
-            if len(raw_bytes) > UPDATE_CHECK_MAX_BYTES:
-                raise ValueError("Resposta da API do GitHub excede o limite de tamanho.")
-            raw_body = raw_bytes.decode("utf-8", errors="replace")
-
-            data = json.loads(raw_body)
-            if not isinstance(data, dict):
-                raise ValueError("Resposta invalida da API do GitHub.")
-
-            tag_name = str(data.get("tag_name") or "").strip()
-            if not tag_name:
-                return {
-                    "ok": True,
-                    "has_update": False,
-                    "current_version": current_version,
-                    "latest_version": None,
-                    "release_url": GITHUB_RELEASES_WEB_URL,
-                    "error": None,
-                }
-
-            latest_version = tag_name.lstrip("vV").strip() or tag_name
-            html_url = str(data.get("html_url") or "").strip()
-            release_url = (
-                html_url
-                if _is_allowed_release_url(html_url)
-                else GITHUB_RELEASES_WEB_URL
-            )
-            has_update = is_newer_version(tag_name, current_version)
-            return {
-                "ok": True,
-                "has_update": has_update,
-                "current_version": current_version,
-                "latest_version": latest_version,
-                "release_url": release_url,
-                "error": None,
-            }
-        except urllib.error.HTTPError as exc:
-            err_msg = f"HTTP {exc.code}"
-        except urllib.error.URLError as exc:
-            err_msg = str(exc.reason or exc)
-        except Exception as exc:
-            err_msg = str(exc)
-
-        return {
-            "ok": False,
-            "has_update": False,
-            "current_version": current_version,
-            "latest_version": None,
-            "release_url": GITHUB_RELEASES_WEB_URL,
-            "error": err_msg if manual else None,
-        }
-
-    def open_release_page(self, url: str | None = None) -> dict[str, Any]:
-        """Valida e abre a pagina da Release no navegador padrao."""
-        try:
-            target_url = str(url or "").strip() or GITHUB_RELEASES_WEB_URL
-            if not _is_allowed_release_url(target_url):
-                return _err(f"URL de release nao permitida: {target_url}")
-            webbrowser.open(target_url)
-            return _ok({"url": target_url})
-        except Exception as exc:
-            return _err(exc)
 
     # ------------------------------------------------------------------
     # Drag-and-drop nativo e fallback seguro via base64
     # ------------------------------------------------------------------
-    def _set_native_drop_enabled(self, enabled: bool) -> None:
-        """Define se o hook nativo de pywebviewFullPath esta ativo na janela."""
-        self._native_drop_enabled = bool(enabled)
-
-    def _handle_native_drop_event(self, event: dict[str, Any]) -> None:
-        """Recebe evento drop do pywebview DOM e encaminha caminhos reais ao frontend."""
-        if not isinstance(event, dict):
-            return
-        dt = event.get("dataTransfer")
-        if not isinstance(dt, dict):
-            return
-        files = dt.get("files")
-        if not isinstance(files, list):
-            return
-        paths = [
-            str(item["pywebviewFullPath"])
-            for item in files
-            if isinstance(item, dict) and item.get("pywebviewFullPath")
-        ]
-        if not paths:
-            return
-        win = self._get_active_window()
-        if win is None:
-            return
-        try:
-            win.evaluate_js(
-                f"window.__handwriteOnNativeDrop && window.__handwriteOnNativeDrop({json.dumps(paths)})"
-            )
-        except Exception:
-            pass
-
-    def _ensure_dropped_papers_dir(self) -> Path:
-        papers_dir = (self._base_dir / "dropped_papers").resolve()
-        papers_dir.mkdir(parents=True, exist_ok=True)
-        return papers_dir
-
-    def _cleanup_orphaned_drop_temp_dirs(
-        self,
-        *,
-        max_age_seconds: float = DROP_ORPHAN_MAX_AGE_S,
-        temp_root: Path | None = None,
-    ) -> int:
-        root = Path(temp_root) if temp_root is not None else Path(tempfile.gettempdir())
-        if not root.is_dir():
-            return 0
-        now = time.time()
-        with self._state_lock:
-            cur_tmp = self._drop_temp_dir
-        current_dir = str(cur_tmp.resolve()) if cur_tmp is not None else None
-        with _ACTIVE_DROP_TEMP_DIRS_LOCK:
-            active_dirs_snap = set(_ACTIVE_DROP_TEMP_DIRS)
-        removed = 0
-        try:
-            entries = list(root.iterdir())
-        except OSError:
-            return 0
-        for entry in entries:
-            if not entry.name.startswith("handwrite_drop_"):
-                continue
-            try:
-                if entry.is_symlink() or not entry.is_dir():
-                    continue
-                resolved_str = str(entry.resolve())
-                if resolved_str == current_dir or resolved_str in active_dirs_snap:
-                    continue
-                mtime = entry.stat().st_mtime
-            except OSError:
-                continue
-            if (now - mtime) >= max_age_seconds:
-                shutil.rmtree(entry, ignore_errors=True)
-                if not entry.exists():
-                    removed += 1
-        return removed
-
-    def _ensure_drop_temp_dir(self) -> Path:
-        with self._state_lock:
-            if self._drop_temp_dir is None or not self._drop_temp_dir.is_dir():
-                tmp = Path(tempfile.mkdtemp(prefix="handwrite_drop_")).resolve()
-                tmp_str = str(tmp)
-                with _ACTIVE_DROP_TEMP_DIRS_LOCK:
-                    _ACTIVE_DROP_TEMP_DIRS.add(tmp_str)
-
-                def _atexit_cleanup(path_str: str = tmp_str) -> None:
-                    _cleanup_temp_dir_path(path_str)
-
-                def _finalize_cleanup(
-                    path_str: str = tmp_str, cb: Any = _atexit_cleanup
-                ) -> None:
-                    atexit.unregister(cb)
-                    _cleanup_temp_dir_path(path_str)
-
-                atexit.register(_atexit_cleanup)
-                self._drop_temp_dir = tmp
-                self._drop_temp_atexit_cb = _atexit_cleanup
-                self._drop_temp_finalizer = weakref.finalize(self, _finalize_cleanup)
-            return self._drop_temp_dir
-
-    def _cleanup_dropped_temp_files(self, *_args: Any) -> dict[str, Any]:
-        """Remove diretorio temporario criado para arquivos recebidos via drag-and-drop."""
-        with self._state_lock:
-            for kind_batches in self._drop_batches_by_kind.values():
-                kind_batches.clear()
-            target = self._drop_temp_dir
-            self._drop_temp_dir = None
-            finalizer = self._drop_temp_finalizer
-            self._drop_temp_finalizer = None
-            atexit_cb = self._drop_temp_atexit_cb
-            self._drop_temp_atexit_cb = None
-        if finalizer is not None:
-            finalizer.detach()
-        if atexit_cb is not None:
-            atexit.unregister(atexit_cb)
-        if target is not None:
-            _cleanup_temp_dir_path(str(target))
-        return _ok({"cleaned": True})
-
-    def clear_dropped_temp_files(self, kind: str | None = None) -> dict[str, Any]:
-        """Remove subpastas batch_* rastreadas para o tipo informado ('scan', 'layout', 'pdf_list', 'figure' ou todos)."""
-        try:
-            dirs_to_remove: list[Path] = []
-            with self._state_lock:
-                if kind is None:
-                    kinds_to_clear = list(self._drop_batches_by_kind.keys())
-                else:
-                    kind_norm, _ = _allowed_exts_for_drop_kind(kind)
-                    kinds_to_clear = (
-                        [kind_norm] if kind_norm in self._drop_batches_by_kind else []
-                    )
-
-                for k in kinds_to_clear:
-                    dirs_to_remove.extend(self._drop_batches_by_kind[k])
-                    self._drop_batches_by_kind[k].clear()
-
-            for batch_dir in dirs_to_remove:
-                shutil.rmtree(batch_dir, ignore_errors=True)
-            return _ok({"cleaned": True, "kind": kind})
-        except Exception as exc:
-            return _err(exc, {"cleaned": False, "kind": kind})
-
-    def receive_dropped_project(self, filename: str, content_b64: str) -> dict[str, Any]:
-        """Carrega projeto .hwpy enviado em base64 (fallback WebView2 sem File.path)."""
-        try:
-            safe_name = _sanitize_dropped_filename(filename)
-            if Path(safe_name).suffix.lower() not in DROP_PROJECT_EXTS:
-                return _err(
-                    f"Extensao nao suportada para projeto: {safe_name}",
-                    {"state": None},
-                )
-            raw = _decode_dropped_base64(content_b64)
-            with tempfile.TemporaryDirectory(prefix="handwrite_drop_proj_") as tmp_dir:
-                tmp_file = Path(tmp_dir) / safe_name
-                tmp_file.write_bytes(raw)
-                state = load_project(tmp_file)
-
-            raw_profile = str(state.get("profile") or "").strip()
-            prepared_figures = self._prepare_session_figures(state.get("figures", []))
-            pdf_doc_info = self._hydrate_pdf_document_from_project(state)
-            with self._state_lock:
-                self._figures = prepared_figures
-            matched = self._match_available_profile(raw_profile) if raw_profile else None
-            return _ok(
-                {
-                    "path": None,
-                    "display_name": safe_name,
-                    "state": state,
-                    "figures_meta": self._list_figures_meta(),
-                    "pdf_document_info": pdf_doc_info,
-                    "resolved_profile": matched["caminho"] if matched else None,
-                    "resolved_profile_id": matched["id"] if matched else None,
-                    "profile_missing": bool(raw_profile and matched is None),
-                }
-            )
-        except Exception as exc:
-            return _err(exc, {"state": None})
-
-    def receive_dropped_files(
-        self,
-        files: list[dict[str, Any]],
-        kind: str = "scan",
-        batch_id: str | None = None,
-        replace_existing: bool | None = None,
-    ) -> dict[str, Any]:
-        """Recebe arquivos em base64 e grava em diretorio gerenciado (persistente para paper)."""
-        batch_dir: Path | None = None
-        created_batch_dir = False
-        created_files: list[Path] = []
-        try:
-            kind_norm, allowed_exts = _allowed_exts_for_drop_kind(kind)
-            if kind_norm == "project":
-                raise ValueError("Use receive_dropped_project para arquivos .hwpy.")
-            if not isinstance(files, list) or not (1 <= len(files) <= DROP_MAX_FILES):
-                raise ValueError(
-                    f"Envie entre 1 e {DROP_MAX_FILES} arquivos por operacao."
-                )
-
-            if kind_norm != "paper":
-                clean_batch_id = _sanitize_batch_id(batch_id)
-                batch_name = (
-                    f"batch_{clean_batch_id}"
-                    if clean_batch_id
-                    else f"batch_{uuid.uuid4().hex[:10]}"
-                )
-                batch_dir = self._ensure_drop_temp_dir() / batch_name
-                created_batch_dir = not batch_dir.exists()
-                batch_dir.mkdir(parents=True, exist_ok=True)
-
-            staged_paths: list[str] = []
-            for idx, item in enumerate(files):
-                if not isinstance(item, dict):
-                    raise ValueError("Item de arquivo invalido.")
-                raw_name = item.get("name")
-                b64 = item.get("data_b64") or item.get("content_b64") or item.get("data")
-                safe_name = _sanitize_dropped_filename(raw_name)
-                ext = Path(safe_name).suffix.lower()
-                if ext not in allowed_exts:
-                    raise ValueError(
-                        f"Extensao nao suportada ({ext or 'sem extensao'}): {safe_name}"
-                    )
-                raw = _decode_dropped_base64(b64)
-                if kind_norm == "layout":
-                    try:
-                        parsed = json.loads(raw.decode("utf-8"))
-                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                        raise ValueError(f"Arquivo JSON invalido: {safe_name}") from exc
-                    if not isinstance(parsed, dict):
-                        raise ValueError(
-                            f"Arquivo de layout deve conter um objeto JSON: {safe_name}"
-                        )
-
-                if kind_norm == "paper":
-                    papers_dir = self._ensure_dropped_papers_dir()
-                    digest = hashlib.sha256(raw).hexdigest()[:12]
-                    dest_dir = papers_dir / digest
-                    dest_dir.mkdir(parents=True, exist_ok=True)
-                    dest_path = dest_dir / safe_name
-                    if not dest_path.exists():
-                        dest_path.write_bytes(raw)
-                        created_files.append(dest_path)
-                else:
-                    assert batch_dir is not None
-                    dest_path = batch_dir / safe_name
-                    if dest_path.exists():
-                        dup_idx = idx
-                        while True:
-                            dup_dir = batch_dir / f"dup_{dup_idx}"
-                            cand = dup_dir / safe_name
-                            if not cand.exists():
-                                dup_dir.mkdir(parents=True, exist_ok=True)
-                                dest_path = cand
-                                break
-                            dup_idx += 1
-                    dest_path.write_bytes(raw)
-                    created_files.append(dest_path)
-
-                staged_paths.append(str(dest_path))
-
-            prev_dirs_to_remove: list[Path] = []
-            if batch_dir is not None:
-                with self._state_lock:
-                    if kind_norm in self._drop_batches_by_kind:
-                        tracked = self._drop_batches_by_kind[kind_norm]
-                        if batch_dir not in tracked:
-                            tracked.append(batch_dir)
-                        should_replace = (
-                            (kind_norm == "layout")
-                            if replace_existing is None
-                            else bool(replace_existing)
-                        )
-                        if should_replace:
-                            prev_dirs_to_remove = [
-                                prev_dir for prev_dir in tracked if prev_dir != batch_dir
-                            ]
-                            self._drop_batches_by_kind[kind_norm] = [batch_dir]
-            for prev_dir in prev_dirs_to_remove:
-                shutil.rmtree(prev_dir, ignore_errors=True)
-
-            return _ok(
-                {
-                    "kind": kind_norm,
-                    "files": staged_paths,
-                    "path": staged_paths[0] if staged_paths else None,
-                }
-            )
-        except Exception as exc:
-            if created_batch_dir and batch_dir is not None:
-                shutil.rmtree(batch_dir, ignore_errors=True)
-            else:
-                for created in created_files:
-                    with contextlib.suppress(OSError):
-                        created.unlink()
-            return _err(exc, {"files": [], "path": None})
-
-    def validate_dropped_paths(self, paths: list[str], kind: str) -> dict[str, Any]:
-        """Valida caminhos locais reais recebidos via evento nativo de drop."""
-        try:
-            kind_norm, allowed_exts = _allowed_exts_for_drop_kind(kind)
-            if not isinstance(paths, list) or len(paths) == 0:
-                raise ValueError("Nenhum caminho fornecido.")
-
-            valid_paths: list[str] = []
-            rejected: list[str] = []
-            for raw_p in paths[:DROP_MAX_FILES]:
-                raw_str = str(raw_p or "").strip()
-                if not raw_str or is_unc_path(raw_str):
-                    rejected.append(raw_str)
-                    continue
-                p = Path(raw_str)
-                if not p.is_file() or p.suffix.lower() not in allowed_exts:
-                    rejected.append(p.name or raw_str)
-                    continue
-                try:
-                    fsize = p.stat().st_size
-                except OSError:
-                    rejected.append(p.name or raw_str)
-                    continue
-                if fsize <= 0 or fsize > DROP_MAX_FILE_BYTES:
-                    rejected.append(p.name or raw_str)
-                    continue
-                if kind_norm == "layout":
-                    try:
-                        parsed = json.loads(p.read_text(encoding="utf-8"))
-                        if not isinstance(parsed, dict):
-                            rejected.append(p.name)
-                            continue
-                    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-                        rejected.append(p.name)
-                        continue
-                valid_paths.append(str(p.resolve()))
-
-            if not valid_paths:
-                return _err(
-                    "Nenhum arquivo valido encontrado para este formato.",
-                    {"kind": kind_norm, "files": [], "path": None, "rejected": rejected},
-                )
-
-            return _ok(
-                {
-                    "kind": kind_norm,
-                    "files": valid_paths,
-                    "path": valid_paths[0],
-                    "rejected": rejected,
-                }
-            )
-        except Exception as exc:
-            return _err(exc, {"files": [], "path": None, "rejected": []})

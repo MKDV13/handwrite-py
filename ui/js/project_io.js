@@ -1,0 +1,141 @@
+export function createProjectIo(context) {
+  const {
+    state,
+    api,
+    showToast,
+    t,
+    confirmAction,
+    buildProjectState,
+    applyLoadedProject,
+    updateProjectBadge,
+    pdfRegions,
+    btnSaveProject,
+    btnExportPdf,
+    getIsSavingProject,
+    setIsSavingProject,
+  } = context;
+
+  async function confirmDiscardUnsavedChanges() {
+    if (!state.dirty) return true;
+    return confirmAction(
+      t("modals.unsavedTitle"),
+      t("modals.unsavedOpenProjectMessage")
+    );
+  }
+
+  async function openProjectFromPath(path) {
+    if (!(await confirmDiscardUnsavedChanges())) return;
+    const loaded = await api.load_project(path);
+    if (!loaded?.ok) {
+      showToast(loaded?.error || t("common.error"), "error");
+      return;
+    }
+    await applyLoadedProject(
+      loaded.state,
+      loaded.path,
+      null,
+      loaded.figures_meta || null,
+      loaded.pdf_document_info || null
+    );
+    showToast(
+      t("toast.projectLoaded", {
+        name: loaded.path.split(/[\\/]/).pop(),
+      }),
+      "success"
+    );
+  }
+
+  async function handleOpenProject() {
+    try {
+      const pick = await api.pick_project_file();
+      if (!pick?.ok) {
+        showToast(pick?.error || t("common.error"), "error");
+        return;
+      }
+      if (pick.cancelled || !pick.path) return;
+
+      await openProjectFromPath(pick.path);
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    }
+  }
+
+  async function handleSaveProject() {
+    if (getIsSavingProject()) return;
+    setIsSavingProject(true);
+    btnSaveProject.disabled = true;
+    try {
+      let targetPath = state.currentProjectPath;
+      if (!targetPath) {
+        const dlg = await api.save_project_dialog("projeto.hwpy");
+        if (!dlg?.ok) {
+          showToast(dlg?.error || t("common.error"), "error");
+          return;
+        }
+        if (dlg.cancelled || !dlg.path) return;
+        targetPath = dlg.path;
+      }
+
+      const res = await api.save_project(buildProjectState(), targetPath);
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      state.currentProjectPath = res.path;
+      state.currentProjectDisplayName = null;
+      state.dirty = false;
+      updateProjectBadge();
+      showToast(
+        t("toast.projectSaved", { name: res.path.split(/[\\/]/).pop() }),
+        "success"
+      );
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    } finally {
+      setIsSavingProject(false);
+      btnSaveProject.disabled = false;
+    }
+  }
+
+  async function handleExportPdf() {
+    if (state.writeMode === "pdf_regions") {
+      await pdfRegions.exportFilledPdf();
+      return;
+    }
+    if (btnExportPdf.disabled) return;
+    btnExportPdf.disabled = true;
+    try {
+      const dlg = await api.save_pdf_dialog("documento.pdf");
+      if (!dlg?.ok) {
+        showToast(dlg?.error || t("common.error"), "error");
+        return;
+      }
+      if (dlg.cancelled || !dlg.path) return;
+
+      const res = await api.export_pdf(buildProjectState(), dlg.path);
+      if (!res?.ok) {
+        if (!res?.cancelled) {
+          showToast(res?.error || t("common.error"), "error");
+        }
+        return;
+      }
+      showToast(
+        t("toast.pdfExported", { pages: res.num_pages }),
+        "success"
+      );
+      await api.open_in_os(res.pdf);
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    } finally {
+      btnExportPdf.disabled = false;
+    }
+  }
+
+  return {
+    confirmDiscardUnsavedChanges,
+    openProjectFromPath,
+    handleOpenProject,
+    handleSaveProject,
+    handleExportPdf,
+  };
+}

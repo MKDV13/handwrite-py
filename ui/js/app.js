@@ -9,21 +9,28 @@ import {
   translatePaperPreset,
 } from "./i18n.js";
 import { createInspector } from "./inspector.js";
+import { createModals } from "./modals.js";
 import { createPdfRegionsEditor } from "./pdf_regions.js";
 import { createPreview } from "./preview.js";
+import { createProjectIo } from "./project_io.js";
+import { createDndHandlers } from "./dnd.js";
 import { createSheets } from "./sheets.js";
-
-const STORAGE_LANG_KEY = "handwrite.language";
-const STORAGE_THEME_KEY = "handwrite.theme";
-const STORAGE_SEED_KEY = "handwrite.seed";
-const STORAGE_SPLIT_RATIO_KEY = "handwrite.editorSplitRatio";
+import {
+  clampSplitRatio,
+  formatVersion,
+  parseSeedValue,
+  SPLIT_MIN_EDITOR_PX,
+  SPLIT_MIN_PREVIEW_PX,
+  SPLIT_RATIO_DEFAULT,
+  SPLIT_RATIO_MAX,
+  SPLIT_RATIO_MIN,
+  STORAGE_LANG_KEY,
+  STORAGE_SEED_KEY,
+  STORAGE_SPLIT_RATIO_KEY,
+  STORAGE_THEME_KEY,
+  uiLangToContentLang,
+} from "./settings.js";
 const PREVIEW_MAX_PAGES = 10;
-
-const SPLIT_RATIO_DEFAULT = 0.5;
-const SPLIT_RATIO_MIN = 0.28;
-const SPLIT_RATIO_MAX = 0.72;
-const SPLIT_MIN_EDITOR_PX = 220;
-const SPLIT_MIN_PREVIEW_PX = 240;
 
 const DND_MAX_FILE_BYTES = 50 * 1024 * 1024;
 const DND_MAX_FILES = 64;
@@ -45,87 +52,16 @@ const DND_MEDIA_EXTS = new Set([
   ...DND_IMAGE_EXTS,
 ]);
 
-let activeConfirmResolve = null;
-
 function getApi() {
   return window.pywebview?.api;
 }
 
-function showToast(message, kind = "info", options = null) {
-  const container = document.getElementById("toast-container");
-  const toast = document.createElement("div");
-  toast.className = `toast is-${kind}`;
-  const span = document.createElement("span");
-  span.textContent = message;
-  toast.appendChild(span);
-
-  const hasAction = Boolean(
-    options?.actionLabel && typeof options?.onAction === "function"
-  );
-  if (hasAction) {
-    const actionBtn = document.createElement("button");
-    actionBtn.type = "button";
-    actionBtn.className = "btn btn-sm toast-action";
-    actionBtn.textContent = options.actionLabel;
-    actionBtn.addEventListener("click", () => {
-      toast.remove();
-      options.onAction();
-    });
-    toast.appendChild(actionBtn);
-  }
-
-  container.appendChild(toast);
-
-  setTimeout(() => {
-    toast.remove();
-  }, hasAction ? 7000 : 4200);
-}
-
-function confirmAction(title, message) {
-  if (activeConfirmResolve) {
-    return Promise.resolve(false);
-  }
-
-  const modal = document.getElementById("modal-confirm");
-  const titleEl = document.getElementById("modal-confirm-title");
-  const msgEl = document.getElementById("modal-confirm-message");
-  const yesBtn = document.getElementById("btn-confirm-yes");
-  const noBtn = document.getElementById("btn-confirm-no");
-
-  titleEl.textContent = title;
-  msgEl.textContent = message;
-  modal.classList.remove("is-hidden");
-
-  return new Promise((resolve) => {
-    activeConfirmResolve = resolve;
-    const cleanup = (answer) => {
-      modal.classList.add("is-hidden");
-      yesBtn.removeEventListener("click", onYes);
-      noBtn.removeEventListener("click", onNo);
-      window.removeEventListener("keydown", onKeyDown);
-      activeConfirmResolve = null;
-      resolve(answer);
-    };
-    const onYes = () => cleanup(true);
-    const onNo = () => cleanup(false);
-    const onKeyDown = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        cleanup(false);
-      }
-    };
-    yesBtn.addEventListener("click", onYes);
-    noBtn.addEventListener("click", onNo);
-    window.addEventListener("keydown", onKeyDown);
-  });
-}
+const modalController = createModals();
+const { showToast, confirmAction } = modalController;
+// The modal module owns activeConfirmResolve and its listener cleanup.
 
 function isAnyModalOpen() {
-  for (const id of ["modal-confirm", "modal-new-profile", "modal-digital-pad"]) {
-    const el = document.getElementById(id);
-    if (el && !el.classList.contains("is-hidden")) return true;
-  }
-  return false;
+  return modalController.isAnyModalOpen();
 }
 
 async function initApp() {
@@ -312,19 +248,6 @@ async function initApp() {
     }
   }
 
-  function uiLangToContentLang(uiLang) {
-    if (uiLang === "en" || uiLang === "es" || uiLang === "ru" || uiLang === "fr") {
-      return uiLang;
-    }
-    return "pt";
-  }
-
-  function formatVersion(raw) {
-    const cleaned = String(raw ?? "").trim();
-    if (!cleaned) return "v1.1.0";
-    return /^v/i.test(cleaned) ? `v${cleaned.slice(1)}` : `v${cleaned}`;
-  }
-
   function updateVersionUI() {
     if (settingsAppVersion) {
       settingsAppVersion.textContent = t("settings.currentVersion", {
@@ -463,13 +386,6 @@ async function initApp() {
     updateDropOverlayHint();
     renderFiguresStrip();
     pdfRegions.refreshLabels();
-  }
-
-  function parseSeedValue(raw) {
-    const trimmed = String(raw ?? "").trim();
-    if (!trimmed) return null;
-    if (!/^-?\d+$/.test(trimmed)) return undefined;
-    return Number.parseInt(trimmed, 10);
   }
 
   // Submodules
@@ -1153,127 +1069,30 @@ async function initApp() {
     }
   }
 
-  async function confirmDiscardUnsavedChanges() {
-    if (!state.dirty) return true;
-    return confirmAction(
-      t("modals.unsavedTitle"),
-      t("modals.unsavedOpenProjectMessage")
-    );
-  }
-
-  async function openProjectFromPath(path) {
-    if (!(await confirmDiscardUnsavedChanges())) return;
-    const loaded = await api.load_project(path);
-    if (!loaded?.ok) {
-      showToast(loaded?.error || t("common.error"), "error");
-      return;
-    }
-    await applyLoadedProject(
-      loaded.state,
-      loaded.path,
-      null,
-      loaded.figures_meta || null,
-      loaded.pdf_document_info || null
-    );
-    showToast(
-      t("toast.projectLoaded", {
-        name: loaded.path.split(/[\\/]/).pop(),
-      }),
-      "success"
-    );
-  }
-
-  async function handleOpenProject() {
-    try {
-      const pick = await api.pick_project_file();
-      if (!pick?.ok) {
-        showToast(pick?.error || t("common.error"), "error");
-        return;
-      }
-      if (pick.cancelled || !pick.path) return;
-
-      await openProjectFromPath(pick.path);
-    } catch (err) {
-      showToast(err?.message || t("common.error"), "error");
-    }
-  }
-
-  async function handleSaveProject() {
-    if (isSavingProject) return;
-    isSavingProject = true;
-    btnSaveProject.disabled = true;
-    try {
-      let targetPath = state.currentProjectPath;
-      if (!targetPath) {
-        const dlg = await api.save_project_dialog("projeto.hwpy");
-        if (!dlg?.ok) {
-          showToast(dlg?.error || t("common.error"), "error");
-          return;
-        }
-        if (dlg.cancelled || !dlg.path) return;
-        targetPath = dlg.path;
-      }
-
-      const res = await api.save_project(buildProjectState(), targetPath);
-      if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
-        return;
-      }
-      state.currentProjectPath = res.path;
-      state.currentProjectDisplayName = null;
-      state.dirty = false;
-      updateProjectBadge();
-      showToast(
-        t("toast.projectSaved", { name: res.path.split(/[\\/]/).pop() }),
-        "success"
-      );
-    } catch (err) {
-      showToast(err?.message || t("common.error"), "error");
-    } finally {
-      isSavingProject = false;
-      btnSaveProject.disabled = false;
-    }
-  }
-
-  async function handleExportPdf() {
-    if (state.writeMode === "pdf_regions") {
-      await pdfRegions.exportFilledPdf();
-      return;
-    }
-    if (btnExportPdf.disabled) return;
-    btnExportPdf.disabled = true;
-    try {
-      const dlg = await api.save_pdf_dialog("documento.pdf");
-      if (!dlg?.ok) {
-        showToast(dlg?.error || t("common.error"), "error");
-        return;
-      }
-      if (dlg.cancelled || !dlg.path) return;
-
-      const res = await api.export_pdf(buildProjectState(), dlg.path);
-      if (!res?.ok) {
-        if (!res?.cancelled) {
-          showToast(res?.error || t("common.error"), "error");
-        }
-        return;
-      }
-      showToast(
-        t("toast.pdfExported", { pages: res.num_pages }),
-        "success"
-      );
-      await api.open_in_os(res.pdf);
-    } catch (err) {
-      showToast(err?.message || t("common.error"), "error");
-    } finally {
-      btnExportPdf.disabled = false;
-    }
-  }
-
-  function clampSplitRatio(raw) {
-    const parsed = Number.parseFloat(raw);
-    if (!Number.isFinite(parsed)) return SPLIT_RATIO_DEFAULT;
-    return Math.min(SPLIT_RATIO_MAX, Math.max(SPLIT_RATIO_MIN, parsed));
-  }
+  const projectIo = createProjectIo({
+    state,
+    api,
+    showToast,
+    t,
+    confirmAction,
+    buildProjectState,
+    applyLoadedProject,
+    updateProjectBadge,
+    pdfRegions,
+    btnSaveProject,
+    btnExportPdf,
+    getIsSavingProject: () => isSavingProject,
+    setIsSavingProject: (saving) => {
+      isSavingProject = saving;
+    },
+  });
+  const {
+    confirmDiscardUnsavedChanges,
+    openProjectFromPath,
+    handleOpenProject,
+    handleSaveProject,
+    handleExportPdf,
+  } = projectIo;
 
   function applySplitRatio(ratio, persist = false) {
     const clamped = clampSplitRatio(ratio);
@@ -1400,578 +1219,33 @@ async function initApp() {
     });
   }
 
-  function updateDropOverlayHint() {
-    if (!dropOverlayHint) return;
-    if (state.activeView === "write") {
-      dropOverlayHint.textContent =
-        state.writeMode === "pdf_regions"
-          ? t("dnd.overlayHintPdfRegions")
-          : t("dnd.overlayHintWrite");
-    } else if (state.activeView === "sheets") {
-      dropOverlayHint.textContent = t("dnd.overlayHintSheets");
-    } else {
-      dropOverlayHint.textContent = t("dnd.overlayHintOther");
-    }
-  }
-
-  function getBaseName(nameOrPath) {
-    return String(nameOrPath || "").split(/[\\/]/).pop() || String(nameOrPath || "");
-  }
-
-  function getFileExtension(nameOrPath) {
-    const base = getBaseName(nameOrPath);
-    const dotIdx = base.lastIndexOf(".");
-    if (dotIdx <= 0) return "";
-    return base.slice(dotIdx).toLowerCase();
-  }
-
-  function isFileDragEvent(e) {
-    const types = Array.from(e.dataTransfer?.types || []);
-    return types.includes("Files");
-  }
-
-  function readFileAsBase64(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = String(reader.result || "");
-        const commaIdx = result.indexOf(",");
-        resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
-      };
-      reader.onerror = () =>
-        reject(reader.error || new Error(t("dnd.readFileError", { name: file.name })));
-      reader.readAsDataURL(file);
-    });
-  }
-
-  function applyCustomPaperPath(paperPath, displayName = null) {
-    state.customPaperPath = paperPath;
-    selectPaperPreset.value = "Folha personalizada (PDF/Img)";
-    updateCustomPaperLabel();
-    markDirty();
-    showToast(
-      t("dnd.paperSelected", { name: displayName || getBaseName(paperPath) }),
-      "success"
-    );
-    runPreview();
-  }
-
-  async function handleDroppedPaths(rawPaths) {
-    const paths = (Array.isArray(rawPaths) ? rawPaths : [])
-      .map((p) => String(p || "").trim())
-      .filter(Boolean);
-    if (paths.length === 0) return;
-
-    const hwpyPath = paths.find(
-      (p) => DND_PROJECT_EXTS.has(getFileExtension(p))
-    );
-    if (hwpyPath) {
-      try {
-        await openProjectFromPath(hwpyPath);
-      } catch (err) {
-        showToast(err?.message || t("common.error"), "error");
-      }
-      return;
-    }
-
-    if (state.activeView === "sheets") {
-      const scanPaths = paths.filter((p) => DND_MEDIA_EXTS.has(getFileExtension(p)));
-      const layoutPaths = paths.filter((p) => DND_LAYOUT_EXTS.has(getFileExtension(p)));
-      const unsupported = paths.filter(
-        (p) =>
-          !DND_MEDIA_EXTS.has(getFileExtension(p)) &&
-          !DND_LAYOUT_EXTS.has(getFileExtension(p))
-      );
-
-      if (scanPaths.length > 0) {
-        try {
-          const res = await api.validate_dropped_paths(scanPaths, "scan");
-          if (!res?.ok) {
-            showToast(res?.error || t("common.error"), "error");
-          } else if (Array.isArray(res.files) && res.files.length > 0) {
-            const added = sheets.addScanFiles(res.files);
-            if (added > 0) {
-              showToast(t("dnd.scansAdded", { count: added }), "success");
-            }
-          }
-        } catch (err) {
-          showToast(err?.message || t("common.error"), "error");
-        }
-      }
-
-      if (layoutPaths.length > 0) {
-        try {
-          const res = await api.validate_dropped_paths([layoutPaths[0]], "layout");
-          if (!res?.ok) {
-            showToast(res?.error || t("common.error"), "error");
-          } else if (res.path) {
-            sheets.setLayoutFile(res.path);
-            showToast(
-              t("dnd.layoutSelected", { name: getBaseName(res.path) }),
-              "success"
-            );
-          }
-        } catch (err) {
-          showToast(err?.message || t("common.error"), "error");
-        }
-      }
-
-      for (const bad of unsupported) {
-        showToast(t("dnd.unsupportedFormat", { name: getBaseName(bad) }), "warning");
-      }
-      return;
-    }
-
-    if (state.activeView === "write") {
-      if (state.writeMode === "pdf_regions") {
-        const listPaths = paths.filter((p) =>
-          DND_MEDIA_EXTS.has(getFileExtension(p))
-        );
-        const unsupported = paths.filter(
-          (p) => !DND_MEDIA_EXTS.has(getFileExtension(p))
-        );
-        if (listPaths.length > 0) {
-          await pdfRegions.loadDocumentFromPath(listPaths[0]);
-        }
-        for (const bad of unsupported) {
-          showToast(t("dnd.unsupportedFormat", { name: getBaseName(bad) }), "warning");
-        }
-        return;
-      }
-      if (lastDropInEditorPanel && typeof api.attach_figure === "function") {
-        const figPaths = paths.filter((p) =>
-          DND_IMAGE_EXTS.has(getFileExtension(p))
-        );
-        if (figPaths.length > 0) {
-          for (const figPath of figPaths) {
-            try {
-              const res = await api.attach_figure(figPath);
-              if (!res?.ok) {
-                showToast(res?.error || t("common.error"), "error");
-              } else {
-                state.figures = Array.isArray(res.figures) ? res.figures : [];
-                renderFiguresStrip();
-                if (res.figure?.id) {
-                  editor.insertBlockSnippet(`[img:${res.figure.id}|largura=75%]`);
-                  markDirty();
-                  showToast(
-                    t("toast.figureAttached", {
-                      id: res.figure.id,
-                      name: res.figure.name || res.figure.id,
-                    }),
-                    "success"
-                  );
-                }
-              }
-            } catch (err) {
-              showToast(err?.message || t("common.error"), "error");
-            }
-          }
-          const others = paths.filter(
-            (p) => !DND_IMAGE_EXTS.has(getFileExtension(p))
-          );
-          for (const bad of others) {
-            showToast(t("dnd.unsupportedFormat", { name: getBaseName(bad) }), "warning");
-          }
-          return;
-        }
-      }
-      const paperPaths = paths.filter((p) => DND_MEDIA_EXTS.has(getFileExtension(p)));
-      const unsupported = paths.filter(
-        (p) => !DND_MEDIA_EXTS.has(getFileExtension(p))
-      );
-      if (paperPaths.length > 0) {
-        try {
-          const res = await api.validate_dropped_paths([paperPaths[0]], "paper");
-          if (!res?.ok) {
-            showToast(res?.error || t("common.error"), "error");
-          } else if (res.path) {
-            applyCustomPaperPath(res.path);
-          }
-        } catch (err) {
-          showToast(err?.message || t("common.error"), "error");
-        }
-      }
-      for (const bad of unsupported) {
-        showToast(t("dnd.unsupportedFormat", { name: getBaseName(bad) }), "warning");
-      }
-      return;
-    }
-
-    for (const bad of paths) {
-      showToast(t("dnd.unsupportedFormat", { name: getBaseName(bad) }), "warning");
-    }
-  }
-
-  async function handleDroppedBrowserFiles(fileList) {
-    const files = Array.from(fileList || []);
-    if (files.length === 0) return;
-
-    if (files.length > DND_MAX_FILES) {
-      showToast(t("dnd.tooManyFiles", { max: DND_MAX_FILES }), "warning");
-      return;
-    }
-
-    const totalBytes = files.reduce((sum, f) => sum + (Number(f?.size) || 0), 0);
-    if (totalBytes > DND_MAX_BATCH_BYTES) {
-      const maxBatchMb = Math.round(DND_MAX_BATCH_BYTES / (1024 * 1024));
-      showToast(t("dnd.batchTooLarge", { maxMb: maxBatchMb }), "warning");
-      return;
-    }
-
-    const maxMb = Math.round(DND_MAX_FILE_BYTES / (1024 * 1024));
-    const checkSize = (file) => {
-      if (file.size > DND_MAX_FILE_BYTES) {
-        showToast(t("dnd.fileTooLarge", { maxMb, name: file.name }), "warning");
-        return false;
-      }
-      return true;
-    };
-
-    const hwpyFile = files.find((f) => DND_PROJECT_EXTS.has(getFileExtension(f.name)));
-    if (hwpyFile) {
-      if (!checkSize(hwpyFile)) return;
-      if (!(await confirmDiscardUnsavedChanges())) return;
-      try {
-        const b64 = await readFileAsBase64(hwpyFile);
-        const loaded = await api.receive_dropped_project(hwpyFile.name, b64);
-        if (!loaded?.ok) {
-          showToast(loaded?.error || t("common.error"), "error");
-          return;
-        }
-        const displayName = loaded.display_name || hwpyFile.name;
-        await applyLoadedProject(
-          loaded.state,
-          loaded.path || null,
-          displayName,
-          loaded.figures_meta || null,
-          loaded.pdf_document_info || null
-        );
-        showToast(t("toast.projectLoaded", { name: displayName }), "success");
-      } catch (err) {
-        showToast(err?.message || t("common.error"), "error");
-      }
-      return;
-    }
-
-    if (state.activeView === "sheets") {
-      const scanFiles = files.filter((f) => DND_MEDIA_EXTS.has(getFileExtension(f.name)));
-      const layoutFiles = files.filter((f) => DND_LAYOUT_EXTS.has(getFileExtension(f.name)));
-      const unsupported = files.filter(
-        (f) =>
-          !DND_MEDIA_EXTS.has(getFileExtension(f.name)) &&
-          !DND_LAYOUT_EXTS.has(getFileExtension(f.name))
-      );
-
-      const validScans = scanFiles.filter(checkSize);
-      if (validScans.length > 0) {
-        const batchId = `scan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        const stagedFiles = [];
-        try {
-          for (const file of validScans) {
-            const b64 = await readFileAsBase64(file);
-            const res = await api.receive_dropped_files(
-              [{ name: file.name, data_b64: b64 }],
-              "scan",
-              batchId
-            );
-            if (!res?.ok) {
-              showToast(res?.error || t("common.error"), "error");
-              break;
-            }
-            if (Array.isArray(res.files) && res.files.length > 0) {
-              stagedFiles.push(...res.files);
-            }
-          }
-          if (stagedFiles.length > 0) {
-            const added = sheets.addScanFiles(stagedFiles);
-            if (added > 0) {
-              showToast(t("dnd.scansAdded", { count: added }), "success");
-            }
-          }
-        } catch (err) {
-          showToast(err?.message || t("common.error"), "error");
-        }
-      }
-
-      if (layoutFiles.length > 0 && checkSize(layoutFiles[0])) {
-        try {
-          const b64 = await readFileAsBase64(layoutFiles[0]);
-          const res = await api.receive_dropped_files(
-            [{ name: layoutFiles[0].name, data_b64: b64 }],
-            "layout"
-          );
-          if (!res?.ok) {
-            showToast(res?.error || t("common.error"), "error");
-          } else if (res.path) {
-            sheets.setLayoutFile(res.path);
-            showToast(
-              t("dnd.layoutSelected", { name: layoutFiles[0].name }),
-              "success"
-            );
-          }
-        } catch (err) {
-          showToast(err?.message || t("common.error"), "error");
-        }
-      }
-
-      for (const bad of unsupported) {
-        showToast(t("dnd.unsupportedFormat", { name: bad.name }), "warning");
-      }
-      return;
-    }
-
-    if (state.activeView === "write") {
-      if (state.writeMode === "pdf_regions") {
-        const listFiles = files.filter((f) =>
-          DND_MEDIA_EXTS.has(getFileExtension(f.name))
-        );
-        const unsupported = files.filter(
-          (f) => !DND_MEDIA_EXTS.has(getFileExtension(f.name))
-        );
-        if (listFiles.length > 0 && checkSize(listFiles[0])) {
-          try {
-            const b64 = await readFileAsBase64(listFiles[0]);
-            await pdfRegions.loadDocumentFromBase64(listFiles[0].name, b64);
-          } catch (err) {
-            showToast(err?.message || t("common.error"), "error");
-          }
-        }
-        for (const bad of unsupported) {
-          showToast(t("dnd.unsupportedFormat", { name: bad.name }), "warning");
-        }
-        return;
-      }
-      if (lastDropInEditorPanel && typeof api.attach_figure_base64 === "function") {
-        const figFiles = files.filter((f) =>
-          DND_IMAGE_EXTS.has(getFileExtension(f.name))
-        );
-        if (figFiles.length > 0) {
-          for (const figFile of figFiles) {
-            if (!checkSize(figFile)) continue;
-            try {
-              const b64 = await readFileAsBase64(figFile);
-              const res = await api.attach_figure_base64(figFile.name, b64);
-              if (!res?.ok) {
-                showToast(res?.error || t("common.error"), "error");
-              } else {
-                state.figures = Array.isArray(res.figures) ? res.figures : [];
-                renderFiguresStrip();
-                if (res.figure?.id) {
-                  editor.insertBlockSnippet(`[img:${res.figure.id}|largura=75%]`);
-                  markDirty();
-                  showToast(
-                    t("toast.figureAttached", {
-                      id: res.figure.id,
-                      name: res.figure.name || res.figure.id,
-                    }),
-                    "success"
-                  );
-                }
-              }
-            } catch (err) {
-              showToast(err?.message || t("common.error"), "error");
-            }
-          }
-          const others = files.filter(
-            (f) => !DND_IMAGE_EXTS.has(getFileExtension(f.name))
-          );
-          for (const bad of others) {
-            showToast(t("dnd.unsupportedFormat", { name: bad.name }), "warning");
-          }
-          return;
-        }
-      }
-      const paperFiles = files.filter((f) => DND_MEDIA_EXTS.has(getFileExtension(f.name)));
-      const unsupported = files.filter(
-        (f) => !DND_MEDIA_EXTS.has(getFileExtension(f.name))
-      );
-      if (paperFiles.length > 0 && checkSize(paperFiles[0])) {
-        try {
-          const b64 = await readFileAsBase64(paperFiles[0]);
-          const res = await api.receive_dropped_files(
-            [{ name: paperFiles[0].name, data_b64: b64 }],
-            "paper"
-          );
-          if (!res?.ok) {
-            showToast(res?.error || t("common.error"), "error");
-          } else if (res.path) {
-            applyCustomPaperPath(res.path, paperFiles[0].name);
-          }
-        } catch (err) {
-          showToast(err?.message || t("common.error"), "error");
-        }
-      }
-      for (const bad of unsupported) {
-        showToast(t("dnd.unsupportedFormat", { name: bad.name }), "warning");
-      }
-      return;
-    }
-
-    for (const bad of files) {
-      showToast(t("dnd.unsupportedFormat", { name: bad.name }), "warning");
-    }
-  }
-
-  let dragDepth = 0;
-  let pendingDrop = null;
-  let lastHandledDrop = null;
-  let nextDropId = 0;
-  let lastDropInEditorPanel = false;
-
-  function computeDropSignature(items) {
-    const names = (Array.isArray(items) ? items : [])
-      .map((item) => {
-        if (typeof item === "string") return getBaseName(item).trim().toLowerCase();
-        return getBaseName(item?.name || "").trim().toLowerCase();
-      })
-      .filter(Boolean)
-      .sort();
-    return `${names.length}:${names.join("|")}`;
-  }
-
-  function clearPendingDrop() {
-    if (pendingDrop && pendingDrop.timerId !== null) {
-      clearTimeout(pendingDrop.timerId);
-    }
-    pendingDrop = null;
-  }
-
-  function markDropHandled(signature, dropId = null) {
-    lastHandledDrop = {
-      id: dropId,
-      signature: signature || "",
-      timestamp: Date.now(),
-    };
-  }
-
-  function isDuplicateRecentDrop(signature) {
-    if (!lastHandledDrop || !signature) return false;
-    if (Date.now() - lastHandledDrop.timestamp > DND_DEDUP_WINDOW_MS) {
-      return false;
-    }
-    return lastHandledDrop.signature === signature;
-  }
-
-  function showDropOverlay() {
-    if (!dropOverlay) return;
-    updateDropOverlayHint();
-    dropOverlay.classList.remove("is-hidden");
-  }
-
-  function hideDropOverlay() {
-    dragDepth = 0;
-    if (dropOverlay) {
-      dropOverlay.classList.add("is-hidden");
-    }
-  }
-
-  window.__handwriteOnNativeDrop = (paths) => {
-    hideDropOverlay();
-    const cleanPaths = (Array.isArray(paths) ? paths : [])
-      .map((p) => String(p || "").trim())
-      .filter(Boolean);
-    if (cleanPaths.length === 0) return;
-
-    const signature = computeDropSignature(cleanPaths);
-    if (
-      pendingDrop &&
-      (!signature || !pendingDrop.signature || pendingDrop.signature === signature)
-    ) {
-      const current = pendingDrop;
-      clearPendingDrop();
-      if (current.handled) return;
-      current.handled = true;
-      markDropHandled(signature || current.signature, current.id);
-      handleDroppedPaths(cleanPaths);
-      return;
-    }
-
-    if (isDuplicateRecentDrop(signature)) {
-      return;
-    }
-
-    markDropHandled(signature);
-    handleDroppedPaths(cleanPaths);
-  };
-
-  window.addEventListener("dragenter", (e) => {
-    if (!isFileDragEvent(e)) return;
-    e.preventDefault();
-    dragDepth += 1;
-    showDropOverlay();
-  });
-
-  window.addEventListener("dragover", (e) => {
-    if (!isFileDragEvent(e)) return;
-    e.preventDefault();
-    if (e.dataTransfer) {
-      e.dataTransfer.dropEffect = "copy";
-    }
-    showDropOverlay();
-  });
-
-  window.addEventListener("dragleave", (e) => {
-    if (!isFileDragEvent(e) && dragDepth === 0) return;
-    dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) {
-      hideDropOverlay();
-    }
-  });
-
-  window.addEventListener("dragend", () => hideDropOverlay());
-  window.addEventListener("blur", () => hideDropOverlay());
-
-  window.addEventListener("drop", (e) => {
-    const files = Array.from(e.dataTransfer?.files || []);
-    const hasFileDrag = files.length > 0 || isFileDragEvent(e);
-    lastDropInEditorPanel = Boolean(
-      writeEditorPanel && e.target && writeEditorPanel.contains(e.target)
-    );
-    hideDropOverlay();
-    if (!hasFileDrag) return;
-
-    e.preventDefault();
-    if (files.length === 0) return;
-
-    const signature = computeDropSignature(files);
-    if (isDuplicateRecentDrop(signature)) {
-      return;
-    }
-
-    const directPaths = files
-      .map((f) => f.pywebviewFullPath || f.path || "")
-      .filter((p) => typeof p === "string" && p.length > 0);
-    if (directPaths.length === files.length) {
-      clearPendingDrop();
-      markDropHandled(computeDropSignature(directPaths));
-      handleDroppedPaths(directPaths);
-      return;
-    }
-
-    if (Boolean(window.__handwriteNativeDropReady || initRes.native_drop_enabled)) {
-      clearPendingDrop();
-      const token = {
-        id: ++nextDropId,
-        signature,
-        timerId: null,
-        handled: false,
-      };
-      token.timerId = setTimeout(() => {
-        if (pendingDrop !== token || token.handled) return;
-        token.handled = true;
-        pendingDrop = null;
-        if (isDuplicateRecentDrop(token.signature)) return;
-        markDropHandled(token.signature, token.id);
-        handleDroppedBrowserFiles(files);
-      }, 350);
-      pendingDrop = token;
-      return;
-    }
-
-    clearPendingDrop();
-    markDropHandled(signature);
-    handleDroppedBrowserFiles(files);
+  const { updateDropOverlayHint } = createDndHandlers({
+    state,
+    initRes,
+    api,
+    sheets,
+    pdfRegions,
+    editor,
+    showToast,
+    t,
+    dropOverlay,
+    dropOverlayHint,
+    writeEditorPanel,
+    DND_MAX_FILES,
+    DND_MAX_BATCH_BYTES,
+    DND_MAX_FILE_BYTES,
+    DND_PROJECT_EXTS,
+    DND_LAYOUT_EXTS,
+    DND_IMAGE_EXTS,
+    DND_MEDIA_EXTS,
+    selectPaperPreset,
+    updateCustomPaperLabel,
+    markDirty,
+    runPreview,
+    openProjectFromPath,
+    renderFiguresStrip,
+    confirmDiscardUnsavedChanges,
+    applyLoadedProject,
   });
 
   function switchView(name) {

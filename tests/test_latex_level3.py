@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
+
+from _i18n_helper import _extract_i18n_dictionaries
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
@@ -82,25 +83,6 @@ def _criar_glifos_teste(
         json.dumps(meta, ensure_ascii=False), encoding="utf-8"
     )
     return glifos_dir
-
-
-def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
-    text = i18n_path.read_text(encoding="utf-8")
-    match = re.search(
-        r"const\s+DICTIONARIES\s*=\s*(\{.*?\n\});",
-        text,
-        flags=re.DOTALL,
-    )
-    assert match is not None
-    raw_obj = match.group(1)
-    normalized = re.sub(
-        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
-        r'\1"\2": {',
-        raw_obj,
-        flags=re.MULTILINE,
-    )
-    normalized = re.sub(r",(\s*[}\]])", r"\1", normalized)
-    return json.loads(normalized)
 
 
 def _mascara_tinta(pagina: Image.Image) -> np.ndarray:

@@ -5,13 +5,14 @@ from __future__ import annotations
 import base64
 import json
 import os
-import re
 import sys
 import tempfile
 import time
 from pathlib import Path
 
 import pytest
+
+from _i18n_helper import _extract_i18n_dictionaries
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
@@ -28,26 +29,6 @@ from handwrite.bridge import (  # noqa: E402
     HandwriteBridge,
     _decode_dropped_base64,
 )
-
-
-def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
-    text = i18n_path.read_text(encoding="utf-8")
-    match = re.search(
-        r"const\s+DICTIONARIES\s*=\s*(\{.*?\n\});",
-        text,
-        flags=re.DOTALL,
-    )
-    assert match is not None, "DICTIONARIES nao encontrado em ui/js/i18n.js"
-    raw_obj = match.group(1)
-
-    normalized = re.sub(
-        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
-        r'\1"\2": {',
-        raw_obj,
-        flags=re.MULTILINE,
-    )
-    normalized = re.sub(r",(\s*[}\]])", r"\1", normalized)
-    return json.loads(normalized)
 
 
 def test_editor_split_ratio_persistence_and_clamping(tmp_path: Path) -> None:
@@ -238,6 +219,32 @@ def test_receive_dropped_files_scan_layout_paper_and_cleanup(tmp_path: Path) -> 
     assert cleaned["ok"] is True
     assert not temp_root.exists()
     assert paper_path.is_file()
+
+
+def test_receive_dropped_files_figure_and_pdf_list_kinds(tmp_path: Path) -> None:
+    bridge = HandwriteBridge(base_dir=tmp_path)
+    png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
+    pdf_b64 = base64.b64encode(b"%PDF-1.4").decode("ascii")
+
+    figure_res = bridge.receive_dropped_files(
+        [{"name": "figure.png", "data_b64": png_b64}], kind="figure"
+    )
+    assert figure_res["ok"] is True
+    assert figure_res["kind"] == "figure"
+    figure_path = Path(figure_res["path"])
+    assert figure_path.is_file()
+    assert figure_path.read_bytes() == base64.b64decode(png_b64)
+
+    pdf_list_res = bridge.receive_dropped_files(
+        [{"name": "lista.pdf", "data_b64": pdf_b64}], kind="pdf_list"
+    )
+    assert pdf_list_res["ok"] is True
+    assert pdf_list_res["kind"] == "pdf_list"
+    pdf_list_path = Path(pdf_list_res["path"])
+    assert pdf_list_path.is_file()
+    assert pdf_list_path.read_bytes() == base64.b64decode(pdf_b64)
+    assert bridge._drop_batches_by_kind["figure"]
+    assert bridge._drop_batches_by_kind["pdf_list"]
 
 
 def test_validate_dropped_paths_and_native_event(tmp_path: Path) -> None:

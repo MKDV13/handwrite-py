@@ -1,9 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('ui', 'ui'), ('assets/demo_profile', 'assets/demo_profile'), ('assets/icon.ico', 'assets'), ('assets/icon.png', 'assets')]
+datas = [('ui', 'ui'), ('assets/demo_profile', 'assets/demo_profile'), ('assets/icon.ico', 'assets')]
 binaries = []
-hiddenimports = ['fitz', 'pymupdf', 'cv2', 'bottle', 'handwrite.bridge']
+hiddenimports = ['pymupdf', 'cv2', 'bottle', 'handwrite.bridge']
 tmp_ret = collect_all('webview')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('pythonnet')
@@ -21,7 +21,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['unittest', 'pydoc', 'tkinter', 'customtkinter'],
     noarchive=False,
     optimize=0,
 )

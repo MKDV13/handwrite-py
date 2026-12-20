@@ -1,4 +1,4 @@
-"""Ponto de entrada desktop v1.0 do HandwritePy via pywebview."""
+"""Ponto de entrada desktop v1.1.0 do HandwritePy via pywebview."""
 
 from __future__ import annotations
 
@@ -243,7 +243,7 @@ def _attach_native_drop(window: Any, bridge: Any) -> None:
             prevent_default=False,
         )
         try:
-            setattr(window, "_handwrite_native_drop_attached", True)
+            window._handwrite_native_drop_attached = True
         except Exception:
             pass
         bridge._set_native_drop_enabled(True)

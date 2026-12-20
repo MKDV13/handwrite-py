@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 import sys
 from pathlib import Path
 
@@ -12,6 +11,8 @@ import cv2
 import numpy as np
 import pymupdf
 from PIL import Image
+
+from _i18n_helper import _extract_i18n_dictionaries
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
@@ -28,7 +29,6 @@ from handwrite.extractor import (  # noqa: E402
 )
 from handwrite.profiles import create_profile  # noqa: E402
 from handwrite.sheets import (  # noqa: E402
-    CANONICAL_SIZE_PX,
     FIDUCIALS_MM,
     OMR_CELL_GAP_MM,
     OMR_CELL_SIZE_MM,
@@ -135,25 +135,6 @@ def _criar_folha_antiga_sem_omr(
         _desenhar_tinta_em_celula(canvas, layout, page_idx_zero_based, char_com_tinta)
 
     return _salvar_bgr(canvas, dest)
-
-
-def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
-    text = i18n_path.read_text(encoding="utf-8")
-    match = re.search(
-        r"const\s+DICTIONARIES\s*=\s*(\{.*?\n\});",
-        text,
-        flags=re.DOTALL,
-    )
-    assert match is not None
-    raw_obj = match.group(1)
-    normalized = re.sub(
-        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
-        r'\1"\2": {',
-        raw_obj,
-        flags=re.MULTILINE,
-    )
-    normalized = re.sub(r",(\s*[}\]])", r"\1", normalized)
-    return json.loads(normalized)
 
 
 def test_omr_geracao_rasterizacao_e_deteccao_roundtrip(tmp_path: Path) -> None:

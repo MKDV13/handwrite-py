@@ -6,7 +6,7 @@
 
 Настольное приложение, которое превращает набранный текст и математические формулы LaTeX в реалистичные рукописные страницы на основе вашего собственного почерка, собранного с печатных бланков формата A4.
 
-[![Версия](https://img.shields.io/badge/версия-v1.0.1-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
+[![Версия](https://img.shields.io/badge/версия-v1.1.0-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
 ![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20PyMuPDF-4B5563?style=flat-square)
@@ -23,18 +23,22 @@
 
 Ключевые возможности:
 
-- **Синтез реального почерка:** извлекайте несколько вариантов написания каждого символа с отсканированных бланков A4 (*Португальский (PT-BR)*, *Английский (EN)*, *Испанский (ES)*, *Русский (RU)* и *Математика и физика*), чтобы повторяющиеся буквы не выглядели одинаково.
-- **Автоопределение бланка (OMR):** новые бланки снабжены маркером OMR в верхней части, который автоматически определяет тип/язык бланка и порядок страниц (даже если они отсканированы вразнобой), избавляя от ручного выбора `layout*.json` (ручной выбор остаётся доступным как резервный вариант для старых бланков или сканов низкого качества).
-- **Поддержка LaTeX (уровни 1 и 2):** рендеринг дробей (`\frac`), корней (`\sqrt`), интегралов (`\int`, `\iint`, `\iiint`, `\oint`), сумм и произведений (`\sum`, `\prod`), векторов (`\vec`), греческих и математических символов, а также центрированных блочных формул `$$...$$`.
+- **Пять полноценных языков:** бланки и интерфейс на португальском (PT-BR), английском (EN), испанском (ES), русском (RU) и французском (FR); профиль `Demo` имеет **100%** покрытие FR.
+- **Синтез реального почерка:** извлекайте несколько вариантов символа с отсканированных бланков A4, чтобы избежать механических повторов. Глифы также можно захватывать непосредственно с помощью встроенного **Digital Pad** — мышью, касанием или пером.
+- **Автоопределение бланка (OMR):** новые бланки снабжены маркером OMR в верхней части, который автоматически определяет тип/язык бланка и порядок страниц (даже если они отсканированы вразнобой), избавляя от ручного выбора `layout*.json` (ручной выбор остаётся доступным как резервный вариант для старых бланков или сканов низкого качества). Обратная совместимость сохраняет код `6` для старых листов `all_v1` (v1.0.x без FR); листы `all` версии v1.1.0 с FR используют код `8`.
+- **Поддержка LaTeX уровня 3:** рендеринг матриц, систем, окружений `align`/`align*` и `\boxed`, а также дробей (`\frac`), корней (`\sqrt`), интегралов, сумм, произведений, векторов и греческих/математических символов.
+- **Встроенное форматирование и рисунки:** используйте выделение `[hl]...[/hl]`, подчёркивание `[u]...[/u]`, зачёркивание `[s]...[/s]` и отдельные рисунки, например `[img:name|largura=70%|legenda=...]`.
+- **Режим заполнения PDF (PDF Regions):** загрузите PDF или изображение, нарисуйте области ответов и заполните каждую рукописным содержимым.
+- **Процедурная микровариация:** `--micro-variacao` задаёт небольшие вариации глифов, уменьшая повторяемость.
 - **Линовка в миллиметрах и свой лист:** используйте встроенные шаблоны линовки (`6 мм`, `7 мм`, `8 мм`, `10 мм` или `Без линовки`) либо загрузите собственный лист (`Свой лист (PDF/Изобр.)`) с автоматическим определением линий и рабочих полей.
 - **Живой ритм письма и режим скана листа:** добавляйте естественные колебания базовой линии и интервалов, переключайте цвета чернил (`Чёрные`, `Синие`, `Красные` или произвольный HEX), очищайте форматирование текста ИИ (`Очистить текст ИИ`) и применяйте реалистичную обработку под скан (слегка тёплая бумага, текстура и микроповорот).
-- **Визуальный инспектор глифов:** в разделе **Мой почерк** проверяйте покрытие символов (`PT-BR`, `EN`, `ES`, `RU` и `Математика`), подстраивайте смещение базовой линии, удаляйте неудачные варианты и управляйте несколькими профилями почерка.
+- **Визуальный инспектор глифов:** в разделе **Мой почерк** проверяйте покрытие символов (`PT-BR`, `EN`, `ES`, `RU`, `FR` и `Математика`), подстраивайте смещение базовой линии, удаляйте неудачные варианты и управляйте несколькими профилями почерка.
 - **Удобство работы:**
   - **Drag-and-drop:** перетаскивайте файлы проектов `.hwpy` на любой вкладке, отсканированные PDF/изображения/`layout*.json` на вкладку **Бланки и скан**, а также собственный фоновый лист (PDF/изображение) на вкладку **Писать**.
   - **Перетаскиваемый разделитель:** изменяйте ширину панелей редактора и предпросмотра в диапазоне от `28%` до `72%` (двойной клик сбрасывает на `50%`; значение сохраняется автоматически).
   - **Проверка обновлений:** автоматическая и ручная проверка новых версий через GitHub Releases (`MKDV13/handwrite-py`).
   - **Ярлык Windows и надёжное хранение данных:** кнопка в **Настройках** для создания `HandwritePy.lnk` на рабочем столе и безопасное сохранение данных в `%LOCALAPPDATA%\HandwritePy` в режиме исполняемого файла.
-- **Проекты и локализация:** сохраняйте и открывайте проекты `.hwpy`, переключайте язык интерфейса между `PT-BR`, `EN`, `ES` и `RU`, а также выбирайте тему (`Системная`, `Светлая` или `Тёмная`).
+- **Проекты и локализация:** сохраняйте и открывайте проекты `.hwpy`, переключайте язык интерфейса между `PT-BR`, `EN`, `ES`, `RU` и `FR`, а также выбирайте тему (`Системная`, `Светлая` или `Тёмная`).
 
 > [!IMPORTANT]
 > **HandwritePy** работает с отдельными глифами, поэтому наиболее реалистичный результат достигается при **печатном или полукурсивном почерке**, а не при полностью слитном курсивном письме. При заполнении и сканировании бланков сохраняйте нетронутыми **4 угловых реперных маркера** и **верхний маркер OMR**, чтобы обеспечить точное выравнивание и автоопределение страниц.
@@ -45,29 +49,31 @@
 
 | Файл / Модуль | Назначение | Интерфейс / Точка входа |
 | --- | --- | --- |
-| [main.py](../main.py) | Основное настольное приложение (`v1.0.1`) на `pywebview` с 4 вкладками: **Писать**, **Мой почерк**, **Бланки и скан** и **Настройки** | GUI (`python main.py`) |
-| [src/handwrite/bridge.py](../src/handwrite/bridge.py) | Мост `HandwriteBridge` (`js_api` для `pywebview`): предпросмотр, экспорт PDF, drag-and-drop, разделитель, ярлык Windows и проверка обновлений | Внутренний API |
+| [main.py](../main.py) | Основное настольное приложение (`v1.1.0`) на `pywebview` с 4 вкладками: **Писать**, **Мой почерк**, **Бланки и скан** и **Настройки** | GUI (`python main.py`) |
+| [src/handwrite/bridge.py](../src/handwrite/bridge.py) | Мост `HandwriteBridge` (`js_api` для `pywebview`): предпросмотр, непрерывный экспорт PDF или по регионам, цифровой захват глифов, drag-and-drop, разделитель, ярлык Windows и проверка обновлений | Внутренний API |
 | [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Генерация бланков A4 в PDF с реперными маркерами, верхней полосой OMR и резервным `layout*.json` | CLI и API |
 | [src/handwrite/extractor.py](../src/handwrite/extractor.py) · [extrair_glifos.py](../extrair_glifos.py) | Нормализация освещения, поиск реперов и OMR, проективное выравнивание и извлечение глифов RGBA + `metadados.json` | CLI и API |
-| [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Рукописная вёрстка, перенос строк, блоки уравнений, живой ритм и экспорт в PDF/PNG | CLI и API |
-| [src/handwrite/latex.py](../src/handwrite/latex.py) | Парсер и токенизатор LaTeX уровней 1 и 2 (`FractionToken`, `SqrtToken`, `TallOpToken`, разделители `2L` и `\vec`) | Внутренний API |
+| [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Рукописная вёрстка, процедурная микровариация, встроенное выделение/подчёркивание/зачёркивание, рисунки и экспорт PDF/PNG | CLI и API |
+| [src/handwrite/markup.py](../src/handwrite/markup.py) | Парсер inline-разметки (`[hl]`, `[u]`, `[s]`) и блоков рисунков `[img:...]` | Внутренний API |
+| [src/handwrite/latex.py](../src/handwrite/latex.py) | Парсер и токенизатор LaTeX уровня 3: матрицы, системы, `align`/`align*` и `\boxed` | Внутренний API |
 | [src/handwrite/paper.py](../src/handwrite/paper.py) | Создание линованной/чистой страницы A4 и автоопределение линий и полей на своём листе (PDF/изображение) | Внутренний API |
 | [src/handwrite/scanner.py](../src/handwrite/scanner.py) | Визуальная обработка под скан (бумага off-white, наложение multiply, текстура и микроповорот) | Внутренний API |
 | [src/handwrite/profiles.py](../src/handwrite/profiles.py) | Управление профилями (создание, клонирование, удаление вариантов, базовая линия, атомарная запись и выбор рабочей папки) | Внутренний API |
 | [src/handwrite/projects.py](../src/handwrite/projects.py) | Чтение/запись проектов `.hwpy` (схема `1.0`) и очистка текста (`limpar_texto_ia`) | Внутренний API |
-| [app.py](../app.py) | Альтернативный (устаревший) интерфейс на `customtkinter` с 3 вкладками | Альтернативный GUI |
 | [scripts/gerar_demo_profile.py](../scripts/gerar_demo_profile.py) | Генератор синтетического профиля только для чтения `Demo` в `assets/demo_profile/` | Вспомогательный скрипт |
+| [ui/js/digital_pad.js](../ui/js/digital_pad.js) | Встроенный Digital Pad для захвата глифов |
+| [ui/js/pdf_regions.js](../ui/js/pdf_regions.js) | Редактирование и заполнение областей PDF |
 
 ### Поддерживаемые форматы, линовки и параметры
 
 | Категория | Поддерживаемые значения | Примечания |
 | --- | --- | --- |
-| **Наборы бланков** | `pt` / `texto` (PT-BR), `en`, `es`, `ru`, `matematica` / `math`, `all` | По умолчанию в CLI: `texto` (PT-BR); вариантов по умолчанию: `3` на символ |
+| **Наборы бланков** | `pt` / `texto` (PT-BR), `en`, `es`, `ru`, `fr`, `matematica` / `math`, `all` | По умолчанию в CLI: `texto` (PT-BR); вариантов по умолчанию: `3` на символ |
 | **Встроенная линовка** | `6 мм`, `7 мм` (по умолчанию), `8 мм`, `10 мм`, `Без линовки` | Плюс режим `Свой лист (PDF/Изобр.)` с автоопределением линий |
 | **Файлы сканов / фона** | `.pdf`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tif`, `.tiff` | До `50 MiB` на файл и до `64` файлов за одно перетаскивание |
 | **Проекты и разметка** | `.hwpy` (проекты), `layout*.json` (резервная разметка бланка) | `.hwpy` можно перетаскивать на любую вкладку |
 | **Быстрые цвета чернил** | `Чёрные` (`#141414`), `Синие`, `Красные` | Также поддерживается HEX `#RGB` или `#RRGGBB` (`--cor` в CLI) |
-| **Языки интерфейса** | `PT-BR`, `EN`, `ES`, `RU` | Темы: `Системная`, `Светлая` и `Тёмная` |
+| **Языки интерфейса** | `PT-BR`, `EN`, `ES`, `RU`, `FR` | Темы: `Системная`, `Светлая` и `Тёмная` |
 
 ## Установка и быстрый старт
 
@@ -75,7 +81,7 @@
 
 - **Python 3.10+**
 - В Windows — **Microsoft Edge WebView2 Runtime** (необходим для `pywebview`; обычно уже предустановлен в Windows 10/11).
-- Полный список зависимостей находится в [requirements.txt](../requirements.txt): `opencv-python-headless`, `pillow`, `reportlab`, `numpy`, `pytest`, `customtkinter`, `pymupdf`, `pyinstaller` и `pywebview`.
+- Зависимости приложения перечислены в [requirements.txt](../requirements.txt): `opencv-python-headless`, `pillow`, `reportlab`, `numpy`, `pymupdf` и `pywebview`; инструменты разработки и тестирования — в [requirements-dev.txt](../requirements-dev.txt).
 
 ### Windows (CMD)
 
@@ -95,7 +101,7 @@ python main.py
 ```
 
 > [!TIP]
-> Чтобы попробовать приложение сразу без сканирования бланков, оставьте выбранным встроенный профиль только для чтения **Demo** ([assets/demo_profile/metadados.json](../assets/demo_profile/metadados.json) — **245 символов**, **490 вариантов**). Введите текст или формулы LaTeX во вкладке **Писать**, нажмите **Обновить предпросмотр** и сохраните результат через **Экспорт PDF**.
+> Чтобы попробовать приложение сразу без сканирования бланков, оставьте выбранным встроенный профиль только для чтения **Demo** ([assets/demo_profile/metadados.json](../assets/demo_profile/metadados.json) — **245 символов**, **490 вариантов**, покрытие FR **100%**). Введите текст или формулы LaTeX во вкладке **Писать**, нажмите **Обновить предпросмотр** и сохраните результат через **Экспорт PDF**.
 
 ### Быстрые примеры CLI
 
@@ -105,18 +111,21 @@ python main.py
 REM 1. Создать бланк A4 (PT-BR) с 3 вариантами на символ и резервным layout JSON
 .venv\Scripts\python.exe gerar_folha.py --tipo pt --variacoes 3 --pdf saida/folha_guia_pt.pdf --layout saida/layout_pt.json
 
+REM Создать полный бланк на французском языке
+.venv\Scripts\python.exe gerar_folha.py --tipo fr --variacoes 3 --pdf saida/folha_guia_fr.pdf --layout saida/layout_fr.json
+
 REM 2. Извлечь глифы RGBA с отсканированных страниц в выходную папку
 .venv\Scripts\python.exe extrair_glifos.py --imagens fotos/pagina1.png fotos/pagina2.png --layout saida/layout_pt.json --saida glifos
 
 REM 3. Отрендерить файл .txt (UTF-8) с линовкой 7 мм, LaTeX, живым ритмом и эффектом скана
-.venv\Scripts\python.exe renderizar_texto.py --texto entrada.txt --glifos assets/demo_profile --pauta --pauta-mm 7 --cor "#141414" --latex --ritmo-humano --escaneado --saida saida/documento.pdf
+.venv\Scripts\python.exe renderizar_texto.py --texto entrada.txt --glifos assets/demo_profile --pasta-imagens figuras --pauta --pauta-mm 7 --cor "#141414" --latex --ritmo-humano --micro-variacao 0.5 --escaneado --saida saida/documento.pdf
 ```
 
 ## Быстрый порядок работы и заполнение бланков
 
 ### 4 шага
 
-1. **Создать бланк:** откройте **Бланки и скан**, выберите тип бланка (*Португальский (PT-BR)*, *Английский (EN)*, *Испанский (ES)*, *Русский (RU)* или *Математика и физика*), задайте количество вариантов на символ и сгенерируйте PDF формата A4 (с верхним маркером OMR; рядом сохраняется резервный `layout*.json`).
+1. **Создать бланк:** откройте **Бланки и скан**, выберите тип бланка (*Португальский (PT-BR)*, *Английский (EN)*, *Испанский (ES)*, *Русский (RU)*, *Французский (FR)* или *Математика и физика*), задайте количество вариантов на символ и сгенерируйте PDF формата A4 (с верхним маркером OMR; рядом сохраняется резервный `layout*.json`).
 2. **Заполнить и отсканировать:** распечатайте бланк, впишите символы в ячейки тёмной ручкой и отсканируйте или сфотографируйте страницы.
 3. **Импортировать и извлечь:** выберите или перетащите отсканированный PDF или изображения (даже не по порядку) — верхний **маркер OMR** автоматически распознает тип/язык бланка и порядок страниц без ручного выбора `layout*.json`. Выберите целевой профиль и нажмите **Извлечь глифы** (ручной выбор `layout*.json` остаётся резервным вариантом для старых бланков или сканов низкого качества).
 4. **Написать и экспортировать PDF:** перейдите во вкладку **Писать**, выберите профиль и линовку (или перетащите свой фоновый лист), при необходимости настройте разделитель, проверьте страницы и нажмите **Экспорт PDF**.
@@ -160,11 +169,11 @@ REM 3. Отрендерить файл .txt (UTF-8) с линовкой 7 мм, 
 build_exe.bat
 ```
 
-Скрипт использует локальный файл `HandwritePy.spec` (не отслеживается в Git) для сборки `dist\HandwritePy.exe` со встроенными `ui/`, `assets/demo_profile/`, `assets/icon.ico` и `assets/icon.png`, а также создаёт ярлык `HandwritePy.lnk` на рабочем столе.
+Скрипт использует локальный файл `HandwritePy.spec` для сборки `dist\HandwritePy.exe` со встроенными `ui/`, `assets/demo_profile/` и `assets/icon.ico` (`assets/icon.png` исключён для уменьшения размера исполняемого файла), а также создаёт ярлык `HandwritePy.lnk` на рабочем столе.
 
 ### Конфиденциальность
 
-Никогда не отправляйте в публичный репозиторий личные папки с глифами, сканами, сгенерированными PDF или файлами проектов. Файл [.gitignore](../.gitignore) уже исключает `glifos/`, `perfis/`, `fotos/`, `scans/`, `saida/`, `entrada.txt`, `*.pdf`, `*.hwpy` и отдельные изображения в корне, оставляя отслеживаемым только `assets/demo_profile/`.
+Никогда не отправляйте в публичный репозиторий личные папки с глифами, сканами, сгенерированными PDF или файлами проектов. Файл [.gitignore](../.gitignore) уже исключает `glifos/`, `perfis/`, `dropped_papers/`, `fotos/`, `scans/`, `saida/`, `entrada.txt`, `*.pdf`, `*.hwpy` и отдельные изображения в корне, оставляя отслеживаемым только `assets/demo_profile/`.
 
 ## Техническая справка
 
@@ -180,33 +189,35 @@ handwrite-py/
 │   ├── README.fr.md                 # Перевод на французский
 │   └── README.ru.md                 # Перевод на русский
 ├── main.py                          # Основная точка входа (pywebview)
-├── app.py                           # Альтернативный/устаревший GUI (CustomTkinter)
 ├── gerar_folha.py                   # CLI-обёртка -> handwrite.sheets
 ├── extrair_glifos.py                # CLI-обёртка -> handwrite.extractor
 ├── renderizar_texto.py              # CLI-обёртка -> handwrite.renderer / latex / paper / scanner
 ├── build_exe.bat                    # Скрипт сборки PyInstaller (Windows)
 ├── requirements.txt                 # Зависимости Python
+├── requirements-dev.txt             # Зависимости разработки и тестирования
+├── HandwritePy.spec                 # Конфигурация упаковки PyInstaller
 ├── .gitignore                       # Правила конфиденциальности и исключения
 ├── assets/
 │   ├── icon.ico                     # Иконка Windows
 │   ├── icon.png                     # Кроссплатформенная иконка
-│   └── demo_profile/                # Синтетический профиль Demo (245 симв. / 490 вариантов)
+│   └── demo_profile/                # Профиль Demo (245 симв. / 490 вариантов; FR 100%)
 ├── scripts/
 │   └── gerar_demo_profile.py        # Генератор синтетического профиля Demo
 ├── src/handwrite/
-│   ├── __init__.py                  # Версия (1.0.1) и публичный экспорт
+│   ├── __init__.py                  # Версия (1.1.0) и публичный экспорт
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
 │   ├── sheets.py                    # Бланки A4, реперные метки и кодирование OMR
 │   ├── extractor.py                 # Проективное выравнивание, OMR и извлечение RGBA
 │   ├── renderer.py                  # Рендеринг A4 (PNG/PDF), ритм и выравнивание
-│   ├── latex.py                     # Парсер/токенизатор LaTeX уровней 1 и 2
+│   ├── markup.py                    # Выделение, подчёркивание, зачёркивание и рисунки
+│   ├── latex.py                     # Парсер/токенизатор LaTeX уровня 3
 │   ├── paper.py                     # Линовка A4 и распознавание своего листа
 │   ├── scanner.py                   # Обработка под скан (multiply/текстура)
 │   ├── profiles.py                  # Профили, атомарная запись и выбор рабочей папки
 │   └── projects.py                  # Проекты .hwpy (схема 1.0) и limpar_texto_ia
 ├── ui/
 │   ├── index.html                   # 4 вкладки (Писать, Мой почерк, Бланки и скан, Настройки)
-│   ├── js/                          # app.js, editor.js, i18n.js, inspector.js, preview.js, sheets.js
+│   ├── js/                          # app.js, digital_pad.js, editor.js, i18n.js, inspector.js, pdf_regions.js, preview.js, sheets.js
 │   └── styles/                      # tokens.css и app.css
 └── tests/
     ├── test_pipeline.py             # Сквозной синтетический тест пайплайна
@@ -218,7 +229,7 @@ handwrite-py/
     └── test_audit_lote2.py          # Регрессия и интеграция (аудит пакет 2)
 ```
 
-Схема работы: статический фронтенд в `ui/` (`PT-BR`, `EN`, `ES`, `RU`) взаимодействует через `pywebview` (`js_api`) с `HandwriteBridge` в [src/handwrite/bridge.py](../src/handwrite/bridge.py), который вызывает модули [src/handwrite/](../src/handwrite/__init__.py) со встроенным локальным HTTP-сервером (`http_server=True`).
+Схема работы: статический фронтенд в `ui/` (`PT-BR`, `EN`, `ES`, `RU`, `FR`) взаимодействует через `pywebview` (`js_api`) с `HandwriteBridge` в [src/handwrite/bridge.py](../src/handwrite/bridge.py), который вызывает модули [src/handwrite/](../src/handwrite/__init__.py) со встроенным локальным HTTP-сервером (`http_server=True`).
 
 </details>
 
@@ -229,18 +240,18 @@ handwrite-py/
 
 - **Размеры:** A4 (`210 × 297 мм`), каноническое разрешение `2480 × 3508 px` (`300 DPI`), сетка `9 × 12` ячеек.
 - **Реперные метки:** 4 чёрных квадрата `10 × 10 мм` по углам (`[15, 15]`, `[195, 15]`, `[195, 282]`, `[15, 282]` мм).
-- **Верхняя полоса OMR (`14` ячеек):** `1` чёрная калибровочная ячейка + `4` бита типа бланка (`1=pt-BR`, `2=en`, `3=es`, `4=ru`, `5=matematica`, `6=all`) + `4` бита номера страницы + `4` бита контрольной суммы (`XOR 0xA`) + `1` белая калибровочная ячейка.
+- **Верхняя полоса OMR (`14` ячеек):** `1` чёрная калибровочная ячейка + `4` бита типа бланка (`1=pt-BR`, `2=en`, `3=es`, `4=ru`, `5=matematica`, `6=legacy all_v1` без FR, `7=fr`, `8=all` v1.1.0 с FR) + `4` бита номера страницы + `4` бита контрольной суммы (`XOR 0xA`) + `1` белая калибровочная ячейка.
 
 ### Внутренний пайплайн извлечения и рендеринга
 
 1. **Извлечение ([src/handwrite/extractor.py](../src/handwrite/extractor.py)):** нормализация освещения делением на оценённый локальный фон → поиск 4 реперных меток и проективного центра по пересечению диагоналей → гомография в `2480 × 3508 px` → опциональное чтение полосы OMR → извлечение альфа-канала каждой ячейки с фильтрацией шума и расчётом `baseline_offset` → атомарная запись `metadados.json` под реентерабельной блокировкой профиля.
-2. **Рендеринг ([src/handwrite/renderer.py](../src/handwrite/renderer.py), [src/handwrite/latex.py](../src/handwrite/latex.py), [src/handwrite/paper.py](../src/handwrite/paper.py), [src/handwrite/scanner.py](../src/handwrite/scanner.py)):** токенизация цветного текста и выражений LaTeX (`FractionToken`, `SqrtToken`, `TallOpToken`, разделители `2L`, `\vec`) → перенос строк с органическим ритмом → композиция на линованной странице A4 или своём листе (морфологическое определение горизонтальных линий и полей) → опциональная обработка под скан (бумага off-white, градиент освещения, наложение multiply, текстура и микроповорот).
+2. **Рендеринг ([src/handwrite/renderer.py](../src/handwrite/renderer.py), [src/handwrite/latex.py](../src/handwrite/latex.py), [src/handwrite/paper.py](../src/handwrite/paper.py), [src/handwrite/scanner.py](../src/handwrite/scanner.py)):** LaTeX уровня 3 (матрицы, системы, `align`/`align*`, `\boxed`), inline-разметка (`[hl]`, `[u]`, `[s]`) и рисунки `[img:...]` → перенос строк с человеческим ритмом и процедурной микровариацией → композиция на линованной A4 или своём листе → опциональная обработка под скан.
 
 ### Актуальные параметры CLI
 
 | Скрипт | Флаг | Описание / По умолчанию |
 | --- | --- | --- |
-| `gerar_folha.py` | `--tipo` | `texto`, `pt` (по умолчанию), `en`, `es`, `ru`, `matematica`, `math`, `all` |
+| `gerar_folha.py` | `--tipo` | `texto`, `pt` (по умолчанию), `en`, `es`, `ru`, `fr`, `matematica`, `math`, `all` |
 | `gerar_folha.py` | `--pdf` | Путь выходного PDF (по умолчанию: `saida/folha_guia.pdf` или `saida/folha_guia_<tipo>.pdf`) |
 | `gerar_folha.py` | `--layout` | Путь JSON-разметки (по умолчанию: `saida/layout.json` или `saida/layout_<tipo>.json`) |
 | `gerar_folha.py` | `--variacoes` | Количество вариантов на символ (по умолчанию: `3`) |
@@ -250,14 +261,16 @@ handwrite-py/
 | `extrair_glifos.py` | `--acumular` | Добавляет новые варианты, сохраняя существующие глифы |
 | `renderizar_texto.py` | `--texto` | Обязательно — входной `.txt` файл (UTF-8) |
 | `renderizar_texto.py` | `--glifos` | Папка профиля с `metadados.json` (по умолчанию: `glifos`) |
+| `renderizar_texto.py` | `--pasta-imagens` | Разрешённая папка для поиска рисунков по тегам `[img:...]` |
 | `renderizar_texto.py` | `--pauta` / `--pauta-mm` | Включает линовку A4 и задаёт шаг в мм (напр. `6`, `7`, `8`, `10`) |
 | `renderizar_texto.py` | `--fundo` | PDF или изображение (PNG/JPG) своего линованного листа |
 | `renderizar_texto.py` | `--cor` | Цвет чернил в HEX (по умолчанию: `#1A1A1A`) |
 | `renderizar_texto.py` | `--escala` / `--espacamento` | Масштаб (по умолчанию: `0.5`) и множитель межбуквенного интервала (по умолчанию: `1.0`) |
 | `renderizar_texto.py` | `--saida` | Выходной PDF и/или PNG (по умолчанию: `saida/documento.pdf`) |
 | `renderizar_texto.py` | `--seed` | Опциональный seed для воспроизводимости |
-| `renderizar_texto.py` | `--latex` / `--sem-latex` | Включает (по умолчанию) или отключает разбор LaTeX уровней 1 и 2 |
+| `renderizar_texto.py` | `--latex` / `--sem-latex` | Включает (по умолчанию) или отключает разбор LaTeX уровня 3 |
 | `renderizar_texto.py` | `--ritmo-humano` / `--sem-ritmo` | Включает (по умолчанию) или отключает органические вариации полей, базовой линии и нажима |
+| `renderizar_texto.py` | `--micro-variacao` | Интенсивность процедурной микровариации глифов (`0.0`–`1.0`; по умолчанию `0.5`) |
 | `renderizar_texto.py` | `--escaneado` | Применяет визуальную обработку под скан |
 | `renderizar_texto.py` | `--centralizar-equacoes` / `--sem-centralizar-equacoes` | Центрирует (по умолчанию) или выравнивает по левому краю блочные уравнения |
 | `renderizar_texto.py` | `--pular-primeira-linha` | Пропускает первую рабочую строку на каждой странице |
@@ -293,6 +306,12 @@ pytest tests -q
 | [tests/test_pipeline.py](../tests/test_pipeline.py) | Сквозной синтетический тест: бланк → извлечение → рендеринг |
 | [tests/test_backend.py](../tests/test_backend.py) | Управление профилями, проекты `.hwpy`, профиль `Demo` и `HandwriteBridge` |
 | [tests/test_omr_autodetect.py](../tests/test_omr_autodetect.py) | Автоопределение OMR, сортировка страниц и ручной резерв |
+| [tests/test_digital_pad.py](../tests/test_digital_pad.py) | Прямой захват глифов в Digital Pad |
+| [tests/test_french_support.py](../tests/test_french_support.py) | Французский язык, покрытие Demo 100% и совместимость OMR |
+| [tests/test_latex_level3.py](../tests/test_latex_level3.py) | Матрицы, системы, `align`/`align*` и `\boxed` |
+| [tests/test_highlights_and_figures.py](../tests/test_highlights_and_figures.py) | Inline-разметка и блоки рисунков |
+| [tests/test_pdf_regions.py](../tests/test_pdf_regions.py) | Заполнение PDF по областям |
+| [tests/test_procedural_variation.py](../tests/test_procedural_variation.py) | Процедурная микровариация и CLI |
 | [tests/test_ui_dnd_split.py](../tests/test_ui_dnd_split.py) | Разделитель, drag-and-drop и паритет ключей i18n |
 | [tests/test_updates.py](../tests/test_updates.py) | Проверка обновлений через GitHub Releases, SemVer и безопасность URL |
 | [tests/test_audit_lote1.py](../tests/test_audit_lote1.py) | Регрессия и многопоточность (аудит пакет 1) |
@@ -304,4 +323,4 @@ pytest tests -q
 
 ## Авторы
 
-Разработка и поддержка: [MKDV13](https://github.com/MKDV13) — официальный репозиторий [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.0.1`).
+Разработка и поддержка: [MKDV13](https://github.com/MKDV13) — официальный репозиторий [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.1.0`).

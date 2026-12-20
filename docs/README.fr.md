@@ -6,7 +6,7 @@
 
 Application de bureau qui transforme du texte saisi et des expressions LaTeX en pages manuscrites réalistes à partir de votre propre écriture capturée sur des feuilles-guides A4 imprimables.
 
-[![Version](https://img.shields.io/badge/version-v1.0.1-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
+[![Version](https://img.shields.io/badge/version-v1.1.0-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
 ![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20PyMuPDF-4B5563?style=flat-square)
@@ -23,18 +23,22 @@ Application de bureau qui transforme du texte saisi et des expressions LaTeX en 
 
 Points clés :
 
-- **Synthèse d'écriture réelle :** extrayez plusieurs variations par caractère depuis des feuilles-guides A4 numérisées (*Portugais (PT-BR)*, *Anglais (EN)*, *Espagnol (ES)*, *Russe (RU)* et *Mathématiques & Physique*) afin d'éviter la répétition mécanique des lettres.
-- **Détection automatique de feuille-guide (OMR) :** les nouvelles feuilles-guides comportent un marqueur OMR en haut qui identifie automatiquement le type/la langue et l'ordre des pages (même numérisées dans le désordre), évitant la sélection manuelle de `layout*.json` (la sélection manuelle reste disponible en secours pour les anciennes feuilles ou les scans de faible qualité).
-- **Support LaTeX (Niveaux 1 et 2) :** rendez des fractions (`\frac`), racines (`\sqrt`), intégrales (`\int`, `\iint`, `\iiint`, `\oint`), sommes et produits (`\sum`, `\prod`), vecteurs (`\vec`), symboles mathématiques/grecs et blocs d'équations `$$...$$` centrés.
+- **Cinq langues complètes :** feuilles-guides et interface en portugais (PT-BR), anglais (EN), espagnol (ES), russe (RU) et français (FR) ; le profil `Demo` couvre **100 %** des caractères FR.
+- **Synthèse d'écriture réelle :** extrayez plusieurs variations par caractère depuis des feuilles-guides A4 numérisées afin d'éviter les répétitions mécaniques. Vous pouvez aussi capturer les glyphes directement avec le **Digital Pad** natif, à la souris, au toucher ou au stylet.
+- **Détection automatique de feuille-guide (OMR) :** les nouvelles feuilles-guides comportent un marqueur OMR en haut qui identifie automatiquement le type/la langue et l'ordre des pages (même numérisées dans le désordre), évitant la sélection manuelle de `layout*.json` (la sélection manuelle reste disponible en secours pour les anciennes feuilles ou les scans de faible qualité). La compatibilité rétroactive conserve le code `6` pour les anciennes feuilles `all_v1` (v1.0.x, sans FR) ; les feuilles `all` de v1.1.0 avec FR utilisent le code `8`.
+- **Support LaTeX Niveau 3 :** rendez des matrices, systèmes, environnements `align`/`align*` et `\boxed`, ainsi que fractions (`\frac`), racines (`\sqrt`), intégrales, sommes, produits, vecteurs et symboles mathématiques/grecs.
+- **Mise en forme inline et figures intégrées :** utilisez le surlignage `[hl]...[/hl]`, le soulignement `[u]...[/u]`, le barré `[s]...[/s]` et des figures dédiées comme `[img:nom|largura=70%|legenda=...]`.
+- **Mode de remplissage PDF (PDF Regions) :** chargez un PDF ou une image, tracez des zones de réponse et remplissez-les avec du contenu manuscrit.
+- **Micro-variation procédurale :** `--micro-variacao` règle de petites variations des glyphes pour réduire leur aspect répétitif.
 - **Réglures en mm et feuille personnalisée :** choisissez une réglure intégrée (`6 mm`, `7 mm`, `8 mm`, `10 mm` ou sans réglure) ou importez votre propre PDF/image avec détection automatique des lignes et des marges utiles.
 - **Rythme humain et mode feuille scannée :** ajoutez des variations organiques de ligne de base et d'espacement, changez la couleur d'encre (`Noire`, `Bleue`, `Rouge` ou hexadécimal personnalisé), nettoyez le formatage du texte généré par IA (`Limpar texto de IA` / *Clean AI text*) et appliquez une finition réaliste de scan (papier blanc cassé, texture et légère micro-rotation).
-- **Inspecteur visuel de glyphes :** vérifiez la couverture de caractères (`PT-BR`, `EN`, `ES`, `RU` et `Mathématiques`) dans **Ma Calligraphie** (*My Handwriting*), ajustez le décalage de ligne de base, supprimez les variations indésirables et gérez plusieurs profils.
+- **Inspecteur visuel de glyphes :** vérifiez la couverture de caractères (`PT-BR`, `EN`, `ES`, `RU`, `FR` et `Mathématiques`) dans **Ma Calligraphie**, ajustez le décalage de ligne de base, supprimez les variations indésirables et gérez plusieurs profils.
 - **Ergonomie desktop :**
   - **Glisser-déposer (drag-and-drop) :** déposez des projets `.hwpy` sur n'importe quel onglet, des PDF/images/`layout*.json` sur **Feuille-Guide & Scan** (*Guide Sheet & Scan*), et une feuille de fond personnalisée (PDF/image) sur **Écrire** (*Write*).
   - **Séparateur redimensionnable :** ajustez la largeur entre l'éditeur et l'aperçu de `28%` à `72%` (double-clic pour réinitialiser à `50%` ; préférence sauvegardée automatiquement).
   - **Vérificateur de mises à jour :** vérification automatique et manuelle via GitHub Releases (`MKDV13/handwrite-py`).
   - **Raccourci Windows et persistance sécurisée :** bouton dans **Paramètres** (*Settings*) pour créer `HandwritePy.lnk` sur le Bureau, et persistance sécurisée dans `%LOCALAPPDATA%\HandwritePy` en mode exécutable.
-- **Projets et localisation :** enregistrez et rouvrez des projets `.hwpy`, choisissez la langue de l'interface parmi `PT-BR`, `EN`, `ES` et `RU` (la documentation inclut également le français), ainsi que le thème (`Système`, `Clair` ou `Sombre`).
+- **Projets et localisation :** enregistrez et rouvrez des projets `.hwpy`, choisissez la langue de l'interface parmi `PT-BR`, `EN`, `ES`, `RU` et `FR`, ainsi que le thème (`Système`, `Clair` ou `Sombre`).
 
 > [!IMPORTANT]
 > **HandwritePy** assemble des glyphes individuels : les résultats les plus réalistes sont obtenus avec une **écriture scripte (en lettres détachées) ou semi-cursive**, plutôt qu'une cursive entièrement liée. Lors du remplissage et de la numérisation, gardez intacts les **4 marqueurs fiduciaires aux coins** et le **marqueur OMR en haut** afin d'assurer l'alignement et la détection automatique.
@@ -45,29 +49,31 @@ Points clés :
 
 | Fichier / Module | Rôle dans le projet | Interface / Point d'entrée |
 | --- | --- | --- |
-| [main.py](../main.py) | Application de bureau principale (`v1.0.1`) via `pywebview` avec 4 onglets : **Écrire**, **Ma Calligraphie**, **Feuille-Guide & Scan** et **Paramètres** | GUI desktop (`python main.py`) |
-| [src/handwrite/bridge.py](../src/handwrite/bridge.py) | Passerelle `HandwriteBridge` (`js_api` de `pywebview`) : aperçus, export PDF, drag-and-drop, séparateur, raccourci Windows et vérificateur de mises à jour | API interne |
+| [main.py](../main.py) | Application de bureau principale (`v1.1.0`) via `pywebview` avec 4 onglets : **Écrire**, **Ma Calligraphie**, **Feuille-Guide & Scan** et **Paramètres** | GUI desktop (`python main.py`) |
+| [src/handwrite/bridge.py](../src/handwrite/bridge.py) | Passerelle `HandwriteBridge` (`js_api` de `pywebview`) : aperçus, export PDF continu ou par régions, capture numérique des glyphes, drag-and-drop, séparateur, raccourci Windows et vérificateur de mises à jour | API interne |
 | [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Génération des feuilles-guides A4 en PDF avec marqueurs fiduciaires, barre OMR en haut et `layout*.json` de secours | CLI et API |
 | [src/handwrite/extractor.py](../src/handwrite/extractor.py) · [extrair_glifos.py](../extrair_glifos.py) | Normalisation d'éclairage, détection des fiduciaires et de l'OMR, redressement projectif et extraction de glyphes RGBA + `metadados.json` | CLI et API |
-| [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Composition manuscrite, retour à la ligne, blocs d'équations, rythme humain et export PDF/PNG | CLI et API |
-| [src/handwrite/latex.py](../src/handwrite/latex.py) | Parseur et tokeniseur LaTeX Niveaux 1 et 2 (`FractionToken`, `SqrtToken`, `TallOpToken`, délimiteurs `2L` et `\vec`) | API interne |
+| [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Composition manuscrite, micro-variation procédurale, surlignage/soulignement/barré inline, figures intégrées et export PDF/PNG | CLI et API |
+| [src/handwrite/markup.py](../src/handwrite/markup.py) | Parseur du formatage inline (`[hl]`, `[u]`, `[s]`) et des blocs de figures `[img:...]` | API interne |
+| [src/handwrite/latex.py](../src/handwrite/latex.py) | Parseur et tokeniseur LaTeX Niveau 3 : matrices, systèmes, `align`/`align*` et `\boxed` | API interne |
 | [src/handwrite/paper.py](../src/handwrite/paper.py) | Génération de page A4 réglée/vierge et détection automatique des lignes et marges sur feuille personnalisée (PDF/image) | API interne |
 | [src/handwrite/scanner.py](../src/handwrite/scanner.py) | Finition visuelle de feuille scannée (papier blanc cassé, fusion multiply, texture et micro-rotation) | API interne |
 | [src/handwrite/profiles.py](../src/handwrite/profiles.py) | Gestion des profils (création, clonage, suppression de variations, ligne de base, écriture atomique et répertoire accessible en écriture) | API interne |
 | [src/handwrite/projects.py](../src/handwrite/projects.py) | Lecture/écriture de projets `.hwpy` (schéma `1.0`) et nettoyage de texte (`limpar_texto_ia`) | API interne |
-| [app.py](../app.py) | Interface de bureau alternative (héritée) sous `customtkinter` avec 3 onglets | GUI alternative |
 | [scripts/gerar_demo_profile.py](../scripts/gerar_demo_profile.py) | Générateur du profil synthétique en lecture seule `Demo` dans `assets/demo_profile/` | Script utilitaire |
+| [ui/js/digital_pad.js](../ui/js/digital_pad.js) | Capture native de glyphes avec le Digital Pad |
+| [ui/js/pdf_regions.js](../ui/js/pdf_regions.js) | Édition et remplissage de régions PDF |
 
 ### Formats, réglures et options pris en charge
 
 | Catégorie | Valeurs prises en charge | Remarques |
 | --- | --- | --- |
-| **Jeux de feuilles-guides** | `pt` / `texto` (PT-BR), `en`, `es`, `ru`, `matematica` / `math`, `all` | Défaut CLI : `texto` (PT-BR) ; variations par défaut : `3` par caractère |
+| **Jeux de feuilles-guides** | `pt` / `texto` (PT-BR), `en`, `es`, `ru`, `fr`, `matematica` / `math`, `all` | Défaut CLI : `texto` (PT-BR) ; variations par défaut : `3` par caractère |
 | **Réglures intégrées** | `6 mm`, `7 mm` (défaut), `8 mm`, `10 mm`, vierge | Plus le mode feuille personnalisée (PDF/Img) avec détection automatique |
 | **Fichiers de scan / fond** | `.pdf`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tif`, `.tiff` | Jusqu'à `50 MiB` par fichier et `64` fichiers par dépôt en drag-and-drop |
 | **Projets et layouts** | `.hwpy` (projets), `layout*.json` (secours manuel de feuille-guide) | `.hwpy` peut être déposé sur n'importe quel onglet |
 | **Couleurs d'encre rapides** | `Noire` (`#141414`), `Bleue`, `Rouge` | Accepte aussi le format hexadécimal `#RGB` ou `#RRGGBB` (`--cor` en CLI) |
-| **Langues de l'interface** | `PT-BR`, `EN`, `ES`, `RU` | Thèmes : `Système`, `Clair` et `Sombre` (documentation disponible aussi en `FR`) |
+| **Langues de l'interface** | `PT-BR`, `EN`, `ES`, `RU`, `FR` | Thèmes : `Système`, `Clair` et `Sombre` |
 
 ## Installation et Démarrage Rapide
 
@@ -75,7 +81,7 @@ Points clés :
 
 - **Python 3.10+**
 - Sous Windows, **Microsoft Edge WebView2 Runtime** (requis par `pywebview` ; généralement préinstallé sur Windows 10/11).
-- Les dépendances complètes figurent dans [requirements.txt](../requirements.txt) : `opencv-python-headless`, `pillow`, `reportlab`, `numpy`, `pytest`, `customtkinter`, `pymupdf`, `pyinstaller` et `pywebview`.
+- Les dépendances d'exécution figurent dans [requirements.txt](../requirements.txt) : `opencv-python-headless`, `pillow`, `reportlab`, `numpy`, `pymupdf` et `pywebview` ; les outils de développement et de test sont dans [requirements-dev.txt](../requirements-dev.txt).
 
 ### Windows (CMD)
 
@@ -95,7 +101,7 @@ python main.py
 ```
 
 > [!TIP]
-> Pour tester immédiatement sans rien numériser, conservez le profil intégré en lecture seule **Demo** ([assets/demo_profile/metadados.json](../assets/demo_profile/metadados.json) — **245 caractères**, **490 variations**). Saisissez du texte ou des équations LaTeX dans **Écrire**, mettez à jour l'aperçu et exportez en PDF.
+> Pour tester immédiatement sans rien numériser, conservez le profil intégré en lecture seule **Demo** ([assets/demo_profile/metadados.json](../assets/demo_profile/metadados.json) — **245 caractères**, **490 variations**, couverture FR **100 %**). Saisissez du texte ou des équations LaTeX dans **Écrire**, mettez à jour l'aperçu et exportez en PDF.
 
 ### Exemples rapides en CLI
 
@@ -105,18 +111,21 @@ Les wrappers à la racine exposent le pipeline directement dans le terminal (rem
 REM 1. Générer une feuille-guide A4 (PT-BR) avec 3 variations par caractère + layout JSON de secours
 .venv\Scripts\python.exe gerar_folha.py --tipo pt --variacoes 3 --pdf saida/folha_guia_pt.pdf --layout saida/layout_pt.json
 
+REM Générer une feuille-guide complète en français
+.venv\Scripts\python.exe gerar_folha.py --tipo fr --variacoes 3 --pdf saida/folha_guia_fr.pdf --layout saida/layout_fr.json
+
 REM 2. Extraire les glyphes RGBA depuis des pages numérisées vers un dossier de sortie
 .venv\Scripts\python.exe extrair_glifos.py --imagens fotos/pagina1.png fotos/pagina2.png --layout saida/layout_pt.json --saida glifos
 
 REM 3. Rendre un fichier .txt UTF-8 avec réglure 7 mm, LaTeX, rythme humain et rendu scanné
-.venv\Scripts\python.exe renderizar_texto.py --texto entrada.txt --glifos assets/demo_profile --pauta --pauta-mm 7 --cor "#141414" --latex --ritmo-humano --escaneado --saida saida/documento.pdf
+.venv\Scripts\python.exe renderizar_texto.py --texto entrada.txt --glifos assets/demo_profile --pasta-imagens figuras --pauta --pauta-mm 7 --cor "#141414" --latex --ritmo-humano --micro-variacao 0.5 --escaneado --saida saida/documento.pdf
 ```
 
 ## Flux Rapide et Remplissage des Feuilles-Guides
 
 ### Les 4 étapes
 
-1. **Générer la feuille-guide :** ouvrez **Feuille-Guide & Scan**, choisissez le type de feuille (*Portugais (PT-BR)*, *Anglais (EN)*, *Espagnol (ES)*, *Russe (RU)* ou *Mathématiques & Physique*), définissez le nombre de variations par caractère et générez le PDF A4 (avec le marqueur OMR en haut ; un fichier `layout*.json` de secours est aussi enregistré).
+1. **Générer la feuille-guide :** ouvrez **Feuille-Guide & Scan**, choisissez le type de feuille (*Portugais (PT-BR)*, *Anglais (EN)*, *Espagnol (ES)*, *Russe (RU)*, *Français (FR)* ou *Mathématiques & Physique*), définissez le nombre de variations par caractère et générez le PDF A4 (avec le marqueur OMR en haut ; un fichier `layout*.json` de secours est aussi enregistré).
 2. **Remplir et numériser :** imprimez la feuille-guide, écrivez dans chaque case avec un stylo foncé et numérisez ou photographiez les pages.
 3. **Importer et extraire :** sélectionnez ou déposez le PDF ou les images numérisées (même dans le désordre) — le **marqueur OMR** en haut identifie automatiquement le type/la langue et l'ordre des pages sans sélectionner `layout*.json` manuellement. Choisissez le profil cible et lancez l'extraction (la sélection manuelle de `layout*.json` reste possible en secours pour les anciennes feuilles ou les scans de faible qualité).
 4. **Écrire et exporter en PDF :** passez sur **Écrire**, sélectionnez votre profil et votre réglure (ou déposez une feuille de fond personnalisée), ajustez le séparateur si nécessaire, vérifiez l'aperçu et exportez le PDF.
@@ -160,11 +169,11 @@ Avec `pyinstaller` et `pywebview` installés dans votre `.venv`, lancez [build_e
 build_exe.bat
 ```
 
-Le script s'appuie sur le fichier local `HandwritePy.spec` (non suivi par Git) pour produire `dist\HandwritePy.exe` incluant `ui/`, `assets/demo_profile/`, `assets/icon.ico` et `assets/icon.png`, et crée également le raccourci `HandwritePy.lnk` sur le Bureau.
+Le script s'appuie sur le fichier local `HandwritePy.spec` pour produire `dist\HandwritePy.exe` incluant `ui/`, `assets/demo_profile/` et `assets/icon.ico` (`assets/icon.png` est omis pour réduire la taille de l'exécutable), et crée également le raccourci `HandwritePy.lnk` sur le Bureau.
 
 ### Confidentialité
 
-Ne publiez jamais vos dossiers de glyphes personnels, scans, PDF générés ou fichiers de projet dans un dépôt public. [.gitignore](../.gitignore) exclut déjà `glifos/`, `perfis/`, `fotos/`, `scans/`, `saida/`, `entrada.txt`, `*.pdf`, `*.hwpy` et les images isolées à la racine, tout en conservant `assets/demo_profile/` suivi.
+Ne publiez jamais vos dossiers de glyphes personnels, scans, PDF générés ou fichiers de projet dans un dépôt public. [.gitignore](../.gitignore) exclut déjà `glifos/`, `perfis/`, `dropped_papers/`, `fotos/`, `scans/`, `saida/`, `entrada.txt`, `*.pdf`, `*.hwpy` et les images isolées à la racine, tout en conservant `assets/demo_profile/` suivi.
 
 ## Référence Technique
 
@@ -180,33 +189,35 @@ handwrite-py/
 │   ├── README.fr.md                 # Traduction en français
 │   └── README.ru.md                 # Traduction en russe
 ├── main.py                          # Point d'entrée principal (pywebview)
-├── app.py                           # Interface alternative/héritée (CustomTkinter)
 ├── gerar_folha.py                   # Wrapper CLI -> handwrite.sheets
 ├── extrair_glifos.py                # Wrapper CLI -> handwrite.extractor
 ├── renderizar_texto.py              # Wrapper CLI -> handwrite.renderer / latex / paper / scanner
 ├── build_exe.bat                    # Script de packaging PyInstaller (Windows)
 ├── requirements.txt                 # Dépendances Python
+├── requirements-dev.txt             # Dépendances de développement et de test
+├── HandwritePy.spec                 # Configuration de packaging PyInstaller
 ├── .gitignore                       # Règles de confidentialité et d'exclusion
 ├── assets/
 │   ├── icon.ico                     # Icône Windows
 │   ├── icon.png                     # Icône multiplateforme
-│   └── demo_profile/                # Profil synthétique Demo (245 chars / 490 variations)
+│   └── demo_profile/                # Profil Demo (245 caractères / 490 variations ; FR 100 %)
 ├── scripts/
 │   └── gerar_demo_profile.py        # Générateur du profil synthétique Demo
 ├── src/handwrite/
-│   ├── __init__.py                  # Version (1.0.1) et exports publics
+│   ├── __init__.py                  # Version (1.1.0) et exports publics
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
 │   ├── sheets.py                    # Feuilles-guides A4, fiduciaires et encodage OMR
 │   ├── extractor.py                 # Redressement projectif, OMR et extraction RGBA
 │   ├── renderer.py                  # Rendu A4 (PNG/PDF), rythme et alignement
-│   ├── latex.py                     # Parseur/tokeniseur LaTeX Niveaux 1 et 2
+│   ├── markup.py                    # Surlignage, soulignement, barré et figures
+│   ├── latex.py                     # Parseur/tokeniseur LaTeX Niveau 3
 │   ├── paper.py                     # Réglures A4 et détection de feuille personnalisée
 │   ├── scanner.py                   # Finition de page scannée (multiply/texture)
 │   ├── profiles.py                  # Profils, écriture atomique et répertoire gravable
 │   └── projects.py                  # Projets .hwpy (schéma 1.0) et limpar_texto_ia
 ├── ui/
 │   ├── index.html                   # Interface à 4 onglets (Write, My Handwriting, Guide Sheet & Scan, Settings)
-│   ├── js/                          # app.js, editor.js, i18n.js, inspector.js, preview.js, sheets.js
+│   ├── js/                          # app.js, digital_pad.js, editor.js, i18n.js, inspector.js, pdf_regions.js, preview.js, sheets.js
 │   └── styles/                      # tokens.css et app.css
 └── tests/
     ├── test_pipeline.py             # Test synthétique de bout en bout
@@ -218,7 +229,7 @@ handwrite-py/
     └── test_audit_lote2.py          # Régression et intégration (audit lot 2)
 ```
 
-Flux desktop : le frontend statique dans `ui/` (`PT-BR`, `EN`, `ES`, `RU`) communique via `pywebview` (`js_api`) avec `HandwriteBridge` dans [src/handwrite/bridge.py](../src/handwrite/bridge.py), qui orchestre les modules de [src/handwrite/](../src/handwrite/__init__.py) à l'aide d'un serveur HTTP local embarqué (`http_server=True`).
+Flux desktop : le frontend statique dans `ui/` (`PT-BR`, `EN`, `ES`, `RU`, `FR`) communique via `pywebview` (`js_api`) avec `HandwriteBridge` dans [src/handwrite/bridge.py](../src/handwrite/bridge.py), qui orchestre les modules de [src/handwrite/](../src/handwrite/__init__.py) à l'aide d'un serveur HTTP local embarqué (`http_server=True`).
 
 </details>
 
@@ -229,18 +240,18 @@ Flux desktop : le frontend statique dans `ui/` (`PT-BR`, `EN`, `ES`, `RU`) commu
 
 - **Dimensions :** A4 (`210 × 297 mm`), résolution canonique `2480 × 3508 px` (`300 DPI`), grille `9 × 12` cases.
 - **Fiduciaires :** 4 carrés noirs de `10 × 10 mm` aux coins (`[15, 15]`, `[195, 15]`, `[195, 282]`, `[15, 282]` mm).
-- **Barre OMR supérieure (`14` cellules) :** `1` cellule de calibration noire + `4` bits de type de feuille (`1=pt-BR`, `2=en`, `3=es`, `4=ru`, `5=matematica`, `6=all`) + `4` bits d'index de page + `4` bits de somme de contrôle (`XOR 0xA`) + `1` cellule de calibration blanche.
+- **Barre OMR supérieure (`14` cellules) :** `1` cellule de calibration noire + `4` bits de type de feuille (`1=pt-BR`, `2=en`, `3=es`, `4=ru`, `5=matematica`, `6=all_v1` hérité sans FR, `7=fr`, `8=all` v1.1.0 avec FR) + `4` bits d'index de page + `4` bits de somme de contrôle (`XOR 0xA`) + `1` cellule de calibration blanche.
 
 ### Pipeline interne d'extraction et de rendu
 
 1. **Extraction ([src/handwrite/extractor.py](../src/handwrite/extractor.py)) :** normalisation d'éclairage par division par le fond local estimé → détection des 4 fiduciaires et centre projectif par intersection des diagonales → redressement homographique en `2480 × 3508 px` → lecture optionnelle de la barre OMR → extraction du canal alpha par case avec filtrage du bruit et calcul de `baseline_offset` → écriture atomique de `metadados.json` protégée par un verrou réentrant par profil.
-2. **Rendu ([src/handwrite/renderer.py](../src/handwrite/renderer.py), [src/handwrite/latex.py](../src/handwrite/latex.py), [src/handwrite/paper.py](../src/handwrite/paper.py), [src/handwrite/scanner.py](../src/handwrite/scanner.py)) :** tokenisation du texte coloré et des expressions LaTeX (`FractionToken`, `SqrtToken`, `TallOpToken`, délimiteurs `2L`, `\vec`) → retour à la ligne avec rythme humain organique → composition sur réglure A4 générée ou feuille personnalisée (détection morphologique des lignes horizontales et marges) → finition scannée optionnelle (papier blanc cassé, dégradé lumineux doux, fusion multiply, texture et micro-rotation).
+2. **Rendu ([src/handwrite/renderer.py](../src/handwrite/renderer.py), [src/handwrite/latex.py](../src/handwrite/latex.py), [src/handwrite/paper.py](../src/handwrite/paper.py), [src/handwrite/scanner.py](../src/handwrite/scanner.py)) :** LaTeX Niveau 3 (matrices, systèmes, `align`/`align*`, `\boxed`), balisage inline (`[hl]`, `[u]`, `[s]`) et figures `[img:...]` → retour à la ligne avec rythme humain et micro-variation procédurale → composition sur réglure A4 ou feuille personnalisée → finition scannée optionnelle.
 
 ### Paramètres CLI réels
 
 | Script | Flag | Description / Défaut |
 | --- | --- | --- |
-| `gerar_folha.py` | `--tipo` | `texto`, `pt` (défaut), `en`, `es`, `ru`, `matematica`, `math`, `all` |
+| `gerar_folha.py` | `--tipo` | `texto`, `pt` (défaut), `en`, `es`, `ru`, `fr`, `matematica`, `math`, `all` |
 | `gerar_folha.py` | `--pdf` | Chemin du PDF de sortie (défaut : `saida/folha_guia.pdf` ou `saida/folha_guia_<tipo>.pdf`) |
 | `gerar_folha.py` | `--layout` | Chemin du JSON de layout (défaut : `saida/layout.json` ou `saida/layout_<tipo>.json`) |
 | `gerar_folha.py` | `--variacoes` | Nombre de variations par caractère (défaut : `3`) |
@@ -250,14 +261,16 @@ Flux desktop : le frontend statique dans `ui/` (`PT-BR`, `EN`, `ES`, `RU`) commu
 | `extrair_glifos.py` | `--acumular` | Ajoute de nouvelles variations en conservant les glyphes existants |
 | `renderizar_texto.py` | `--texto` | Obligatoire — fichier `.txt` UTF-8 d'entrée |
 | `renderizar_texto.py` | `--glifos` | Dossier du profil contenant `metadados.json` (défaut : `glifos`) |
+| `renderizar_texto.py` | `--pasta-imagens` | Dossier autorisé pour résoudre les tags de figures autonomes `[img:...]` |
 | `renderizar_texto.py` | `--pauta` / `--pauta-mm` | Active la réglure A4 et définit l'espacement en mm (ex. `6`, `7`, `8`, `10`) |
 | `renderizar_texto.py` | `--fundo` | PDF ou image (PNG/JPG) de feuille réglée personnalisée |
 | `renderizar_texto.py` | `--cor` | Couleur d'encre en hexadécimal (défaut : `#1A1A1A`) |
 | `renderizar_texto.py` | `--escala` / `--espacamento` | Facteur d'échelle (défaut : `0.5`) et multiplicateur d'espacement (défaut : `1.0`) |
 | `renderizar_texto.py` | `--saida` | Sortie PDF et/ou PNG (défaut : `saida/documento.pdf`) |
 | `renderizar_texto.py` | `--seed` | Graine optionnelle pour la reproductibilité |
-| `renderizar_texto.py` | `--latex` / `--sem-latex` | Active (défaut) ou désactive LaTeX Niveaux 1 et 2 |
+| `renderizar_texto.py` | `--latex` / `--sem-latex` | Active (défaut) ou désactive l'analyse LaTeX Niveau 3 |
 | `renderizar_texto.py` | `--ritmo-humano` / `--sem-ritmo` | Active (défaut) ou désactive la variation organique de marge, ligne de base et pression |
+| `renderizar_texto.py` | `--micro-variacao` | Intensité de la micro-variation procédurale des glyphes (`0.0`–`1.0` ; défaut `0.5`) |
 | `renderizar_texto.py` | `--escaneado` | Applique la finition visuelle de feuille scannée |
 | `renderizar_texto.py` | `--centralizar-equacoes` / `--sem-centralizar-equacoes` | Centre (défaut) ou aligne à gauche les équations en bloc |
 | `renderizar_texto.py` | `--pular-primeira-linha` | Saute la première ligne utile sur toutes les pages rendues |
@@ -293,6 +306,12 @@ pytest tests -q
 | [tests/test_pipeline.py](../tests/test_pipeline.py) | Test synthétique de bout en bout : feuille → extraction → rendu |
 | [tests/test_backend.py](../tests/test_backend.py) | Gestion des profils, projets `.hwpy`, profil `Demo` et `HandwriteBridge` |
 | [tests/test_omr_autodetect.py](../tests/test_omr_autodetect.py) | Détection automatique OMR, réordonnancement et secours manuel |
+| [tests/test_digital_pad.py](../tests/test_digital_pad.py) | Capture directe de glyphes avec le Digital Pad |
+| [tests/test_french_support.py](../tests/test_french_support.py) | Support français, couverture Demo à 100 % et compatibilité OMR |
+| [tests/test_latex_level3.py](../tests/test_latex_level3.py) | Matrices, systèmes, `align`/`align*` et `\boxed` |
+| [tests/test_highlights_and_figures.py](../tests/test_highlights_and_figures.py) | Balisage inline et blocs de figures |
+| [tests/test_pdf_regions.py](../tests/test_pdf_regions.py) | Mode de remplissage PDF par régions |
+| [tests/test_procedural_variation.py](../tests/test_procedural_variation.py) | Micro-variation procédurale et option CLI |
 | [tests/test_ui_dnd_split.py](../tests/test_ui_dnd_split.py) | Séparateur, drag-and-drop et parité des clés i18n |
 | [tests/test_updates.py](../tests/test_updates.py) | Vérificateur de mises à jour GitHub Releases, SemVer et sécurité d'URL |
 | [tests/test_audit_lote1.py](../tests/test_audit_lote1.py) | Régression et concurrence (audit lot 1) |
@@ -304,4 +323,4 @@ pytest tests -q
 
 ## Crédits
 
-Développé et maintenu par [MKDV13](https://github.com/MKDV13) — dépôt officiel [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.0.1`).
+Développé et maintenu par [MKDV13](https://github.com/MKDV13) — dépôt officiel [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.1.0`).

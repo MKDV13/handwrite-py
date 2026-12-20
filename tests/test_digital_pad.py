@@ -5,12 +5,12 @@ from __future__ import annotations
 import base64
 import io
 import json
-import re
 import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
+from _i18n_helper import _extract_i18n_dictionaries
 from PIL import Image, ImageDraw
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -90,25 +90,6 @@ def _draw_letter_stroke(ch: str, size: int = 480) -> bytes:
     else:
         draw.line((180, 200, 300, 345), fill=ink, width=w)
     return _png_bytes(img)
-
-
-def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
-    text = i18n_path.read_text(encoding="utf-8")
-    match = re.search(
-        r"const\s+DICTIONARIES\s*=\s*(\{.*?\n\});",
-        text,
-        flags=re.DOTALL,
-    )
-    assert match is not None, "DICTIONARIES nao encontrado em ui/js/i18n.js"
-    raw_obj = match.group(1)
-    normalized = re.sub(
-        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
-        r'\1"\2": {',
-        raw_obj,
-        flags=re.MULTILINE,
-    )
-    normalized = re.sub(r",(\s*[}\]])", r"\1", normalized)
-    return json.loads(normalized)
 
 
 def test_salvar_glifo_digital_recorte_alfa_baseline_e_atomicidade(tmp_path: Path) -> None:
@@ -246,7 +227,7 @@ def test_rejeita_canvas_vazio_e_protege_perfil_demo_readonly(tmp_path: Path) -> 
     assert res_ro["ok"] is False
     assert res_ro["error"]
 
-    bridge_demo = HandwriteBridge(base_dir=ROOT_DIR)
+    bridge_demo = HandwriteBridge(base_dir=tmp_path, resource_dir=ROOT_DIR)
     res_demo = bridge_demo.save_digital_glyph("demo", "a", valid_url)
     assert res_demo["ok"] is False
     assert res_demo["error"]

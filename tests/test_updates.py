@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 import json
-import re
 import sys
 import urllib.error
 import urllib.request
@@ -12,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from _i18n_helper import _extract_i18n_dictionaries
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
@@ -57,29 +57,8 @@ class _FakeOpener:
         return self._handler(req, timeout=timeout)
 
 
-def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
-    text = i18n_path.read_text(encoding="utf-8")
-    match = re.search(
-        r"const\s+DICTIONARIES\s*=\s*(\{.*?\n\});",
-        text,
-        flags=re.DOTALL,
-    )
-    assert match is not None, "DICTIONARIES nao encontrado em ui/js/i18n.js"
-    raw_obj = match.group(1)
-
-    # Normaliza chaves sem aspas (en:, es:, ru:) e virgulas finais para JSON valido
-    normalized = re.sub(
-        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
-        r'\1"\2": {',
-        raw_obj,
-        flags=re.MULTILINE,
-    )
-    normalized = re.sub(r",(\s*[}\]])", r"\1", normalized)
-    return json.loads(normalized)
-
-
 def test_version_and_initial_state(tmp_path: Path) -> None:
-    assert handwrite.__version__ == "1.0.1"
+    assert handwrite.__version__ == "1.1.0"
     bridge = HandwriteBridge(base_dir=tmp_path)
     state = bridge.get_initial_state()
     assert state["ok"] is True
@@ -110,8 +89,8 @@ def test_check_for_updates_newer_release(tmp_path: Path) -> None:
         captured["headers"] = {k.lower(): v for k, v in req.header_items()}
         return _FakeHTTPResponse(
             {
-                "tag_name": "v1.1.0",
-                "html_url": "https://github.com/MKDV13/handwrite-py/releases/tag/v1.1.0",
+                "tag_name": "v1.2.0",
+                "html_url": "https://github.com/MKDV13/handwrite-py/releases/tag/v1.2.0",
             }
         )
 
@@ -125,8 +104,8 @@ def test_check_for_updates_newer_release(tmp_path: Path) -> None:
         "ok": True,
         "has_update": True,
         "current_version": handwrite.__version__,
-        "latest_version": "1.1.0",
-        "release_url": "https://github.com/MKDV13/handwrite-py/releases/tag/v1.1.0",
+        "latest_version": "1.2.0",
+        "release_url": "https://github.com/MKDV13/handwrite-py/releases/tag/v1.2.0",
         "error": None,
     }
     assert captured["url"] == GITHUB_RELEASES_API_URL
@@ -136,7 +115,7 @@ def test_check_for_updates_newer_release(tmp_path: Path) -> None:
     assert headers["accept"] == "application/vnd.github+json"
 
 
-@pytest.mark.parametrize("tag_name", ["v1.0.1", "1.0.1", "v1.0.0", "v0.9.0", "1.0.1-beta"])
+@pytest.mark.parametrize("tag_name", ["v1.1.0", "1.1.0", "v1.0.0", "v0.9.0", "1.0.1-beta"])
 def test_check_for_updates_same_or_older_version(tmp_path: Path, tag_name: str) -> None:
     bridge = HandwriteBridge(base_dir=tmp_path)
 

@@ -6,7 +6,6 @@ import base64
 import inspect
 import io
 import json
-import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -29,7 +28,6 @@ import main as app_main  # noqa: E402
 from handwrite import bridge as bridge_mod  # noqa: E402
 from handwrite import profiles as profiles_mod  # noqa: E402
 from handwrite.bridge import (  # noqa: E402
-    DROP_MAX_FILE_BYTES,
     DROP_MAX_FILES,
     HandwriteBridge,
     _sanitize_dropped_filename,
@@ -57,7 +55,6 @@ from handwrite.profiles import (  # noqa: E402
     update_glyph_offset,
 )
 from handwrite.projects import (  # noqa: E402
-    MAX_PROJECT_FIGURES_TOTAL_BYTES,
     PDF_DOCUMENT_EMBED_MAX_BYTES,
     _normalizar_figuras,
     _normalizar_pdf_document,
@@ -227,7 +224,7 @@ def test_requirements_icone_windows_e_meipass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     reqs = (ROOT_DIR / "requirements.txt").read_text(encoding="utf-8").splitlines()
-    assert any(line.strip().lower() == "pywebview" for line in reqs)
+    assert any(line.strip().lower().startswith("pywebview>=") for line in reqs)
 
     assets_dir = tmp_path / "assets"
     assets_dir.mkdir()
@@ -432,7 +429,7 @@ def test_concorrencia_update_glyph_offset(tmp_path: Path) -> None:
 
 def test_projeto_hwpy_salva_e_resolve_id_estavel_demo(tmp_path: Path) -> None:
     demo_dir = ROOT_DIR / "assets" / "demo_profile"
-    bridge = HandwriteBridge(base_dir=ROOT_DIR)
+    bridge = HandwriteBridge(base_dir=tmp_path, resource_dir=ROOT_DIR)
     proj_path = tmp_path / "meu_teste.hwpy"
 
     res_save = bridge.save_project(
@@ -495,7 +492,7 @@ def test_extensoes_com_ponto_no_nome(tmp_path: Path) -> None:
     pdf_out, _ = _resolver_caminhos_saida(tmp_path / "Relatorio v1.2", 1)
     assert pdf_out.name == "Relatorio v1.2.pdf"
 
-    bridge = HandwriteBridge(base_dir=ROOT_DIR)
+    bridge = HandwriteBridge(base_dir=tmp_path, resource_dir=ROOT_DIR)
 
     class _DummyWin:
         def create_file_dialog(self, mode: int, **kwargs):

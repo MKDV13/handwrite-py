@@ -37,10 +37,8 @@ from handwrite import __version__
 
 from handwrite.extractor import (
     _ler_imagem_bgr,
-    detectar_fiduciais,
     extrair_glifos,
     orientar_e_detectar_omr,
-    retificar_pagina,
     validar_layout,
 )
 from handwrite.markup import (
@@ -2589,7 +2587,7 @@ class HandwriteBridge:
                 imagens_ordenadas = [
                     img_p
                     for _, img_p in sorted(
-                        zip(page_indices, oriented_paths),
+                        zip(page_indices, oriented_paths, strict=False),
                         key=lambda item: item[0],
                     )
                 ]

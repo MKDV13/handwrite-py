@@ -12,6 +12,8 @@ import pymupdf
 import pytest
 from PIL import Image
 
+from _i18n_helper import _extract_i18n_dictionaries
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
 if str(ROOT_DIR) not in sys.path:
@@ -392,14 +394,8 @@ def test_contratos_ui_e_i18n_lote5() -> None:
     assert 'data-i18n-title="regions.lineMmOverrideTitle"' in index_html
 
     # Paridade estrita de chaves e placeholders nos 5 idiomas de i18n.js
-    i18n_text = (ROOT_DIR / "ui" / "js" / "i18n.js").read_text(encoding="utf-8")
-    assert '"sheets.needLayout"' not in i18n_text
-    match = re.search(r"const\s+DICTIONARIES\s*=\s*(\{.*?\n\});", i18n_text, flags=re.DOTALL)
-    assert match is not None
-    raw_obj = match.group(1)
-    normalized = re.sub(r'^(\s*)(en|es|ru|fr)\s*:\s*\{', r'\1"\2": {', raw_obj, flags=re.MULTILINE)
-    normalized = re.sub(r",(\s*[}\]])", r"\1", normalized)
-    dicts = json.loads(normalized)
+    dicts = _extract_i18n_dictionaries(ROOT_DIR / "ui" / "js" / "i18n.js")
+    assert all("sheets.needLayout" not in dictionary for dictionary in dicts.values())
     expected_langs = ("pt-BR", "en", "es", "ru", "fr")
     assert set(dicts.keys()) == set(expected_langs)
 

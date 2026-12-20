@@ -6,19 +6,19 @@ from pathlib import Path
 
 
 def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
-    text = i18n_path.read_text(encoding="utf-8")
-    match = re.search(
-        r"const\s+DICTIONARIES\s*=\s*(\{.*?\n\});",
-        text,
-        flags=re.DOTALL,
-    )
-    assert match is not None, "DICTIONARIES nao encontrado em ui/js/i18n.js"
-    raw_obj = match.group(1)
-    normalized = re.sub(
-        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
-        r'\1"\2": {',
-        raw_obj,
-        flags=re.MULTILINE,
-    )
-    normalized = re.sub(r",(\s*[}\]])", r"\1", normalized)
-    return json.loads(normalized)
+    locales_dir = i18n_path.parent / "locales"
+    languages = ("pt-BR", "en", "es", "ru", "fr")
+    dictionaries = {}
+
+    for language in languages:
+        text = (locales_dir / f"{language}.js").read_text(encoding="utf-8")
+        match = re.search(
+            r"export\s+default\s*(\{.*\})\s*;\s*$",
+            text,
+            flags=re.DOTALL,
+        )
+        assert match is not None, f"Objeto de traduções não encontrado: {language}"
+        normalized = re.sub(r",(\s*[}\]])", r"\1", match.group(1))
+        dictionaries[language] = json.loads(normalized)
+
+    return dictionaries

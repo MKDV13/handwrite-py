@@ -685,3 +685,29 @@ def test_lote2_profiles_clonagem_ids_reservados_exclusao_e_limpeza(
     assert not hasattr(bridge_mod, "ALLOWED_RELEASE_URL_PREFIX")
     assert not hasattr(HandwriteBridge, "clear_figures")
     assert not hasattr(sheets_mod, "OMR_DATA_BITS")
+
+
+def test_lote3_limpar_texto_ia_quebras_crases_e_moeda() -> None:
+    # 1. \\[4pt], \\* e \\ normalizados ANTES de limpar \(/\)/\[/\] e \,/\;/\:/\ 
+    bruto_br = "$$a = 1 \\\\[4pt] b = 2 \\\\* c = 3 \\\\$$"
+    limpo_br = limpar_texto_ia(bruto_br, preservar_latex=False, idioma="pt")
+    assert r"\4pt]" not in limpo_br
+    assert "\\" not in limpo_br
+    assert limpo_br == "a = 1\nb = 2\nc = 3"
+
+    # 2. \$ vs \\$ (lookbehind de barras pares)
+    limpo_esc = limpar_texto_ia(r"Valor \$50 e fim \\$", preservar_latex=False, idioma="pt")
+    assert "Valor $50 e fim" in limpo_esc
+    assert "\\" not in limpo_esc
+
+    # 3. Crases preservadas dentro de LaTeX quando preservar_latex=True
+    limpo_tick = limpar_texto_ia(
+        r"Texto `cod` e $\text{\`a}$", preservar_latex=True, idioma="pt"
+    )
+    assert limpo_tick == r"Texto cod e $\text{\`a}$"
+
+    # 4. R$ nao cruza linhas em _proteger_trechos_latex
+    limpo_brl = limpar_texto_ia(
+        "R$50\n**negrito**\nR$ 80,00", preservar_latex=True, idioma="pt"
+    )
+    assert limpo_brl == "R$50\nnegrito\nR$ 80,00"

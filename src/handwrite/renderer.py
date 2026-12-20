@@ -38,6 +38,8 @@ from handwrite.latex import (
     _OPERADORES_ALTOS,
     _contem_elemento_alto,
     _eh_escapado_stream,
+    _encontrar_fechamento_delimitador,
+    _encontrar_fechamento_dolar_simples,
     _encontrar_fim_ambiente,
     _ler_colchetes_opcional,
     _ler_comando_ambiente,
@@ -51,6 +53,7 @@ from handwrite.markup import (
     apply_style_to_render_item,
     load_figure_image_from_value,
     parse_image_block_line,
+    parse_image_block_stream,
     parse_inline_spans,
     resolve_figure_in_dir,
     split_styled_runs,
@@ -565,18 +568,15 @@ def _tokenizar_styled_chars(
     """Converte uma linha de StyledChars em RenderItems preservando estilo e LaTeX."""
     if not styled_line:
         return []
-    tokens: list[RenderItem] = []
-    for run_items, run_style in split_styled_runs(styled_line):
-        if latex:
-            run_tokens = tokenizar_latex_paragrafo(run_items, bloco=bloco)
-        else:
-            run_tokens = [RenderToken(ch, ch_rgb) for ch, ch_rgb in run_items]
-        if run_style != DEFAULT_SPAN_STYLE:
-            run_tokens = [
-                apply_style_to_render_item(tok, run_style) for tok in run_tokens
-            ]
-        tokens.extend(run_tokens)
-    return tokens
+    if latex:
+        return tokenizar_latex_paragrafo(
+            [(sc.char, sc.rgb, sc.style) for sc in styled_line],
+            bloco=bloco,
+        )
+    return [
+        apply_style_to_render_item(RenderToken(sc.char, sc.rgb), sc.style)
+        for sc in styled_line
+    ]
 
 
 def _contem_latex_nivel3(itens: list[RenderItem] | tuple[RenderItem, ...]) -> bool:
@@ -611,6 +611,26 @@ def _merge_span_style(outer: SpanStyle, inner: SpanStyle) -> SpanStyle:
     )
 
 
+def _parse_inner_styled_math(inner_items: list[StyledChar]) -> list[StyledChar]:
+    """Aplica parse_inline_spans(..., latex=False) preservando o SpanStyle externo."""
+    if not inner_items:
+        return []
+    inner_plain = [(sc.char, sc.rgb) for sc in inner_items]
+    inner_parsed = parse_inline_spans(inner_plain, latex=False)
+    if len(inner_parsed) == len(inner_items) and all(
+        a.char == b.char for a, b in zip(inner_parsed, inner_items, strict=True)
+    ):
+        return [
+            StyledChar(a.char, a.rgb, _merge_span_style(b.style, a.style))
+            for a, b in zip(inner_parsed, inner_items, strict=True)
+        ]
+    outer_style = inner_items[0].style
+    return [
+        StyledChar(sc.char, sc.rgb, _merge_span_style(outer_style, sc.style))
+        for sc in inner_parsed
+    ]
+
+
 def _preparar_blocos_documento(
     texto: str | list[tuple[str, str]],
     cor_padrao: str,
@@ -626,10 +646,11 @@ def _preparar_blocos_documento(
         )
         out: list[tuple[str, Any]] = []
         inline_buf: list[tuple[str, tuple[int, int, int]]] = []
+        chunk_lines = 0
 
         def _flush_plain() -> None:
-            nonlocal inline_buf
-            if not inline_buf:
+            nonlocal inline_buf, chunk_lines
+            if chunk_lines == 0:
                 return
             styled_stream = parse_inline_spans(inline_buf, latex=False)
             linhas_styled: list[list[StyledChar]] = [[]]
@@ -639,19 +660,22 @@ def _preparar_blocos_documento(
                 else:
                     linhas_styled[-1].append(sc)
             for s_line in linhas_styled:
-                plain_line = "".join(sc.char for sc in s_line)
-                first_rgb = s_line[0].rgb if s_line else default_rgb
-                img_block = parse_image_block_line(plain_line, caption_rgb=first_rgb)
-                if img_block is not None:
-                    out.append(("image", img_block))
-                else:
-                    out.append(("paragraph", s_line))
+                out.append(("paragraph", s_line))
             inline_buf = []
+            chunk_lines = 0
 
-        for _eh_bloco, itens_bloco in raw_blocks:
-            if inline_buf:
+        for idx_blk, (_eh_bloco, itens_bloco) in enumerate(raw_blocks):
+            img_block = parse_image_block_stream(
+                itens_bloco, latex=False, default_rgb=default_rgb
+            )
+            if img_block is not None:
+                _flush_plain()
+                out.append(("image", img_block))
+                continue
+            if chunk_lines > 0 and idx_blk > 0:
                 inline_buf.append(("\n", default_rgb))
             inline_buf.extend(itens_bloco)
+            chunk_lines += 1
         _flush_plain()
         return out
 
@@ -703,45 +727,79 @@ def _preparar_blocos_documento(
                     inicio_paragrafo = False
                 raw_stream.append((ch, seg_rgb))
 
-    styled_all = parse_inline_spans(raw_stream, latex=True)
-    styled_blocks = _segmentar_stream_em_blocos(styled_all)
+    # Localiza linhas [img:...] de topo (fora de blocos LaTeX multilinhas) ANTES do
+    # parse_inline_spans externo para permitir ']' na legenda e preservar estilos nela.
+    n_raw = len(raw_stream)
+    img_ranges: list[tuple[int, int, ImageBlock]] = []
+    scan_i = 0
+    while scan_i < n_raw:
+        line_start = scan_i
+        while scan_i < n_raw and raw_stream[scan_i][0] != "\n":
+            ch_s = raw_stream[scan_i][0]
+            if not _eh_escapado_stream(raw_stream, scan_i):
+                if ch_s == "$" and scan_i + 1 < n_raw and raw_stream[scan_i + 1][0] == "$":
+                    close_dd = _encontrar_fechamento_delimitador(
+                        raw_stream, scan_i + 2, ("$", "$")
+                    )
+                    if close_dd is not None:
+                        scan_i = close_dd + 2
+                        continue
+                    scan_i += 2
+                    continue
+                if ch_s == "\\" and scan_i + 1 < n_raw and raw_stream[scan_i + 1][0] == "[":
+                    close_br = _encontrar_fechamento_delimitador(
+                        raw_stream, scan_i + 2, ("\\", "]")
+                    )
+                    if close_br is not None:
+                        scan_i = close_br + 2
+                        continue
+                    scan_i += 2
+                    continue
+                if ch_s == "\\":
+                    env_name, after_begin = _ler_comando_ambiente(
+                        raw_stream, scan_i, "begin"
+                    )
+                    if env_name in _LATEX_LEVEL3_ENVS:
+                        env_body, after_end = _encontrar_fim_ambiente(
+                            raw_stream, after_begin, env_name
+                        )
+                        if env_body is not None:
+                            scan_i = after_end
+                            continue
+            scan_i += 1
+        line_end = scan_i
+        img_block = parse_image_block_stream(
+            raw_stream[line_start:line_end], latex=True, default_rgb=default_rgb
+        )
+        if img_block is not None:
+            img_ranges.append((line_start, line_end, img_block))
+        if scan_i < n_raw and raw_stream[scan_i][0] == "\n":
+            scan_i += 1
 
     out_blocos: list[tuple[str, Any]] = []
-    for eh_bloco, s_itens in styled_blocks:
-        if eh_bloco:
-            # Permite tags inline ([hl], [u], [s], [cor]) tambem dentro de $$...$$
-            inner_plain = [(sc.char, sc.rgb) for sc in s_itens]
-            inner_parsed = parse_inline_spans(inner_plain, latex=False)
-            if len(inner_parsed) == len(s_itens) and all(
-                a.char == b.char for a, b in zip(inner_parsed, s_itens, strict=True)
-            ):
-                merged_eq = [
-                    StyledChar(
-                        a.char,
-                        a.rgb,
-                        _merge_span_style(b.style, a.style),
-                    )
-                    for a, b in zip(inner_parsed, s_itens, strict=True)
-                ]
-            else:
-                outer_style = s_itens[0].style if s_itens else DEFAULT_SPAN_STYLE
-                merged_eq = [
-                    StyledChar(
-                        sc.char,
-                        sc.rgb,
-                        _merge_span_style(outer_style, sc.style),
-                    )
-                    for sc in inner_parsed
-                ]
-            out_blocos.append(("equation", merged_eq))
-        else:
-            plain_line = "".join(sc.char for sc in s_itens)
-            first_rgb = s_itens[0].rgb if s_itens else default_rgb
-            img_block = parse_image_block_line(plain_line, caption_rgb=first_rgb)
-            if img_block is not None:
-                out_blocos.append(("image", img_block))
-            else:
-                out_blocos.append(("paragraph", s_itens))
+    if not img_ranges:
+        styled_all = parse_inline_spans(raw_stream, latex=True)
+        for eh_bloco, s_itens in _segmentar_stream_em_blocos(styled_all):
+            out_blocos.append(("equation" if eh_bloco else "paragraph", s_itens))
+        return out_blocos
+
+    chunk_start = 0
+    for img_start, img_end, img_block in img_ranges:
+        chunk_end = img_start - 1 if (img_start > chunk_start and raw_stream[img_start - 1][0] == "\n") else img_start
+        if img_start > chunk_start:
+            chunk = raw_stream[chunk_start:chunk_end]
+            styled_chunk = parse_inline_spans(chunk, latex=True)
+            for eh_bloco, s_itens in _segmentar_stream_em_blocos(styled_chunk):
+                out_blocos.append(("equation" if eh_bloco else "paragraph", s_itens))
+        out_blocos.append(("image", img_block))
+        chunk_start = img_end + 1 if (img_end < n_raw and raw_stream[img_end][0] == "\n") else img_end
+
+    if chunk_start < n_raw or (n_raw > 0 and raw_stream[-1][0] == "\n"):
+        if chunk_start < n_raw:
+            chunk = raw_stream[chunk_start:n_raw]
+            styled_chunk = parse_inline_spans(chunk, latex=True)
+            for eh_bloco, s_itens in _segmentar_stream_em_blocos(styled_chunk):
+                out_blocos.append(("equation" if eh_bloco else "paragraph", s_itens))
     return out_blocos
 
 
@@ -1162,6 +1220,7 @@ def _segmentar_stream_em_blocos(
         ch = pairs[i][0]
         if not _eh_escapado_stream(pairs, i):
             close_pos: int | None = None
+            is_unclosed_dd = False
             if ch == "$" and i + 1 < n and pairs[i + 1][0] == "$":
                 j = i + 2
                 while j + 1 < n:
@@ -1173,6 +1232,8 @@ def _segmentar_stream_em_blocos(
                         close_pos = j
                         break
                     j += 1
+                if close_pos is None:
+                    is_unclosed_dd = True
             elif ch == "\\" and i + 1 < n and pairs[i + 1][0] == "[":
                 j = i + 2
                 while j + 1 < n:
@@ -1188,6 +1249,8 @@ def _segmentar_stream_em_blocos(
             if close_pos is not None:
                 _flush_inline(antes_de_bloco=True)
                 inner_raw = stream[i + 2 : close_pos]
+                if is_styled:
+                    inner_raw = _parse_inner_styled_math(inner_raw)
                 for sub_b in _dividir_conteudo_bloco(inner_raw):
                     while sub_b and _char_at(sub_b, 0) == " ":
                         sub_b.pop(0)
@@ -1203,6 +1266,33 @@ def _segmentar_stream_em_blocos(
                     i += 1
                 continue
 
+            if is_unclosed_dd:
+                inline_buf.append(stream[i])
+                inline_buf.append(stream[i + 1])
+                i += 2
+                continue
+
+            if ch == "$":
+                inline_close = _encontrar_fechamento_dolar_simples(pairs, i)
+                if inline_close is not None:
+                    inline_buf.extend(stream[i : inline_close + 1])
+                    i = inline_close + 1
+                    continue
+
+            if ch == "\\" and i + 1 < n and pairs[i + 1][0] == "(":
+                inline_close = _encontrar_fechamento_delimitador(
+                    pairs, i + 2, ("\\", ")")
+                )
+                if inline_close is not None:
+                    inline_buf.extend(
+                        _as_space(it)
+                        if (it.char if is_styled else it[0]) in ("\n", "\t")
+                        else it
+                        for it in stream[i : inline_close + 2]
+                    )
+                    i = inline_close + 2
+                    continue
+
             if ch == "\\":
                 env_name, after_begin = _ler_comando_ambiente(pairs, i, "begin")
                 if env_name in _LATEX_LEVEL3_ENVS:
@@ -1216,6 +1306,8 @@ def _segmentar_stream_em_blocos(
                             else it
                             for it in stream[i:after_end]
                         ]
+                        if is_styled:
+                            env_slice = _parse_inner_styled_math(env_slice)
                         if env_name in ("align", "align*") or _eh_linha_isolada(
                             i, after_end
                         ):
@@ -1394,7 +1486,7 @@ def _estimar_largura_token(
         return idx_extra_w + rad_w + inner_w + max(8.0, fallback_s * 0.35) + tracking_s + 10.0 * (0.6 if is_script else 1.0)
 
     if isinstance(token, MatrixToken):
-        escala_cell = max(0.28, escala * 0.90)
+        escala_cell = max(0.10, escala * 0.90)
         space_c = space_w * (escala_cell / escala)
         fallback_c = fallback_w * (escala_cell / escala)
         tracking_c = base_tracking * (escala_cell / escala)
@@ -1418,7 +1510,7 @@ def _estimar_largura_token(
         return body_w + delim_w + max(10.0, fallback_w * 0.4) + base_tracking
 
     if isinstance(token, CasesToken):
-        escala_cell = max(0.28, escala * 0.94)
+        escala_cell = max(0.10, escala * 0.94)
         space_c = space_w * (escala_cell / escala)
         fallback_c = fallback_w * (escala_cell / escala)
         tracking_c = base_tracking * (escala_cell / escala)
@@ -2723,6 +2815,9 @@ def _renderizar_paginas_core(
         eh_bloco_ctx: bool,
         pressao_state: list[float],
         fator_variacao: float = 1.0,
+        parent_hl_rgb: tuple[int, int, int] | None = None,
+        parent_underline: bool = False,
+        parent_strikethrough: bool = False,
     ) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float]:
         """Prepara SqrtToken expansivel com glifo '√', conteudo, vinculum e ganchinho."""
         is_script = tok.modo in ("sup", "sub")
@@ -2731,6 +2826,9 @@ def _renderizar_paginas_core(
         fator_eff = escala_eff / escala
         eh_bloco_inner = eh_bloco_ctx and tok.bloco and not is_script
         fator_math = min(fator_variacao, _FATOR_ATENUACAO_LATEX)
+        p_hl = tok.highlight_rgb if tok.highlight_rgb is not None else parent_hl_rgb
+        p_ul = tok.underline or parent_underline
+        p_st = tok.strikethrough or parent_strikethrough
 
         inner_ops, inner_adv, inner_vis_w, inner_min_y, inner_max_y = _preparar_itens(
             tok.conteudo,
@@ -2738,6 +2836,9 @@ def _renderizar_paginas_core(
             eh_bloco_inner,
             pressao_state,
             fator_variacao=fator_math,
+            parent_hl_rgb=p_hl,
+            parent_underline=p_ul,
+            parent_strikethrough=p_st,
         )
         if not inner_ops:
             inner_min_y = min(inner_min_y, -cell_height_px * 0.45 * escala_eff)
@@ -2859,6 +2960,9 @@ def _renderizar_paginas_core(
                 False,
                 pressao_state,
                 fator_variacao=fator_math,
+                parent_hl_rgb=p_hl,
+                parent_underline=p_ul,
+                parent_strikethrough=p_st,
             )
             rad_x0 = max(0.0, idx_vis_w - rad_rot.width * 0.28)
 
@@ -2872,11 +2976,14 @@ def _renderizar_paginas_core(
             sqrt_ops.append((im_op, rad_x0 + inner_x0 + ix, iy))
         sqrt_ops.append((vinc_patch, rad_x0 + vinc_x0 + v_ox, vinculum_y + v_oy))
 
+        rel_baseline_eq = (
+            (0.27 * line_height_px * (escala_base / escala)) if eh_bloco_ctx else 0.0
+        )
         if tok.modo == "sup":
-            script_shift_y = -cell_height_px * 0.32 * escala_base
+            script_shift_y = rel_baseline_eq - cell_height_px * 0.32 * escala_base
             sqrt_ops = [(im_op, sx, sy + script_shift_y) for im_op, sx, sy in sqrt_ops]
         elif tok.modo == "sub":
-            script_shift_y = cell_height_px * 0.18 * escala_base
+            script_shift_y = rel_baseline_eq + cell_height_px * 0.18 * escala_base
             sqrt_ops = [(im_op, sx, sy + script_shift_y) for im_op, sx, sy in sqrt_ops]
 
         sqrt_vis_w, sqrt_min_y, sqrt_max_y = _medir_bounds_ops(
@@ -2895,6 +3002,9 @@ def _renderizar_paginas_core(
         pressao_state: list[float],
         prev_alto: bool = False,
         fator_variacao: float = 1.0,
+        parent_hl_rgb: tuple[int, int, int] | None = None,
+        parent_underline: bool = False,
+        parent_strikethrough: bool = False,
     ) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float, bool]:
         """Prepara um RenderItem (RenderToken, FractionToken, TallOpToken ou SqrtToken)."""
         fator_rel = escala_base / escala
@@ -2904,6 +3014,9 @@ def _renderizar_paginas_core(
 
         if isinstance(tok, TallOpToken):
             fator_math = min(fator_variacao, _FATOR_ATENUACAO_LATEX)
+            p_hl = tok.highlight_rgb if tok.highlight_rgb is not None else parent_hl_rgb
+            p_ul = tok.underline or parent_underline
+            p_st = tok.strikethrough or parent_strikethrough
             escala_op = escala_base * _ESCALA_OPERADOR_ALTO
             tracking_op = tracking_base * 0.65
             ops: list[tuple[Image.Image, float, float]] = []
@@ -2933,6 +3046,9 @@ def _renderizar_paginas_core(
                     False,
                     pressao_state,
                     fator_variacao=fator_math,
+                    parent_hl_rgb=p_hl,
+                    parent_underline=p_ul,
+                    parent_strikethrough=p_st,
                 )
                 sup_y = -0.14 * glyph_line_ref_px * fator_rel
                 for im_op, rx, ry in sup_ops:
@@ -2945,6 +3061,9 @@ def _renderizar_paginas_core(
                     False,
                     pressao_state,
                     fator_variacao=fator_math,
+                    parent_hl_rgb=p_hl,
+                    parent_underline=p_ul,
+                    parent_strikethrough=p_st,
                 )
                 sub_y = 0.44 * glyph_line_ref_px * fator_rel
                 for im_op, rx, ry in sub_ops:
@@ -2956,6 +3075,9 @@ def _renderizar_paginas_core(
 
         if isinstance(tok, FractionToken):
             fator_math = min(fator_variacao, _FATOR_ATENUACAO_LATEX)
+            p_hl = tok.highlight_rgb if tok.highlight_rgb is not None else parent_hl_rgb
+            p_ul = tok.underline or parent_underline
+            p_st = tok.strikethrough or parent_strikethrough
             escala_frac = escala_base * _ESCALA_FRACAO
             num_ops, _, num_vis_w, _, num_max_y = _preparar_itens(
                 tok.numerador,
@@ -2963,6 +3085,9 @@ def _renderizar_paginas_core(
                 False,
                 pressao_state,
                 fator_variacao=fator_math,
+                parent_hl_rgb=p_hl,
+                parent_underline=p_ul,
+                parent_strikethrough=p_st,
             )
             den_ops, _, den_vis_w, den_min_y, _ = _preparar_itens(
                 tok.denominador,
@@ -2970,6 +3095,9 @@ def _renderizar_paginas_core(
                 False,
                 pressao_state,
                 fator_variacao=fator_math,
+                parent_hl_rgb=p_hl,
+                parent_underline=p_ul,
+                parent_strikethrough=p_st,
             )
             pad_bar = max(6.0, fallback_base * 0.20)
             frac_w = max(num_vis_w, den_vis_w, fallback_base * 0.9) + 2.0 * pad_bar
@@ -3004,19 +3132,25 @@ def _renderizar_paginas_core(
                 eh_bloco_ctx,
                 pressao_state,
                 fator_variacao=fator_variacao,
+                parent_hl_rgb=parent_hl_rgb,
+                parent_underline=parent_underline,
+                parent_strikethrough=parent_strikethrough,
             )
             return s_ops, s_adv, s_vis_w, s_min_y, s_max_y, True
 
         if isinstance(tok, (MatrixToken, CasesToken, AlignedToken)):
             fator_math = min(fator_variacao, _FATOR_ATENUACAO_LATEX)
+            p_hl = tok.highlight_rgb if tok.highlight_rgb is not None else parent_hl_rgb
+            p_ul = tok.underline or parent_underline
+            p_st = tok.strikethrough or parent_strikethrough
             is_matrix = isinstance(tok, MatrixToken)
             is_cases = isinstance(tok, CasesToken)
             is_aligned = isinstance(tok, AlignedToken)
 
             escala_cell = (
-                max(0.28, escala_base * 0.90)
+                max(0.10, escala_base * 0.90)
                 if is_matrix
-                else (max(0.28, escala_base * 0.94) if is_cases else escala_base)
+                else (max(0.10, escala_base * 0.94) if is_cases else escala_base)
             )
             fator_cell = escala_cell / escala
             fallback_cell = fallback_w * fator_cell
@@ -3045,6 +3179,9 @@ def _renderizar_paginas_core(
                             True,
                             pressao_state,
                             fator_variacao=fator_math,
+                            parent_hl_rgb=p_hl,
+                            parent_underline=p_ul,
+                            parent_strikethrough=p_st,
                         )
                     else:
                         c_ops, c_adv, c_min_y, c_max_y = [], 0.0, 0.0, 0.0
@@ -3190,6 +3327,9 @@ def _renderizar_paginas_core(
 
         if isinstance(tok, BoxedToken):
             fator_math = min(fator_variacao, _FATOR_ATENUACAO_LATEX)
+            p_hl = tok.highlight_rgb if tok.highlight_rgb is not None else parent_hl_rgb
+            p_ul = tok.underline or parent_underline
+            p_st = tok.strikethrough or parent_strikethrough
             eh_bloco_inner = eh_bloco_ctx or tok.bloco
             if tok.conteudo:
                 inner_ops, inner_adv, inner_vis_w, inner_min_y, inner_max_y = (
@@ -3199,6 +3339,9 @@ def _renderizar_paginas_core(
                         eh_bloco_inner,
                         pressao_state,
                         fator_variacao=fator_math,
+                        parent_hl_rgb=p_hl,
+                        parent_underline=p_ul,
+                        parent_strikethrough=p_st,
                     )
                 )
             else:
@@ -3322,9 +3465,15 @@ def _renderizar_paginas_core(
         eh_bloco_ctx: bool,
         pressao_state: list[float],
         fator_variacao: float = 1.0,
+        parent_hl_rgb: tuple[int, int, int] | None = None,
+        parent_underline: bool = False,
+        parent_strikethrough: bool = False,
     ) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float]:
         """Prepara sequencia de RenderItems relativos a x=0, y=0."""
         ops: list[tuple[Image.Image, float, float]] = []
+        sub_meta: list[
+            tuple[RenderItem, float, float, list[tuple[Image.Image, float, float]]]
+        ] = []
         cursor = 0.0
         min_y = 0.0
         max_y = 0.0
@@ -3340,7 +3489,11 @@ def _renderizar_paginas_core(
                 pressao_state,
                 prev_alto=prev_alto,
                 fator_variacao=fator_variacao,
+                parent_hl_rgb=parent_hl_rgb,
+                parent_underline=parent_underline,
+                parent_strikethrough=parent_strikethrough,
             )
+            sub_meta.append((tok, cursor, adv, i_ops))
             for im_op, rx, ry in i_ops:
                 px_x = cursor + rx
                 ops.append((im_op, px_x, ry))
@@ -3356,6 +3509,107 @@ def _renderizar_paginas_core(
             prev_alto = eh_alto
 
         visual_w = max_ink_x if tem_ink else cursor
+
+        has_inner_deco = any(
+            (
+                getattr(t, "highlight_rgb", None) is not None
+                and getattr(t, "highlight_rgb", None) != parent_hl_rgb
+            )
+            or (bool(getattr(t, "underline", False)) and not parent_underline)
+            or (bool(getattr(t, "strikethrough", False)) and not parent_strikethrough)
+            for t, _, _, _ in sub_meta
+        )
+        if has_inner_deco:
+            fator_rel_d = escala_base / escala
+            base_y_deco = (0.27 * line_height_px * fator_rel_d) if eh_bloco_ctx else 0.0
+            hl_ops_sub: list[tuple[Image.Image, float, float]] = []
+            hl_runs_sub = _render_decorations_runs(
+                sub_meta,
+                lambda t: (
+                    getattr(t, "highlight_rgb", None) is not None
+                    and getattr(t, "highlight_rgb", None) != parent_hl_rgb
+                ),
+                lambda t: getattr(t, "highlight_rgb", None),
+            )
+            for hl_rgb, hx0, hx1, h_min_y, h_max_y in hl_runs_sub:
+                if hl_rgb is None or hx1 <= hx0:
+                    continue
+                band_top = min(
+                    h_min_y - 2.0 * dpi_scale,
+                    base_y_deco - cell_height_px * 0.44 * escala_base,
+                )
+                band_bot = max(
+                    h_max_y + 1.0 * dpi_scale,
+                    base_y_deco + cell_height_px * 0.08 * escala_base,
+                )
+                band_h = max(14.0, band_bot - band_top)
+                rgb_u8, alpha_u8, h_ox, h_oy = _criar_patch_marca_texto(
+                    hx1 - hx0,
+                    band_h,
+                    hl_rgb,
+                    escala_base,
+                    rng,
+                    ritmo_humano=ritmo_humano,
+                )
+                hl_rgba = np.empty((rgb_u8.shape[0], rgb_u8.shape[1], 4), dtype=np.uint8)
+                hl_rgba[:, :, :3] = rgb_u8
+                hl_rgba[:, :, 3] = alpha_u8
+                hl_ops_sub.append(
+                    (Image.fromarray(hl_rgba, mode="RGBA"), hx0 + h_ox, band_top + h_oy)
+                )
+
+            fg_ops_sub: list[tuple[Image.Image, float, float]] = []
+            if not parent_underline:
+                ul_runs_sub = _render_decorations_runs(
+                    sub_meta,
+                    lambda t: bool(getattr(t, "underline", False)),
+                    lambda t: t.rgb,
+                )
+                ul_offset_y = base_y_deco + max(
+                    4.0 * dpi_scale, cell_height_px * 0.09 * escala_base
+                )
+                for u_rgb, ux0, ux1, _, _ in ul_runs_sub:
+                    if ux1 <= ux0:
+                        continue
+                    u_patch, u_ox, u_oy = _criar_patch_sublinhado(
+                        ux1 - ux0,
+                        u_rgb,
+                        escala_base,
+                        rng,
+                        ritmo_humano=ritmo_humano,
+                    )
+                    fg_ops_sub.append((u_patch, ux0 + u_ox, ul_offset_y + u_oy))
+
+            if not parent_strikethrough:
+                st_runs_sub = _render_decorations_runs(
+                    sub_meta,
+                    lambda t: bool(getattr(t, "strikethrough", False)),
+                    lambda t: t.rgb,
+                )
+                for s_rgb, sx0, sx1, s_min_y, _ in st_runs_sub:
+                    if sx1 <= sx0:
+                        continue
+                    st_offset_y = base_y_deco - max(
+                        3.0 * dpi_scale,
+                        min(
+                            max(0.0, base_y_deco - s_min_y) * 0.35
+                            if s_min_y < base_y_deco - 2.0
+                            else cell_height_px * 0.13 * escala_base,
+                            cell_height_px * 0.20 * escala_base,
+                        ),
+                    )
+                    s_patch, s_ox, s_oy = _criar_patch_rasura(
+                        sx1 - sx0,
+                        s_rgb,
+                        escala_base,
+                        rng,
+                        ritmo_humano=ritmo_humano,
+                    )
+                    fg_ops_sub.append((s_patch, sx0 + s_ox, st_offset_y + s_oy))
+
+            if hl_ops_sub or fg_ops_sub:
+                ops = hl_ops_sub + ops + fg_ops_sub
+
         return ops, cursor, visual_w, min_y, max_y
 
     def _desenhar_ops(
@@ -3717,7 +3971,11 @@ def _renderizar_paginas_core(
 
             try:
                 page_bottom_limit = can_h - margin_bottom_px + line_height_px * 0.15
-                caption_reserve = (line_height_px * 1.15) if img_block.caption else 0.0
+                caption_reserve = (
+                    (line_height_px * 1.15)
+                    if (img_block.caption or img_block.caption_styled)
+                    else 0.0
+                )
                 top_of_page_y = start_baseline_y - line_height_px * 0.75
                 max_fig_w = max(40.0, usable_w * img_block.width_ratio)
                 max_fig_h = max(
@@ -3801,13 +4059,17 @@ def _renderizar_paginas_core(
                 while baseline_y - line_height_px * 0.55 < target_next_y:
                     baseline_y += line_height_px
 
-            if img_block.caption:
-                cap_stream = [(ch, img_block.caption_rgb) for ch in img_block.caption]
-                cap_styled = parse_inline_spans(cap_stream, latex=latex)
+            if img_block.caption or img_block.caption_styled:
+                if img_block.caption_styled:
+                    cap_styled = list(img_block.caption_styled)
+                else:
+                    assert img_block.caption is not None
+                    cap_stream = [(ch, img_block.caption_rgb) for ch in img_block.caption]
+                    cap_styled = parse_inline_spans(cap_stream, latex=latex)
                 cap_tokens = _tokenizar_styled_chars(
                     cap_styled, bloco=False, latex=latex
                 )
-                cap_escala = max(0.25, escala * 0.85)
+                cap_escala = max(0.10, escala * 0.85)
                 if baselines_custom is not None:
                     if linha_idx < len(baselines_custom):
                         cap_base_y = baselines_custom[linha_idx]

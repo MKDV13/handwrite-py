@@ -1667,3 +1667,38 @@ def test_folha_guia_idiomas_en_es_ru_e_extracao(tmp_path: Path) -> None:
         for ch in chars_sub:
             assert ch in meta_sub["glifos"]
             assert len(meta_sub["glifos"][ch]) == 2
+
+
+def test_lote3_latex_edge_cases_vec_left_right_e_arg_vazio() -> None:
+    rgb = (0, 0, 0)
+
+    # \vec{v_0}: subscrito '0' nao herda segunda seta de vetor
+    toks_vec = tokenizar_latex_paragrafo([(c, rgb) for c in r"\vec{v_0}"], bloco=True)
+    r_vec = [t for t in toks_vec if isinstance(t, RenderToken)]
+    assert len(r_vec) == 2
+    assert r_vec[0].char == "v" and r_vec[0].vetor is True
+    assert r_vec[1].char == "0" and r_vec[1].modo == "sub" and r_vec[1].vetor is False
+
+    # \left\langle x \right\rangle e \left\Vert x \right\Vert em modo inline
+    toks_ang = tokenizar_latex_paragrafo(
+        [(c, rgb) for c in r"$\left\langle x \right\rangle$"], bloco=False
+    )
+    txt_ang = "".join(t.char for t in toks_ang if isinstance(t, RenderToken))
+    assert txt_ang == "< x >"
+    assert "langle" not in txt_ang and "rangle" not in txt_ang
+
+    toks_vert = tokenizar_latex_paragrafo(
+        [(c, rgb) for c in r"$\left\Vert x \right\Vert$"], bloco=False
+    )
+    txt_vert = "".join(t.char for t in toks_vert if isinstance(t, RenderToken))
+    assert txt_vert == "| x |"
+    assert "Vert" not in txt_vert
+
+    # \text{}, \vec{} e \mathbb{} em prosa (in_math=False) nao emitem '{}' literal
+    for cmd_vazio in (r"\text{}", r"\vec{}", r"\mathbb{}"):
+        toks_v = tokenizar_latex_paragrafo(
+            [(c, rgb) for c in f"a {cmd_vazio} b"], bloco=False
+        )
+        txt_v = "".join(t.char for t in toks_v if isinstance(t, RenderToken))
+        assert "{" not in txt_v and "}" not in txt_v
+        assert txt_v == "a  b"

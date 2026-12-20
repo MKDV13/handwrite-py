@@ -553,3 +553,142 @@ def test_paridade_i18n_e_contratos_ui_nivel3() -> None:
     app_js = (ROOT_DIR / "ui" / "js" / "app.js").read_text(encoding="utf-8")
     assert "Promise.all" not in app_js
     assert "select-latex-snippet" in app_js
+
+
+def test_lote3_tags_inline_em_blocos_latex_e_edge_cases(tmp_path: Path) -> None:
+    from handwrite.renderer import _preparar_blocos_documento, _tokenizar_styled_chars
+
+    hl_amarelo = (255, 241, 118)
+
+    # 1. Tags inline dentro de \frac, \sqrt, matrizes, align/align*, \left...\right e multilinhas \\
+    blocos_frac = _preparar_blocos_documento(r"$$\frac{[hl]a[/hl]}{b}$$", "#141414", latex=True)
+    assert len(blocos_frac) == 1 and blocos_frac[0][0] == "equation"
+    toks_frac = _tokenizar_styled_chars(blocos_frac[0][1], bloco=True, latex=True)
+    assert len(toks_frac) == 1 and isinstance(toks_frac[0], FractionToken)
+    assert toks_frac[0].numerador[0].highlight_rgb == hl_amarelo
+    assert toks_frac[0].denominador[0].highlight_rgb is None
+
+    blocos_sqrt = _preparar_blocos_documento(r"$$\sqrt{[hl]x+1[/hl]}$$", "#141414", latex=True)
+    toks_sqrt = _tokenizar_styled_chars(blocos_sqrt[0][1], bloco=True, latex=True)
+    assert len(toks_sqrt) == 1 and isinstance(toks_sqrt[0], SqrtToken)
+    assert all(t.highlight_rgb == hl_amarelo for t in toks_sqrt[0].conteudo)
+
+    for env in ("pmatrix", "bmatrix", "vmatrix", "Bmatrix", "matrix"):
+        expr = rf"$$\begin{{{env}}}[hl]1[/hl] & 2 \\ 3 & 4\end{{{env}}}$$"
+        bl = _preparar_blocos_documento(expr, "#141414", latex=True)
+        assert len(bl) == 1 and bl[0][0] == "equation"
+        toks = _tokenizar_styled_chars(bl[0][1], bloco=True, latex=True)
+        assert len(toks) == 1 and isinstance(toks[0], MatrixToken)
+        assert toks[0].ambiente == env
+        assert toks[0].linhas[0][0][0].highlight_rgb == hl_amarelo
+        assert toks[0].linhas[0][1][0].highlight_rgb is None
+
+    for env in ("align", "align*"):
+        expr = rf"$$\begin{{{env}}}[hl]x[/hl] &= 1 \\ y &= 2\end{{{env}}}$$"
+        bl = _preparar_blocos_documento(expr, "#141414", latex=True)
+        assert len(bl) == 1 and bl[0][0] == "equation"
+        toks = _tokenizar_styled_chars(bl[0][1], bloco=True, latex=True)
+        assert len(toks) == 1 and isinstance(toks[0], AlignedToken)
+        assert toks[0].ambiente == env
+        assert toks[0].linhas[0][0][0].highlight_rgb == hl_amarelo
+        assert toks[0].linhas[1][0][0].highlight_rgb is None
+
+    blocos_lr = _preparar_blocos_documento(
+        r"$$\left([hl]\frac{a}{b}[/hl]\right)$$", "#141414", latex=True
+    )
+    toks_lr = _tokenizar_styled_chars(blocos_lr[0][1], bloco=True, latex=True)
+    assert len(toks_lr) == 3
+    assert isinstance(toks_lr[0], RenderToken) and toks_lr[0].char == "\uE001"
+    assert toks_lr[0].highlight_rgb is None
+    assert isinstance(toks_lr[1], FractionToken) and toks_lr[1].highlight_rgb == hl_amarelo
+    assert isinstance(toks_lr[2], RenderToken) and toks_lr[2].char == "\uE002"
+    assert toks_lr[2].highlight_rgb is None
+
+    # Multilinhas com \\ fora de ambiente: tags parseadas ANTES do split (sem [hl]/[/hl] literais)
+    blocos_ml = _preparar_blocos_documento(
+        r"$$[hl]a = 1 \\ b = 2[/hl]$$", "#141414", latex=True
+    )
+    assert len(blocos_ml) == 2 and all(k == "equation" for k, _ in blocos_ml)
+    for _, s_items in blocos_ml:
+        txt = "".join(sc.char for sc in s_items)
+        assert "[hl]" not in txt and "[/hl]" not in txt
+        assert all(sc.style.highlight_rgb == hl_amarelo for sc in s_items)
+
+    # Renderiza marca-texto interno em \frac e \sqrt
+    glifos_dir = _criar_glifos_teste(
+        tmp_path / "g_lote3",
+        chars="abcdefghijklmnopqrstuvwxyz0123456789=-+()/[]{}|√",
+    )
+    p_hl, _ = renderizar_paginas(
+        texto=r"$$\frac{[hl]a[/hl]}{b}$$",
+        glifos_dir=glifos_dir,
+        pauta=False,
+        escala=0.65,
+        seed=3,
+        ritmo_humano=False,
+        modo_escaneado=False,
+    )
+    arr_hl = np.asarray(p_hl[0].convert("RGB"), dtype=np.int16)
+    hl_mask = (arr_hl[:, :, 0] > 215) & (arr_hl[:, :, 1] > 200) & (arr_hl[:, :, 2] < 185)
+    assert int(np.count_nonzero(hl_mask)) > 150
+
+    # 2. SqrtToken em sup/sub de bloco (2^{\sqrt{x}} e 2_{\sqrt{x}}) respeita rel_baseline_eq
+    p_sup, _ = renderizar_paginas(
+        texto=r"$$2^{\sqrt{x}}$$",
+        glifos_dir=glifos_dir,
+        pauta=False,
+        escala=0.65,
+        seed=3,
+        ritmo_humano=False,
+        modo_escaneado=False,
+    )
+    p_sub, _ = renderizar_paginas(
+        texto=r"$$2_{\sqrt{x}}$$",
+        glifos_dir=glifos_dir,
+        pauta=False,
+        escala=0.65,
+        seed=3,
+        ritmo_humano=False,
+        modo_escaneado=False,
+    )
+    ys_sup = np.where(_mascara_tinta(p_sup[0]).any(axis=1))[0]
+    ys_sub = np.where(_mascara_tinta(p_sub[0]).any(axis=1))[0]
+    assert int(ys_sup.min()) < int(ys_sub.min())
+    assert int(ys_sup.max()) < int(ys_sub.max())
+
+    # 3. Escala baixa (0.20) nao infla matriz acima do texto normal
+    p_txt_low, _ = renderizar_paginas(
+        texto="1",
+        glifos_dir=glifos_dir,
+        pauta=False,
+        escala=0.20,
+        seed=1,
+        ritmo_humano=False,
+        modo_escaneado=False,
+    )
+    p_mat_low, _ = renderizar_paginas(
+        texto=r"$$\begin{matrix} 1 \end{matrix}$$",
+        glifos_dir=glifos_dir,
+        pauta=False,
+        escala=0.20,
+        seed=1,
+        ritmo_humano=False,
+        modo_escaneado=False,
+    )
+    ys_t = np.where(_mascara_tinta(p_txt_low[0]).any(axis=1))[0]
+    ys_m = np.where(_mascara_tinta(p_mat_low[0]).any(axis=1))[0]
+    assert int(ys_m.max() - ys_m.min()) <= int(ys_t.max() - ys_t.min()) + 2
+
+    # 4. align/align* dentro de $...$ ou \(...\) nao e promovido a bloco separado
+    blocos_in_d = _normalizar_segmentos_em_blocos(
+        r"Texto $\begin{align*}a &= 1 \\ b &= 2\end{align*}$ fim",
+        "#141414",
+        latex=True,
+    )
+    assert len(blocos_in_d) == 1 and blocos_in_d[0][0] is False
+    blocos_in_p = _normalizar_segmentos_em_blocos(
+        r"Texto \(\begin{align}a &= 1 \\ b &= 2\end{align}\) fim",
+        "#141414",
+        latex=True,
+    )
+    assert len(blocos_in_p) == 1 and blocos_in_p[0][0] is False

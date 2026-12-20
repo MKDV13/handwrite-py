@@ -270,6 +270,38 @@ def _eh_escapado_texto(texto: str, idx: int) -> bool:
     return (barras % 2) == 1
 
 
+def _eh_dolar_moeda_brl_texto(texto: str, pos: int) -> bool:
+    """Retorna True se '$' em pos for parte de moeda 'R$' (ex.: R$50, R$ 50,00)."""
+    n = len(texto)
+    if pos < 1 or pos >= n or texto[pos] != "$":
+        return False
+    if texto[pos - 1] != "R":
+        return False
+    if pos >= 2 and (texto[pos - 2].isalnum() or texto[pos - 2] in ("_", "\\", "$")):
+        return False
+    if pos + 1 >= n:
+        return False
+    nxt = texto[pos + 1]
+    return nxt.isdigit() or nxt in (" ", "\t")
+
+
+def _eh_fechamento_dolar_moeda_brl_texto(texto: str, open_pos: int, pos: int) -> bool:
+    """Retorna True se '$' em pos for 'R$ <digito>' no meio de um trecho iniciado por '$'."""
+    n = len(texto)
+    if pos - 1 <= open_pos or pos >= n or texto[pos] != "$":
+        return False
+    if texto[pos - 1] != "R":
+        return False
+    if pos >= 2 and (texto[pos - 2].isalnum() or texto[pos - 2] in ("_", "\\", "$")):
+        return False
+    k = pos + 1
+    if k >= n or texto[k] not in (" ", "\t"):
+        return False
+    while k < n and texto[k] in (" ", "\t"):
+        k += 1
+    return k < n and texto[k].isdigit()
+
+
 _LEVEL3_ENV_NAMES: frozenset[str] = frozenset(
     {
         "pmatrix",
@@ -375,17 +407,26 @@ def _proteger_trechos_latex(texto: str) -> tuple[str, list[str]]:
                     _push(texto[i : close_pos + 2])
                     i = close_pos + 2
                     continue
-                out.append("$")
-                i += 1
+                out.append("$$")
+                i += 2
                 continue
 
-            if i + 1 < n and texto[i + 1] not in ("$", " ", "\t", "\n"):
+            if (
+                i + 1 < n
+                and texto[i + 1] not in ("$", " ", "\t", "\n")
+                and not _eh_dolar_moeda_brl_texto(texto, i)
+            ):
                 j = i + 1
                 close_pos = None
                 while j < n:
+                    if texto[j] == "\n":
+                        break
                     if texto[j] == "$" and not _eh_escapado_texto(texto, j):
                         if j + 1 < n and texto[j + 1] == "$":
                             j += 2
+                            continue
+                        if _eh_fechamento_dolar_moeda_brl_texto(texto, i, j):
+                            j += 1
                             continue
                         if texto[j - 1] not in (" ", "\t", "\n") and not (
                             j + 1 < n and texto[j + 1].isdigit()
@@ -480,15 +521,17 @@ def limpar_texto_ia(
     """Higieniza formatacao Markdown, comandos LaTeX (opcional) e caracteres raros."""
     texto = texto.replace("\r\n", "\n").replace("\r", "\n")
 
-    # Remove delimitadores de blocos de codigo Markdown (``` e ```lang) e crases
+    # Remove delimitadores de blocos de codigo Markdown (``` e ```lang)
     texto = re.sub(
         r"^[ \t]*```[a-zA-Z0-9_+-]*[ \t]*\n?", "", texto, flags=re.MULTILINE
     )
-    texto = texto.replace("`", "")
 
     latex_placeholders: list[str] = []
     if preservar_latex:
         texto, latex_placeholders = _proteger_trechos_latex(texto)
+
+    # Remove crases de codigo inline fora de LaTeX (preservando \`a dentro de LaTeX)
+    texto = texto.replace("`", "")
 
     texto, tag_placeholders = _proteger_tags_caderno(texto)
 
@@ -496,9 +539,12 @@ def limpar_texto_ia(
     texto = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", texto)
 
     if not preservar_latex:
-        # Protege R$ e \$ antes de remover delimitadores matematicos
+        # Protege R$ e \$ (apenas numero par de barras antes) antes de limpar delimitadores
         texto = re.sub(r"(?<![A-Za-z$])R\$", "\uE0F0BRL\uE0F1", texto)
-        texto = texto.replace(r"\$", "\uE0F0ESD\uE0F1")
+        texto = re.sub(r"(?<!\\)((?:\\\\)*)\\\$", "\\1\uE0F0ESD\uE0F1", texto)
+
+        # Normaliza quebras LaTeX (\\, \\*, \\[4pt]) ANTES de remover \(/\)/\[/\] e \,/\;/\:/\ 
+        texto = re.sub(r"[ \t]*\\\\\*?(?:\[[^\]]*\])?[ \t]*\n?", "\n", texto)
 
         # Limpa delimitadores e comandos LaTeX comuns mantendo o conteudo legivel
         texto = re.sub(r"\\[\(\)\[\]]", "", texto)

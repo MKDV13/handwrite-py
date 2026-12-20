@@ -7,6 +7,7 @@ import binascii
 import io
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -146,6 +147,7 @@ class ImageBlock:
     width_ratio: float = FIGURE_WIDTH_DEFAULT
     caption: str | None = None
     caption_rgb: tuple[int, int, int] = (20, 20, 20)
+    caption_styled: tuple[StyledChar, ...] | None = None
 
 
 def is_safe_figure_id(raw_id: str) -> bool:
@@ -332,29 +334,126 @@ def _parse_width_ratio(raw_val: str) -> float:
     return max(FIGURE_WIDTH_MIN, min(FIGURE_WIDTH_MAX, ratio))
 
 
+def _find_balanced_image_body_bounds(chars: Sequence[str]) -> tuple[int, int] | None:
+    """Localiza o corpo interno de [img:...] respeitando colchetes balanceados."""
+    n = len(chars)
+    start = 0
+    while start < n and chars[start] in (" ", "\t", "\r"):
+        start += 1
+    end = n
+    while end > start and chars[end - 1] in (" ", "\t", "\r"):
+        end -= 1
+    if end - start <= 6:
+        return None
+    if "".join(chars[start : start + 5]).lower() != "[img:":
+        return None
+    if chars[end - 1] != "]":
+        return None
+
+    depth = 0
+    k = start
+    while k < end:
+        ch = chars[k]
+        if ch == "\\" and k + 1 < end and chars[k + 1] in ("\\", "[", "]"):
+            k += 2
+            continue
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth < 0:
+                return None
+            if depth == 0 and k != end - 1:
+                return None
+        k += 1
+
+    if depth != 0:
+        return None
+    return start + 5, end - 1
+
+
+def _split_image_parts_stream(
+    body_stream: list[tuple[str, tuple[int, int, int]]],
+    *,
+    latex: bool = True,
+) -> list[list[tuple[str, tuple[int, int, int]]]]:
+    """Divide o corpo de [img:...] por '|' apenas no nivel raiz (fora de [] e $...$)."""
+    parts: list[list[tuple[str, tuple[int, int, int]]]] = [[]]
+    depth_br = 0
+    n = len(body_stream)
+    k = 0
+    while k < n:
+        if latex and body_stream[k][0] == "$" and not _eh_escapado_stream(body_stream, k):
+            if k + 1 < n and body_stream[k + 1][0] == "$":
+                close_dd = _encontrar_fechamento_delimitador(body_stream, k + 2, ("$", "$"))
+                if close_dd is not None:
+                    parts[-1].extend(body_stream[k : close_dd + 2])
+                    k = close_dd + 2
+                    continue
+                parts[-1].append(body_stream[k])
+                parts[-1].append(body_stream[k + 1])
+                k += 2
+                continue
+            close_s = _encontrar_fechamento_dolar_simples(body_stream, k)
+            if close_s is not None:
+                parts[-1].extend(body_stream[k : close_s + 1])
+                k = close_s + 1
+                continue
+
+        ch = body_stream[k][0]
+        if ch == "\\" and k + 1 < n and body_stream[k + 1][0] in ("\\", "[", "]", "|"):
+            parts[-1].append(body_stream[k])
+            parts[-1].append(body_stream[k + 1])
+            k += 2
+            continue
+        if ch == "[":
+            depth_br += 1
+        elif ch == "]" and depth_br > 0:
+            depth_br -= 1
+        elif ch == "|" and depth_br == 0:
+            parts.append([])
+            k += 1
+            continue
+        parts[-1].append(body_stream[k])
+        k += 1
+    return parts
+
+
+def _strip_pair_stream(
+    items: list[tuple[str, tuple[int, int, int]]],
+) -> list[tuple[str, tuple[int, int, int]]]:
+    ini = 0
+    fim = len(items)
+    while ini < fim and items[ini][0] in (" ", "\t", "\r"):
+        ini += 1
+    while fim > ini and items[fim - 1][0] in (" ", "\t", "\r"):
+        fim -= 1
+    return items[ini:fim]
+
+
 def parse_image_block_line(
     line_text: str,
     caption_rgb: tuple[int, int, int] = (20, 20, 20),
 ) -> ImageBlock | None:
     """Interpreta uma linha dedicada [img:ID|largura=75%|legenda=...]."""
-    stripped = line_text.strip()
-    match = _IMAGE_BLOCK_LINE_RE.match(stripped)
-    if not match:
+    bounds = _find_balanced_image_body_bounds(line_text)
+    if bounds is None:
         return None
-    body = match.group(1)
-    parts = body.split("|")
-    image_id = parts[0].strip()
+    body_start, body_end = bounds
+    body_stream = [(ch, caption_rgb) for ch in line_text[body_start:body_end]]
+    parts = _split_image_parts_stream(body_stream, latex=True)
+    image_id = "".join(ch for ch, _ in parts[0]).strip()
     if not image_id:
         return None
 
     width_ratio = FIGURE_WIDTH_DEFAULT
     caption: str | None = None
     for part in parts[1:]:
-        if "=" not in part:
+        eq_idx = next((idx for idx, (ch, _) in enumerate(part) if ch == "="), None)
+        if eq_idx is None:
             continue
-        key, val = part.split("=", 1)
-        key_norm = key.strip().lower()
-        val_clean = val.strip()
+        key_norm = "".join(ch for ch, _ in part[:eq_idx]).strip().lower()
+        val_clean = "".join(ch for ch, _ in part[eq_idx + 1 :]).strip()
         if key_norm in ("largura", "width"):
             width_ratio = _parse_width_ratio(val_clean)
         elif key_norm in ("legenda", "caption"):
@@ -365,6 +464,56 @@ def parse_image_block_line(
         width_ratio=width_ratio,
         caption=caption,
         caption_rgb=caption_rgb,
+    )
+
+
+def parse_image_block_stream(
+    line_stream: list[tuple[str, tuple[int, int, int]]],
+    *,
+    latex: bool = True,
+    default_rgb: tuple[int, int, int] = (20, 20, 20),
+) -> ImageBlock | None:
+    """Interpreta [img:...] a partir de stream (char, rgb), preservando estilos na legenda."""
+    bounds = _find_balanced_image_body_bounds([ch for ch, _ in line_stream])
+    if bounds is None:
+        return None
+    body_start, body_end = bounds
+    body_stream = line_stream[body_start:body_end]
+    parts = _split_image_parts_stream(body_stream, latex=latex)
+    image_id = "".join(ch for ch, _ in parts[0]).strip()
+    if not image_id:
+        return None
+
+    width_ratio = FIGURE_WIDTH_DEFAULT
+    caption: str | None = None
+    caption_styled: tuple[StyledChar, ...] | None = None
+    caption_rgb = line_stream[0][1] if line_stream else default_rgb
+
+    for part in parts[1:]:
+        eq_idx = next((idx for idx, (ch, _) in enumerate(part) if ch == "="), None)
+        if eq_idx is None:
+            continue
+        key_norm = "".join(ch for ch, _ in part[:eq_idx]).strip().lower()
+        val_stream = _strip_pair_stream(part[eq_idx + 1 :])
+        if key_norm in ("largura", "width"):
+            width_ratio = _parse_width_ratio("".join(ch for ch, _ in val_stream))
+        elif key_norm in ("legenda", "caption"):
+            if val_stream:
+                caption_rgb = val_stream[0][1]
+                cap_parsed = parse_inline_spans(val_stream, latex=latex)
+                caption_styled = tuple(cap_parsed) if cap_parsed else None
+                cap_text = "".join(sc.char for sc in cap_parsed)
+                caption = cap_text if cap_text else None
+            else:
+                caption = None
+                caption_styled = None
+
+    return ImageBlock(
+        image_id=image_id,
+        width_ratio=width_ratio,
+        caption=caption,
+        caption_rgb=caption_rgb,
+        caption_styled=caption_styled,
     )
 
 
@@ -446,6 +595,119 @@ def _latex_span_end(
     return None
 
 
+def _resolve_open_tag_value(kind: str, arg: str | None) -> tuple[bool, Any]:
+    """Valida e resolve o valor de uma tag de abertura (cor/hl/u/s)."""
+    if kind == "cor":
+        resolved = parse_named_or_hex_color(arg or "", PEN_COLOR_ALIASES)
+        if resolved is None:
+            return False, None
+        return True, resolved
+    if kind == "hl":
+        if arg is None or not arg.strip():
+            return True, _hex_to_rgb(DEFAULT_HIGHLIGHT_HEX)
+        resolved = parse_named_or_hex_color(arg, HIGHLIGHT_COLOR_ALIASES)
+        if resolved is None:
+            return False, None
+        return True, resolved
+    return True, True
+
+
+def _preindex_inline_spans(
+    stream: list[tuple[str, tuple[int, int, int]]],
+    *,
+    latex: bool,
+) -> tuple[dict[int, tuple[str, str, Any, int]], dict[int, int], set[int]]:
+    """Pre-indexa em passagem O(N) pares de tags inline, trechos LaTeX e '$$' abertos."""
+    matched_tags: dict[int, tuple[str, str, Any, int]] = {}
+    latex_spans: dict[int, int] = {}
+    unclosed_dd: set[int] = set()
+    open_stacks: dict[str, list[tuple[int, Any, int]]] = {}
+
+    no_dd_close = False
+    no_paren_close = False
+    no_bracket_close = False
+
+    n = len(stream)
+    i = 0
+    while i < n:
+        if latex and not _eh_escapado_stream(stream, i):
+            ch = stream[i][0]
+            if ch == "$":
+                if i + 1 < n and stream[i + 1][0] == "$":
+                    if not no_dd_close:
+                        close_pos = _encontrar_fechamento_delimitador(
+                            stream, i + 2, ("$", "$")
+                        )
+                        if close_pos is not None:
+                            latex_spans[i] = close_pos + 2
+                            i = close_pos + 2
+                            continue
+                        no_dd_close = True
+                    unclosed_dd.add(i)
+                    i += 2
+                    continue
+                close_pos = _encontrar_fechamento_dolar_simples(stream, i)
+                if close_pos is not None:
+                    latex_spans[i] = close_pos + 1
+                    i = close_pos + 1
+                    continue
+            elif ch == "\\" and i + 1 < n:
+                nxt = stream[i + 1][0]
+                if nxt == "(":
+                    if not no_paren_close:
+                        close_pos = _encontrar_fechamento_delimitador(
+                            stream, i + 2, ("\\", ")")
+                        )
+                        if close_pos is not None:
+                            latex_spans[i] = close_pos + 2
+                            i = close_pos + 2
+                            continue
+                        no_paren_close = True
+                elif nxt == "[":
+                    if not no_bracket_close:
+                        close_pos = _encontrar_fechamento_delimitador(
+                            stream, i + 2, ("\\", "]")
+                        )
+                        if close_pos is not None:
+                            latex_spans[i] = close_pos + 2
+                            i = close_pos + 2
+                            continue
+                        no_bracket_close = True
+                else:
+                    env_name, after_begin = _ler_comando_ambiente(stream, i, "begin")
+                    if env_name in _LATEX_LEVEL3_ENVS:
+                        body, after_end = _encontrar_fim_ambiente(
+                            stream, after_begin, env_name
+                        )
+                        if body is not None:
+                            latex_spans[i] = after_end
+                            i = after_end
+                            continue
+
+        if stream[i][0] == "[":
+            parsed = _try_parse_tag_at(stream, i)
+            if parsed is not None:
+                direction, kind, arg, end_pos = parsed
+                if direction == "open":
+                    valid, value = _resolve_open_tag_value(kind, arg)
+                    if valid:
+                        open_stacks.setdefault(kind, []).append((i, value, end_pos))
+                        i = end_pos
+                        continue
+                else:
+                    stack_kind = open_stacks.get(kind)
+                    if stack_kind:
+                        open_pos, open_val, open_end = stack_kind.pop()
+                        matched_tags[open_pos] = ("open", kind, open_val, open_end)
+                        matched_tags[i] = ("close", kind, None, end_pos)
+                        i = end_pos
+                        continue
+
+        i += 1
+
+    return matched_tags, latex_spans, unclosed_dd
+
+
 def _has_closing_tag(
     stream: list[tuple[str, tuple[int, int, int]]],
     start_pos: int,
@@ -453,11 +715,21 @@ def _has_closing_tag(
     *,
     latex: bool,
 ) -> bool:
-    """Verifica por lookahead se ha tag de fechamento [/target_kind] fora de LaTeX."""
+    """Verifica por lookahead com contagem de profundidade se ha [/target_kind] fora de LaTeX."""
     n = len(stream)
+    depth = 1
     i = start_pos
     while i < n:
-        if latex:
+        if latex and not _eh_escapado_stream(stream, i):
+            if stream[i][0] == "$" and i + 1 < n and stream[i + 1][0] == "$":
+                close_pos = _encontrar_fechamento_delimitador(
+                    stream, i + 2, ("$", "$")
+                )
+                if close_pos is not None:
+                    i = close_pos + 2
+                else:
+                    i += 2
+                continue
             math_end = _latex_span_end(stream, i)
             if math_end is not None:
                 i = math_end
@@ -465,9 +737,16 @@ def _has_closing_tag(
         if stream[i][0] == "[":
             parsed = _try_parse_tag_at(stream, i)
             if parsed is not None:
-                direction, kind, _, end_pos = parsed
-                if direction == "close" and kind == target_kind:
-                    return True
+                direction, kind, arg, end_pos = parsed
+                if kind == target_kind:
+                    if direction == "open":
+                        valid, _ = _resolve_open_tag_value(kind, arg)
+                        if valid:
+                            depth += 1
+                    else:
+                        depth -= 1
+                        if depth == 0:
+                            return True
                 i = end_pos
                 continue
         i += 1
@@ -516,6 +795,9 @@ def parse_inline_spans(
     Tags malformadas, cores invalidas, aberturas sem fechamento e fechamentos
     orfaos sao emitidos literalmente como texto normal.
     """
+    matched_tags, latex_spans, unclosed_dd = _preindex_inline_spans(
+        stream, latex=latex
+    )
     out: list[StyledChar] = []
     stack: list[tuple[str, Any]] = []
     n = len(stream)
@@ -523,7 +805,7 @@ def parse_inline_spans(
 
     while i < n:
         if latex:
-            math_end = _latex_span_end(stream, i)
+            math_end = latex_spans.get(i)
             if math_end is not None:
                 for k in range(i, math_end):
                     ch, base_rgb = stream[k]
@@ -531,46 +813,26 @@ def parse_inline_spans(
                     out.append(StyledChar(ch, eff_rgb, eff_style))
                 i = math_end
                 continue
+            if i in unclosed_dd:
+                for k in range(i, min(i + 2, n)):
+                    ch, base_rgb = stream[k]
+                    eff_rgb, eff_style = _active_style_and_rgb(stack, base_rgb)
+                    out.append(StyledChar(ch, eff_rgb, eff_style))
+                i += 2
+                continue
 
-        if stream[i][0] == "[":
-            parsed = _try_parse_tag_at(stream, i)
-            if parsed is not None:
-                direction, kind, arg, end_pos = parsed
-                if direction == "open":
-                    value: Any = True
-                    valid = True
-                    if kind == "cor":
-                        resolved = parse_named_or_hex_color(arg or "", PEN_COLOR_ALIASES)
-                        if resolved is None:
-                            valid = False
-                        else:
-                            value = resolved
-                    elif kind == "hl":
-                        if arg is None or not arg.strip():
-                            value = _hex_to_rgb(DEFAULT_HIGHLIGHT_HEX)
-                        else:
-                            resolved = parse_named_or_hex_color(
-                                arg, HIGHLIGHT_COLOR_ALIASES
-                            )
-                            if resolved is None:
-                                valid = False
-                            else:
-                                value = resolved
-                    if valid and _has_closing_tag(stream, end_pos, kind, latex=latex):
-                        stack.append((kind, value))
-                        i = end_pos
-                        continue
-                else:
-                    # Fechamento: procura entrada mais recente correspondente na pilha
-                    match_idx: int | None = None
-                    for s_idx in range(len(stack) - 1, -1, -1):
-                        if stack[s_idx][0] == kind:
-                            match_idx = s_idx
-                            break
-                    if match_idx is not None:
-                        stack.pop(match_idx)
-                        i = end_pos
-                        continue
+        tag_entry = matched_tags.get(i)
+        if tag_entry is not None:
+            direction, kind, value, end_pos = tag_entry
+            if direction == "open":
+                stack.append((kind, value))
+            else:
+                for s_idx in range(len(stack) - 1, -1, -1):
+                    if stack[s_idx][0] == kind:
+                        stack.pop(s_idx)
+                        break
+            i = end_pos
+            continue
 
         ch, base_rgb = stream[i]
         eff_rgb, eff_style = _active_style_and_rgb(stack, base_rgb)

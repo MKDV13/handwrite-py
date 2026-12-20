@@ -530,3 +530,101 @@ def test_hwpy_roundtrip_bridge_cli_e_contratos_ui(tmp_path: Path) -> None:
     assert "Promise.all" not in app_js
     assert "attach_figure" in app_js
     assert "remove_figure" in app_js
+
+
+def test_lote3_moeda_dolar_aninhamento_recursao_legenda_e_latex_false(
+    tmp_path: Path,
+) -> None:
+    import time
+
+    from handwrite.latex import tokenizar_latex_paragrafo
+    from handwrite.renderer import _preparar_blocos_documento
+
+    hl_amarelo = (255, 241, 118)
+    hl_rosa = (248, 187, 208)
+
+    # 1. R$50, quebra de linha e [hl] nao cruzam linha nem capturam moeda
+    txt_brl = "R$50\n[hl]destaque[/hl]\nR$ 80,00"
+    parsed_brl = parse_inline_spans(_stream(txt_brl), latex=True)
+    assert "".join(sc.char for sc in parsed_brl) == "R$50\ndestaque\nR$ 80,00"
+    assert all(
+        sc.style.highlight_rgb == hl_amarelo
+        for sc in parsed_brl
+        if sc.char in "destaqu"
+    )
+    assert parsed_brl[1].style.highlight_rgb is None
+
+    # $$ nao fechado avanca i += 2 sem abrir trecho $ simples indevido
+    parsed_unclosed = parse_inline_spans(_stream("$$x [hl]ok[/hl] $"), latex=True)
+    assert "".join(sc.char for sc in parsed_unclosed) == "$$x ok $"
+    assert parsed_unclosed[4].style.highlight_rgb == hl_amarelo
+    assert parsed_unclosed[5].style.highlight_rgb == hl_amarelo
+
+    # $R$ e $S$ continua sendo reconhecido como matematica
+    parsed_rs = parse_inline_spans(_stream("$R$ e [hl]$S$[/hl]"), latex=True)
+    assert "".join(sc.char for sc in parsed_rs) == "$R$ e $S$"
+    assert parsed_rs[-1].style.highlight_rgb == hl_amarelo
+
+    # 2. Protecao real contra RecursionError em entradas profundamente aninhadas
+    for malicioso in (
+        "\\vec " * 1000,
+        "\\sqrt{" * 500 + "x" + "}" * 500,
+        "\\frac " * 500 + "a b",
+        "x^" * 500 + "2",
+    ):
+        toks = tokenizar_latex_paragrafo(_stream(malicioso), bloco=True)
+        assert isinstance(toks, list) and len(toks) > 0
+
+    # 3. Tags [hl] aninhadas sem fecho (sem vazamento) e desempenho O(N)
+    nested_unclosed = parse_inline_spans(_stream("[hl=amarelo]A [hl=rosa]B[/hl] C"))
+    assert "".join(sc.char for sc in nested_unclosed) == "[hl=amarelo]A B C"
+    idx_b = "".join(sc.char for sc in nested_unclosed).index("B")
+    assert nested_unclosed[idx_b].style.highlight_rgb == hl_rosa
+    assert nested_unclosed[idx_b - 2].style.highlight_rgb is None
+    assert nested_unclosed[-1].style.highlight_rgb is None
+
+    t0 = time.perf_counter()
+    long_unclosed = parse_inline_spans(_stream("[hl]a" * 5000), latex=True)
+    elapsed = time.perf_counter() - t0
+    assert len(long_unclosed) == 25000
+    assert elapsed < 0.5
+
+    # 4. [img:...] com colchetes balanceados e estilo preservado na legenda
+    blk_cap = parse_image_block_line(r"[img:fig1|legenda=$\sqrt[3]{8}$]")
+    assert blk_cap is not None and blk_cap.caption == r"$\sqrt[3]{8}$"
+
+    blocos_img = _preparar_blocos_documento(
+        "[img:fig1|legenda=[hl][0, 1][/hl]]", "#141414", latex=True
+    )
+    assert len(blocos_img) == 1 and blocos_img[0][0] == "image"
+    img_b = blocos_img[0][1]
+    assert img_b.image_id == "fig1"
+    assert img_b.caption == "[0, 1]"
+    assert img_b.caption_styled is not None
+    assert all(sc.style.highlight_rgb == hl_amarelo for sc in img_b.caption_styled)
+
+    glifos_dir = _criar_glifos_teste(tmp_path / "g_lote3_img", chars="01[], ")
+    fig_img = _criar_grafico_sintetico(tmp_path / "fig1_lote3.png", size=(300, 160))
+    with Image.open(fig_img) as im_f:
+        fig_copy = im_f.copy()
+    p_cap, _ = renderizar_paginas(
+        texto="[img:fig1|legenda=[hl][0, 1][/hl]]",
+        glifos_dir=glifos_dir,
+        pauta=False,
+        escala=0.65,
+        seed=4,
+        ritmo_humano=False,
+        modo_escaneado=False,
+        figuras={"fig1": fig_copy},
+    )
+    arr_cap = np.asarray(p_cap[0].convert("RGB"), dtype=np.int16)
+    hl_mask = (arr_cap[:, :, 0] > 215) & (arr_cap[:, :, 1] > 200) & (arr_cap[:, :, 2] < 185)
+    assert int(np.count_nonzero(hl_mask)) > 200
+
+    # 5. latex=False preserva linhas iniciais em branco ("\n\nTexto")
+    blocos_nl = _preparar_blocos_documento("\n\nTexto", "#141414", latex=False)
+    assert len(blocos_nl) == 3
+    assert all(k == "paragraph" for k, _ in blocos_nl)
+    assert blocos_nl[0][1] == []
+    assert blocos_nl[1][1] == []
+    assert "".join(sc.char for sc in blocos_nl[2][1]) == "Texto"

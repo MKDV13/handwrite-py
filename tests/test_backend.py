@@ -329,7 +329,7 @@ def test_bridge_dialogos_nativos_e_estrutura_ui(tmp_path: Path) -> None:
             return (str(tmp_path / "selecionado.dat"),)
 
     dummy_win = _DummyWindow()
-    bridge.set_window(dummy_win)
+    bridge._set_window(dummy_win)
 
     assert bridge.pick_paper_file()["path"] == str(tmp_path / "selecionado.dat")
     scan_res = bridge.pick_scan_files(allow_multiple=True)
@@ -480,14 +480,14 @@ def test_criar_atalho_desktop_e_icone(
 
     bridge = HandwriteBridge(base_dir=ROOT_DIR)
     if sys.platform == "win32":
-        res = bridge.criar_atalho_desktop(desktop_dir=tmp_path)
+        res = bridge._criar_atalho_desktop(desktop_dir=tmp_path)
         assert res["ok"] is True
         assert res["error"] is None
         assert (tmp_path / "HandwritePy.lnk").is_file()
         assert json.dumps(res)
 
     monkeypatch.setattr(bridge_mod.platform, "system", lambda: "Linux")
-    res_non_win = bridge.criar_atalho_desktop(desktop_dir=tmp_path)
+    res_non_win = bridge._criar_atalho_desktop(desktop_dir=tmp_path)
     assert res_non_win["ok"] is False
     assert isinstance(res_non_win["error"], str) and res_non_win["error"]
     assert json.dumps(res_non_win)

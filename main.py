@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import socket
 import sys
 from pathlib import Path
@@ -18,6 +19,7 @@ from handwrite.profiles import resolve_writable_base_dir  # noqa: E402
 # (net/base/port_util.cc), incluindo portas < 1024 e portas >= 1024 restritas.
 PORTAS_RESTRITAS_CHROMIUM: frozenset[int] = frozenset(
     {
+        0,
         # Portas privilegiadas (< 1024)
         1,
         7,
@@ -99,6 +101,7 @@ PORTAS_RESTRITAS_CHROMIUM: frozenset[int] = frozenset(
         6667,
         6668,
         6669,
+        6679,
         6697,
         10080,
     }
@@ -205,12 +208,25 @@ def resolve_app_icon(resource_dir: Path | None = None) -> Path | None:
     return None
 
 
+def _is_addr_in_use_error(exc: BaseException) -> bool:
+    """Retorna True se a excecao (ou sua cadeia) indicar porta ocupada (EADDRINUSE / 10048)."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, OSError):
+            if cur.errno == errno.EADDRINUSE or getattr(cur, "winerror", None) == 10048:
+                return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
 def _attach_native_drop(window: Any, bridge: Any) -> None:
     """Registra listener nativo de drop (pywebviewFullPath) quando suportado."""
     try:
         from webview.dom import DOMEventHandler
     except Exception:
-        bridge.set_native_drop_enabled(False)
+        bridge._set_native_drop_enabled(False)
         return
 
     try:
@@ -219,24 +235,24 @@ def _attach_native_drop(window: Any, bridge: Any) -> None:
         loaded_event = getattr(getattr(window, "events", None), "loaded", None)
         if loaded_event is not None and hasattr(loaded_event, "wait"):
             if not loaded_event.wait(timeout=15):
-                bridge.set_native_drop_enabled(False)
+                bridge._set_native_drop_enabled(False)
                 return
         doc = window.dom.document
         doc.events.drop += DOMEventHandler(
-            bridge.handle_native_drop_event,
+            bridge._handle_native_drop_event,
             prevent_default=False,
         )
         try:
             setattr(window, "_handwrite_native_drop_attached", True)
         except Exception:
             pass
-        bridge.set_native_drop_enabled(True)
+        bridge._set_native_drop_enabled(True)
         try:
             window.evaluate_js("window.__handwriteNativeDropReady = true;")
         except Exception:
             pass
     except Exception:
-        bridge.set_native_drop_enabled(False)
+        bridge._set_native_drop_enabled(False)
 
 
 def main() -> None:
@@ -268,9 +284,9 @@ def main() -> None:
         min_size=(1020, 700),
         text_select=True,
     )
-    bridge.set_window(window)
+    bridge._set_window(window)
     try:
-        window.events.closed += bridge.cleanup_dropped_temp_files
+        window.events.closed += bridge._cleanup_dropped_temp_files
     except Exception:
         pass
     icon_path = resolve_app_icon(effective_res_dir) or resolve_app_icon()
@@ -278,11 +294,19 @@ def main() -> None:
         "func": _attach_native_drop,
         "args": (window, bridge),
         "http_server": True,
-        "http_port": escolher_porta_segura_localhost(),
     }
     if icon_path is not None:
         start_kwargs["icon"] = str(icon_path)
-    webview.start(**start_kwargs)
+    max_bind_retries = 5
+    for attempt in range(max_bind_retries):
+        start_kwargs["http_port"] = escolher_porta_segura_localhost()
+        try:
+            webview.start(**start_kwargs)
+            return
+        except OSError as exc:
+            if _is_addr_in_use_error(exc) and attempt < max_bind_retries - 1:
+                continue
+            raise
 
 
 if __name__ == "__main__":

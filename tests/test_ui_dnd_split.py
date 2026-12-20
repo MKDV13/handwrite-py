@@ -234,7 +234,7 @@ def test_receive_dropped_files_scan_layout_paper_and_cleanup(tmp_path: Path) -> 
     temp_root = bridge._drop_temp_dir
     assert temp_root is not None and temp_root.is_dir()
     assert not paper_path.is_relative_to(temp_root)
-    cleaned = bridge.cleanup_dropped_temp_files()
+    cleaned = bridge._cleanup_dropped_temp_files()
     assert cleaned["ok"] is True
     assert not temp_root.exists()
     assert paper_path.is_file()
@@ -273,7 +273,7 @@ def test_validate_dropped_paths_and_native_event(tmp_path: Path) -> None:
     only_bad = bridge.validate_dropped_paths([str(txt_file)], kind="paper")
     assert only_bad["ok"] is False
 
-    bridge.handle_native_drop_event(
+    bridge._handle_native_drop_event(
         {
             "type": "drop",
             "dataTransfer": {
@@ -422,8 +422,8 @@ def test_orphan_drop_temp_cleanup_and_sequential_batches(
     assert not Path(r2["files"][0]).exists()
     assert Path(l2["path"]).is_file()
 
-    active_bridge.cleanup_dropped_temp_files()
-    second_bridge.cleanup_dropped_temp_files()
+    active_bridge._cleanup_dropped_temp_files()
+    second_bridge._cleanup_dropped_temp_files()
 
 
 def test_decode_dropped_base64_skips_regex_without_whitespace(

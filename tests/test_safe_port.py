@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import socket
 import sys
 import types
@@ -65,6 +66,7 @@ def _instalar_sockets_fake(
 
 def test_portas_restritas_whatwg_e_privilegiadas_rejeitadas() -> None:
     restritas_altas = (
+        0,
         1719,
         1720,
         1723,
@@ -81,6 +83,7 @@ def test_portas_restritas_whatwg_e_privilegiadas_rejeitadas() -> None:
         6667,
         6668,
         6669,
+        6679,
         6697,
         10080,
     )
@@ -178,3 +181,58 @@ def test_main_passa_http_port_seguro_para_webview_start(
 
     assert capturado["start_kwargs"]["http_server"] is True
     assert capturado["start_kwargs"]["http_port"] == 51234
+
+
+def test_main_retries_on_eaddrinuse_and_propagates_other_oserror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tentativas_portas: list[int] = []
+    ports_iter = iter([51001, 51002, 51003])
+
+    class _FakeEvents:
+        def __iadd__(self, handler: Any) -> _FakeEvents:
+            return self
+
+    class _FakeWindow:
+        def __init__(self) -> None:
+            self.events = types.SimpleNamespace(closed=_FakeEvents())
+
+    fake_webview = types.ModuleType("webview")
+    fake_webview.create_window = lambda **kw: _FakeWindow()  # type: ignore[attr-defined]
+
+    def _start_retry(**kwargs: Any) -> None:
+        tentativas_portas.append(kwargs["http_port"])
+        if len(tentativas_portas) == 1:
+            raise OSError(errno.EADDRINUSE, "Address already in use")
+
+    fake_webview.start = _start_retry  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "webview", fake_webview)
+    monkeypatch.setattr(app_main, "escolher_porta_segura_localhost", lambda: next(ports_iter))
+
+    app_main.main()
+    assert tentativas_portas == [51001, 51002]
+
+    # Esgota limite de tentativas se todas falharem com EADDRINUSE
+    chamadas_all: list[int] = []
+
+    def _start_always_busy(**kwargs: Any) -> None:
+        chamadas_all.append(kwargs["http_port"])
+        raise OSError(errno.EADDRINUSE, "Address already in use")
+
+    fake_webview.start = _start_always_busy  # type: ignore[attr-defined]
+    monkeypatch.setattr(app_main, "escolher_porta_segura_localhost", lambda: 52000)
+    with pytest.raises(OSError):
+        app_main.main()
+    assert len(chamadas_all) == 5
+
+    # Erro diferente de EADDRINUSE propaga imediatamente sem retry
+    chamadas_other: list[int] = []
+
+    def _start_other_err(**kwargs: Any) -> None:
+        chamadas_other.append(kwargs["http_port"])
+        raise OSError(errno.EACCES, "Permission denied")
+
+    fake_webview.start = _start_other_err  # type: ignore[attr-defined]
+    with pytest.raises(OSError):
+        app_main.main()
+    assert len(chamadas_other) == 1

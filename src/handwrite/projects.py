@@ -17,11 +17,19 @@ from handwrite.markup import (
     open_validated_figure_bytes,
     validate_figure_id,
 )
+from handwrite.profiles import (
+    _validate_finite_float,
+    _validate_strict_int,
+    atomic_write_json,
+    reject_unc_path,
+)
 
 PROJECT_SCHEMA_VERSION = "1.0"
 PROJECT_MODES: tuple[str, ...] = ("continuous", "pdf_regions")
 MAX_PROJECT_REGIONS = 250
 PDF_DOCUMENT_EMBED_MAX_BYTES = 15 * 1024 * 1024  # 15 MiB
+PROJECT_MAX_BYTES = 128 * 1024 * 1024  # 128 MiB
+MAX_PROJECT_FIGURES_TOTAL_BYTES = 64 * 1024 * 1024  # 64 MiB
 _SAFE_REGION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REGION_HEX_RE = re.compile(r"^#?(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$")
 
@@ -641,6 +649,7 @@ def _normalizar_figuras(raw_figures: Any) -> list[dict[str, Any]]:
 
     normalizadas: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
+    total_bytes = 0
     for entry in itens:
         if not isinstance(entry, dict):
             raise ValueError("Cada figura deve ser um objeto JSON.")
@@ -651,6 +660,12 @@ def _normalizar_figuras(raw_figures: Any) -> list[dict[str, Any]]:
 
         b64_raw = entry.get("data_b64") or entry.get("content_b64")
         raw_bytes = decode_figure_base64(str(b64_raw or ""), max_bytes=FIGURE_MAX_BYTES)
+        total_bytes += len(raw_bytes)
+        if total_bytes > MAX_PROJECT_FIGURES_TOTAL_BYTES:
+            max_mb = max(1, MAX_PROJECT_FIGURES_TOTAL_BYTES // (1024 * 1024))
+            raise ValueError(
+                f"Tamanho total das figuras embutidas excede o limite de {max_mb} MB."
+            )
         img, mime = open_validated_figure_bytes(raw_bytes, max_bytes=FIGURE_MAX_BYTES)
         try:
             width, height = img.size
@@ -658,8 +673,15 @@ def _normalizar_figuras(raw_figures: Any) -> list[dict[str, Any]]:
             img.close()
 
         clean_b64 = base64.b64encode(raw_bytes).decode("ascii")
-        raw_name = str(entry.get("name") or fig_id).replace("\\", "/")
-        safe_name = Path(raw_name).name.strip() or fig_id
+        raw_name_entry = entry.get("name")
+        if raw_name_entry is not None and str(raw_name_entry).strip() in (".", ".."):
+            raise ValueError(f"Nome de figura invalido: {raw_name_entry!r}")
+        raw_name = str(raw_name_entry or fig_id).replace("\\", "/")
+        safe_name = Path(raw_name).name.strip()
+        if safe_name in (".", ".."):
+            raise ValueError(f"Nome de figura invalido: {raw_name_entry!r}")
+        if not safe_name:
+            safe_name = fig_id
 
         normalizadas.append(
             {
@@ -845,9 +867,18 @@ def _normalizar_pdf_document(raw_doc: Any) -> dict[str, Any] | None:
 
     raw_path = doc_dict.get("path")
     doc_path = str(raw_path).strip() if raw_path is not None and str(raw_path).strip() else None
+    if doc_path is not None:
+        doc_path = reject_unc_path(doc_path, "Caminho em pdf_document")
 
-    raw_name = str(doc_dict.get("name") or (doc_path or "documento.pdf")).replace("\\", "/")
-    safe_name = Path(raw_name).name.strip() or "documento.pdf"
+    raw_name_entry = doc_dict.get("name")
+    if raw_name_entry is not None and str(raw_name_entry).strip() in (".", ".."):
+        raise ValueError(f"Nome de documento invalido: {raw_name_entry!r}")
+    raw_name = str(raw_name_entry or (doc_path or "documento.pdf")).replace("\\", "/")
+    safe_name = Path(raw_name).name.strip()
+    if safe_name in (".", ".."):
+        raise ValueError(f"Nome de documento invalido: {raw_name_entry!r}")
+    if not safe_name:
+        safe_name = "documento.pdf"
 
     is_pdf = bool(
         doc_dict.get("is_pdf", safe_name.lower().endswith(".pdf"))
@@ -856,9 +887,12 @@ def _normalizar_pdf_document(raw_doc: Any) -> dict[str, Any] | None:
     page_count_raw = doc_dict.get("page_count")
     page_count: int | None = None
     if page_count_raw is not None and str(page_count_raw).strip() != "":
-        if isinstance(page_count_raw, bool):
+        if isinstance(page_count_raw, (bool, float)):
             raise ValueError("'pdf_document.page_count' invalido.")
-        pc = int(page_count_raw)
+        try:
+            pc = int(page_count_raw)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("'pdf_document.page_count' invalido.") from exc
         if pc < 1:
             raise ValueError("'pdf_document.page_count' deve ser >= 1.")
         page_count = pc
@@ -869,8 +903,13 @@ def _normalizar_pdf_document(raw_doc: Any) -> dict[str, Any] | None:
         b64_str = str(b64_raw).strip()
         if b64_str[:5].lower() == "data:" and "," in b64_str:
             b64_str = b64_str.split(",", 1)[1]
-        b64_str = re.sub(r"\s+", "", b64_str)
         max_b64_len = PDF_DOCUMENT_EMBED_MAX_BYTES * 4 // 3 + 16
+        if len(b64_str) > max_b64_len:
+            max_mb = max(1, PDF_DOCUMENT_EMBED_MAX_BYTES // (1024 * 1024))
+            raise ValueError(
+                f"Documento embutido no projeto excede o limite de {max_mb} MB."
+            )
+        b64_str = re.sub(r"\s+", "", b64_str)
         if len(b64_str) > max_b64_len:
             max_mb = max(1, PDF_DOCUMENT_EMBED_MAX_BYTES // (1024 * 1024))
             raise ValueError(
@@ -916,18 +955,41 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
     )
 
     pauta_mm_raw = state.get("pauta_mm", DEFAULT_PROJECT_STATE["pauta_mm"])
-    pauta_mm = float(pauta_mm_raw) if pauta_mm_raw is not None else None
+    pauta_mm = (
+        _validate_finite_float(pauta_mm_raw, "pauta_mm", positive=True)
+        if pauta_mm_raw is not None
+        else None
+    )
 
     fundo_raw = state.get("fundo_personalizado", DEFAULT_PROJECT_STATE["fundo_personalizado"])
     if isinstance(fundo_raw, Path):
-        fundo_personalizado: str | None = str(fundo_raw)
+        fundo_personalizado: str | None = reject_unc_path(
+            fundo_raw, "Caminho em fundo_personalizado"
+        )
     elif fundo_raw is None or str(fundo_raw).strip() == "":
         fundo_personalizado = None
     else:
-        fundo_personalizado = str(fundo_raw)
+        fundo_personalizado = reject_unc_path(
+            fundo_raw, "Caminho em fundo_personalizado"
+        )
 
     seed_raw = state.get("seed", DEFAULT_PROJECT_STATE["seed"])
-    seed = int(seed_raw) if seed_raw is not None and str(seed_raw).strip() != "" else None
+    seed = (
+        _validate_strict_int(seed_raw, "seed")
+        if seed_raw is not None and str(seed_raw).strip() != ""
+        else None
+    )
+
+    escala = _validate_finite_float(
+        state.get("escala", DEFAULT_PROJECT_STATE["escala"]),
+        "escala",
+        positive=True,
+    )
+    espacamento = _validate_finite_float(
+        state.get("espacamento", DEFAULT_PROJECT_STATE["espacamento"]),
+        "espacamento",
+        positive=True,
+    )
 
     profile_raw = state.get("profile", DEFAULT_PROJECT_STATE["profile"])
     profile = str(profile_raw).strip() if profile_raw is not None else ""
@@ -952,10 +1014,8 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
         "pauta": bool(state.get("pauta", DEFAULT_PROJECT_STATE["pauta"])),
         "pauta_mm": pauta_mm,
         "fundo_personalizado": fundo_personalizado,
-        "escala": float(state.get("escala", DEFAULT_PROJECT_STATE["escala"])),
-        "espacamento": float(
-            state.get("espacamento", DEFAULT_PROJECT_STATE["espacamento"])
-        ),
+        "escala": escala,
+        "espacamento": espacamento,
         "latex": bool(state.get("latex", DEFAULT_PROJECT_STATE["latex"])),
         "ritmo_humano": bool(
             state.get("ritmo_humano", DEFAULT_PROJECT_STATE["ritmo_humano"])
@@ -988,28 +1048,38 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
 
 def save_project(path: str | Path, state: dict[str, Any]) -> Path:
     """Salva o estado do projeto em um arquivo JSON .hwpy (schema 1.0)."""
-    destino = Path(path)
+    safe_path = reject_unc_path(path, "Caminho de projeto")
+    destino = Path(safe_path)
     if destino.suffix.lower() != ".hwpy":
         destino = destino.with_name(f"{destino.name}.hwpy")
     destino.parent.mkdir(parents=True, exist_ok=True)
 
     payload = _normalizar_estado_projeto(state)
-    destino.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    atomic_write_json(destino, payload, allow_nan=False)
     return destino
 
 
-def load_project(path: str | Path) -> dict[str, Any]:
+def load_project(
+    path: str | Path,
+    *,
+    max_bytes: int = PROJECT_MAX_BYTES,
+) -> dict[str, Any]:
     """Carrega e valida um arquivo de projeto .hwpy."""
-    origem = Path(path)
+    safe_path = reject_unc_path(path, "Caminho de projeto")
+    origem = Path(safe_path)
     if not origem.is_file():
         raise FileNotFoundError(f"Arquivo de projeto nao encontrado: {origem}")
 
+    size = origem.stat().st_size
+    if size <= 0:
+        raise ValueError(f"Arquivo .hwpy vazio: {origem}")
+    if size > int(max_bytes):
+        max_mb = max(1, int(max_bytes) // (1024 * 1024))
+        raise ValueError(f"Arquivo .hwpy excede o limite de {max_mb} MB.")
+
     try:
         raw = json.loads(origem.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"Arquivo .hwpy invalido: {exc}") from exc
 
     if not isinstance(raw, dict):

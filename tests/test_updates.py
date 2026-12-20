@@ -25,7 +25,9 @@ from handwrite.bridge import (  # noqa: E402
     GITHUB_RELEASES_API_URL,
     GITHUB_RELEASES_WEB_URL,
     HandwriteBridge,
+    UPDATE_CHECK_MAX_BYTES,
     UPDATE_CHECK_TIMEOUT_S,
+    _RestrictedUpdateRedirectHandler,
     _is_allowed_release_url,
     is_newer_version,
     parse_semver,
@@ -37,14 +39,22 @@ class _FakeHTTPResponse:
         raw = payload if isinstance(payload, str) else json.dumps(payload)
         self._data = raw.encode("utf-8")
 
-    def read(self) -> bytes:
-        return self._data
+    def read(self, amt: int | None = None) -> bytes:
+        return self._data if amt is None else self._data[:amt]
 
     def __enter__(self) -> _FakeHTTPResponse:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> bool:
         return False
+
+
+class _FakeOpener:
+    def __init__(self, handler) -> None:
+        self._handler = handler
+
+    def open(self, req: urllib.request.Request, timeout: float = 0.0):
+        return self._handler(req, timeout=timeout)
 
 
 def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
@@ -105,7 +115,10 @@ def test_check_for_updates_newer_release(tmp_path: Path) -> None:
             }
         )
 
-    with patch("handwrite.bridge.urllib.request.urlopen", side_effect=_fake_urlopen):
+    with patch(
+        "handwrite.bridge.urllib.request.build_opener",
+        return_value=_FakeOpener(_fake_urlopen),
+    ):
         res = bridge.check_for_updates(manual=False)
 
     assert res == {
@@ -135,7 +148,10 @@ def test_check_for_updates_same_or_older_version(tmp_path: Path, tag_name: str) 
             }
         )
 
-    with patch("handwrite.bridge.urllib.request.urlopen", side_effect=_fake_urlopen):
+    with patch(
+        "handwrite.bridge.urllib.request.build_opener",
+        return_value=_FakeOpener(_fake_urlopen),
+    ):
         res = bridge.check_for_updates(manual=True)
 
     assert res["ok"] is True
@@ -164,7 +180,13 @@ def test_check_for_updates_handles_network_and_http_errors(
 ) -> None:
     bridge = HandwriteBridge(base_dir=tmp_path)
 
-    with patch("handwrite.bridge.urllib.request.urlopen", side_effect=exc_factory()):
+    def _raise_exc(req, timeout: float = 0.0):
+        raise exc_factory()
+
+    with patch(
+        "handwrite.bridge.urllib.request.build_opener",
+        return_value=_FakeOpener(_raise_exc),
+    ):
         silent = bridge.check_for_updates(manual=False)
     assert silent == {
         "ok": False,
@@ -175,7 +197,10 @@ def test_check_for_updates_handles_network_and_http_errors(
         "error": None,
     }
 
-    with patch("handwrite.bridge.urllib.request.urlopen", side_effect=exc_factory()):
+    with patch(
+        "handwrite.bridge.urllib.request.build_opener",
+        return_value=_FakeOpener(_raise_exc),
+    ):
         manual = bridge.check_for_updates(manual=True)
     assert manual["ok"] is False
     assert manual["has_update"] is False
@@ -260,3 +285,39 @@ def test_i18n_update_keys_parity() -> None:
         for key in update_keys:
             val = dicts[lang].get(key)
             assert isinstance(val, str) and val.strip() != ""
+
+
+def test_check_for_updates_blocks_redirects_and_oversized_response(tmp_path: Path) -> None:
+    bridge = HandwriteBridge(base_dir=tmp_path)
+    handler = _RestrictedUpdateRedirectHandler()
+    req = urllib.request.Request(GITHUB_RELEASES_API_URL)
+
+    for bad_target in (
+        "https://evil.example.com/latest",
+        "http://api.github.com/repos/MKDV13/handwrite-py/releases/latest",
+        "file:///etc/passwd",
+        "https://api.github.com:8443/repos/MKDV13/handwrite-py/releases/latest",
+        "https://user:pass@api.github.com/repos/MKDV13/handwrite-py/releases/latest",
+    ):
+        with pytest.raises(urllib.error.HTTPError):
+            handler.redirect_request(req, None, 302, "Found", {}, bad_target)
+
+    allowed = handler.redirect_request(
+        req,
+        None,
+        302,
+        "Found",
+        {},
+        "https://api.github.com/repos/MKDV13/handwrite-py/releases/latest",
+    )
+    assert allowed is not None and allowed.full_url.startswith("https://api.github.com/")
+
+    huge_payload = "x" * (UPDATE_CHECK_MAX_BYTES + 10)
+    with patch(
+        "handwrite.bridge.urllib.request.build_opener",
+        return_value=_FakeOpener(lambda r, timeout=0.0: _FakeHTTPResponse(huge_payload)),
+    ):
+        res = bridge.check_for_updates(manual=True)
+    assert res["ok"] is False
+    assert res["has_update"] is False
+    assert "limite" in str(res["error"]).lower()

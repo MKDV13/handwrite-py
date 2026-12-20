@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
+
+from handwrite.profiles import reject_unc_path
 
 PAGE_W_PX = 2480
 PAGE_H_PX = 3508
@@ -70,36 +73,26 @@ def _carregar_fundo_personalizado(
     line_height_fallback: float | None = None,
 ) -> tuple[Image.Image, list[float], float, float]:
     """Carrega PDF/imagem de folha pautada e detecta linhas e margens uteis."""
-    caminho_path = Path(caminho)
-    if not caminho_path.is_file():
-        raise FileNotFoundError(
-            f"Arquivo de folha personalizada nao encontrado: {caminho_path}"
+    is_pdf, caminho_path, _, _ = _validar_documento_origem(caminho)
+    assert caminho_path is not None
+
+    if is_pdf:
+        fundo_rgb, _, _ = rasterizar_pagina_documento(
+            caminho_path,
+            page_index=0,
+            dpi=DOCUMENT_EXPORT_DPI,
         )
-
-    if caminho_path.suffix.lower() == ".pdf":
-        import pymupdf
-
-        with pymupdf.open(str(caminho_path)) as doc:
-            if len(doc) == 0:
-                raise ValueError(f"PDF de folha personalizada vazio: {caminho_path}")
-            pix = doc[0].get_pixmap(dpi=300, colorspace=pymupdf.csRGB, alpha=False)
-            fundo_rgb = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
     else:
-        with Image.open(caminho_path) as im:
-            transposed = ImageOps.exif_transpose(im)
-            try:
-                fundo_rgb = transposed.convert("RGB")
-                fundo_rgb.load()
-            finally:
-                if transposed is not im:
-                    transposed.close()
+        fundo_rgb = _abrir_imagem_rgb_plana(caminho_path)
 
     if fundo_rgb.size != (can_w, can_h):
         orig_w, orig_h = fundo_rgb.size
         scale = min(can_w / float(max(1, orig_w)), can_h / float(max(1, orig_h)))
         eff_w = max(1, int(round(orig_w * scale)))
         eff_h = max(1, int(round(orig_h * scale)))
-        fundo_rgb = fundo_rgb.resize((eff_w, eff_h), resample=Image.Resampling.LANCZOS)
+        resized = fundo_rgb.resize((eff_w, eff_h), resample=Image.Resampling.LANCZOS)
+        fundo_rgb.close()
+        fundo_rgb = resized
     else:
         eff_w, eff_h = can_w, can_h
 
@@ -270,7 +263,7 @@ def _validar_documento_origem(
         return is_pdf, None, raw, safe_name
 
     if isinstance(origem, (str, Path)):
-        raw_str = str(origem).strip()
+        raw_str = reject_unc_path(origem, "Caminho de documento")
         if not raw_str:
             raise ValueError("Caminho de documento vazio.")
         caminho = Path(raw_str)
@@ -298,33 +291,36 @@ def _abrir_imagem_rgb_plana(src: Path | bytes) -> Image.Image:
     import io
 
     fp: Any = io.BytesIO(src) if isinstance(src, (bytes, bytearray)) else src
-    with Image.open(fp) as im:
-        w0, h0 = im.size
-        if w0 <= 0 or h0 <= 0:
-            raise ValueError("Imagem com dimensoes invalidas.")
-        if w0 * h0 > DOCUMENT_MAX_PIXELS:
-            raise ValueError("Imagem excede o limite maximo de pixels permitido.")
-        transposed = ImageOps.exif_transpose(im)
-        try:
-            if transposed.mode in ("RGBA", "LA") or (
-                transposed.mode == "P" and "transparency" in transposed.info
-            ):
-                rgba = transposed.convert("RGBA")
-                try:
-                    bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+    try:
+        with Image.open(fp) as im:
+            w0, h0 = im.size
+            if w0 <= 0 or h0 <= 0:
+                raise ValueError("Imagem com dimensoes invalidas.")
+            if w0 * h0 > DOCUMENT_MAX_PIXELS:
+                raise ValueError("Imagem excede o limite maximo de pixels permitido.")
+            transposed = ImageOps.exif_transpose(im)
+            try:
+                if transposed.mode in ("RGBA", "LA") or (
+                    transposed.mode == "P" and "transparency" in transposed.info
+                ):
+                    rgba = transposed.convert("RGBA")
                     try:
-                        flat = Image.alpha_composite(bg, rgba).convert("RGB")
+                        bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                        try:
+                            flat = Image.alpha_composite(bg, rgba).convert("RGB")
+                        finally:
+                            bg.close()
                     finally:
-                        bg.close()
-                finally:
-                    rgba.close()
-            else:
-                flat = transposed.convert("RGB")
-            flat.load()
-            return flat
-        finally:
-            if transposed is not im:
-                transposed.close()
+                        rgba.close()
+                else:
+                    flat = transposed.convert("RGB")
+                flat.load()
+                return flat
+            finally:
+                if transposed is not im:
+                    transposed.close()
+    except Image.DecompressionBombError as exc:
+        raise ValueError("Imagem excede o limite maximo de pixels permitido.") from exc
 
 
 def _limitar_dimensao_canonica(w: int, h: int) -> tuple[int, int]:
@@ -334,6 +330,25 @@ def _limitar_dimensao_canonica(w: int, h: int) -> tuple[int, int]:
         return max(1, int(w)), max(1, int(h))
     scale = DOCUMENT_MAX_RASTER_DIM / float(max_dim)
     return max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+
+
+def calcular_escala_raster_pdf(w_pt: float, h_pt: float, target_dpi: int) -> float:
+    """Calcula escala de rasterizacao respeitando DOCUMENT_MAX_RASTER_DIM e DOCUMENT_MAX_PIXELS."""
+    w_safe = max(1.0, float(w_pt))
+    h_safe = max(1.0, float(h_pt))
+    max_pt = max(w_safe, h_safe)
+    scale = min(
+        float(target_dpi) / 72.0,
+        DOCUMENT_MAX_RASTER_DIM / max_pt,
+        math.sqrt(DOCUMENT_MAX_PIXELS / (w_safe * h_safe)),
+    )
+    while scale > 1e-6 and (
+        math.ceil(w_safe * scale) > DOCUMENT_MAX_RASTER_DIM
+        or math.ceil(h_safe * scale) > DOCUMENT_MAX_RASTER_DIM
+        or math.ceil(w_safe * scale) * math.ceil(h_safe * scale) > DOCUMENT_MAX_PIXELS
+    ):
+        scale *= 0.999
+    return max(1e-6, scale)
 
 
 def inspecionar_documento_paginas(
@@ -466,20 +481,32 @@ def rasterizar_pagina_documento(
                 raise ValueError(
                     f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
                 )
-            if len(doc) == 0:
+            page_count = len(doc)
+            if page_count == 0:
                 raise ValueError(f"O arquivo PDF '{safe_name}' nao possui paginas.")
-            if p_idx >= len(doc):
+            if page_count > DOCUMENT_MAX_PAGES:
+                raise ValueError(
+                    f"O arquivo PDF excede o limite de {DOCUMENT_MAX_PAGES} paginas ({page_count})."
+                )
+            if p_idx >= page_count:
                 raise IndexError(
-                    f"Pagina {p_idx} fora do intervalo (total: {len(doc)})."
+                    f"Pagina {p_idx} fora do intervalo (total: {page_count})."
                 )
             page = doc[p_idx]
             rect = page.rect
             w_pt = max(1.0, float(rect.width))
             h_pt = max(1.0, float(rect.height))
-            max_pt = max(w_pt, h_pt)
-            max_allowed_dpi = (DOCUMENT_MAX_RASTER_DIM * 72.0) / max_pt
-            eff_dpi = max(36, int(min(float(target_dpi), max_allowed_dpi)))
-            pix = page.get_pixmap(dpi=eff_dpi, colorspace=pymupdf.csRGB, alpha=False)
+            scale = calcular_escala_raster_pdf(w_pt, h_pt, target_dpi)
+            pix = page.get_pixmap(
+                matrix=pymupdf.Matrix(scale, scale),
+                colorspace=pymupdf.csRGB,
+                alpha=False,
+            )
+            if (
+                pix.width * pix.height > DOCUMENT_MAX_PIXELS
+                or max(pix.width, pix.height) > DOCUMENT_MAX_RASTER_DIM
+            ):
+                raise ValueError("Pagina PDF excede os limites maximos de rasterizacao.")
             img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
             img.load()
             return img, w_pt, h_pt

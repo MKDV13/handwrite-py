@@ -587,13 +587,13 @@ def test_hwpy_roundtrip_bridge_i18n_e_contratos_ui(tmp_path: Path) -> None:
     assert lr["pdf_document_info"]["missing"] is False
     assert lr["pdf_document_info"]["document"]["page_count"] == 2
 
-    # Upload via base64 usa temp gerenciado limpo em cleanup_dropped_temp_files
+    # Upload via base64 usa temp gerenciado limpo em _cleanup_dropped_temp_files
     b64_doc = bridge2.load_pdf_regions_document_base64("drop_lista.pdf", raw_b64)
     assert b64_doc["ok"] is True
     assert b64_doc["document"]["page_count"] == 2
     tmp_root = bridge2._drop_temp_dir
     assert tmp_root is not None and tmp_root.is_dir()
-    bridge2.cleanup_dropped_temp_files()
+    bridge2._cleanup_dropped_temp_files()
     assert not tmp_root.exists()
 
     # 4. Paridade i18n nos 5 idiomas (pt-BR, en, es, ru, fr)

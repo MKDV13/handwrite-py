@@ -13,6 +13,7 @@ from typing import Any
 
 from PIL import Image, ImageOps
 
+from handwrite.paper import DOCUMENT_MAX_PIXELS
 from handwrite.latex import (
     RenderItem,
     _LATEX_LEVEL3_ENVS,
@@ -221,11 +222,15 @@ def decode_figure_base64(
     b64_str = content_b64.strip()
     if b64_str[:5].lower() == "data:" and "," in b64_str:
         b64_str = b64_str.split(",", 1)[1]
+    max_b64_len = max_bytes * 4 // 3 + 16
+    if len(b64_str) > max_b64_len:
+        max_mb = max(1, max_bytes // (1024 * 1024))
+        raise ValueError(f"Figura excede o limite de {max_mb} MB.")
     if any(ch.isspace() for ch in b64_str):
         b64_str = _WHITESPACE_RE.sub("", b64_str)
     if not b64_str:
         raise ValueError("Conteudo base64 de figura vazio.")
-    if len(b64_str) > (max_bytes * 4 // 3 + 16):
+    if len(b64_str) > max_b64_len:
         max_mb = max(1, max_bytes // (1024 * 1024))
         raise ValueError(f"Figura excede o limite de {max_mb} MB.")
     try:
@@ -258,6 +263,11 @@ def open_validated_figure_bytes(
                 raise ValueError(
                     f"Formato de imagem nao suportado para figura: {fmt or 'desconhecido'}."
                 )
+            w0, h0 = im.size
+            if w0 <= 0 or h0 <= 0:
+                raise ValueError("Imagem de figura com dimensoes invalidas.")
+            if w0 * h0 > DOCUMENT_MAX_PIXELS:
+                raise ValueError("Imagem de figura excede o limite maximo de pixels permitido.")
             transposed = ImageOps.exif_transpose(im)
             try:
                 copied = transposed.copy()
@@ -267,6 +277,8 @@ def open_validated_figure_bytes(
                     transposed.close()
     except ValueError:
         raise
+    except Image.DecompressionBombError as exc:
+        raise ValueError("Imagem de figura excede o limite maximo de pixels permitido.") from exc
     except Exception as exc:
         raise ValueError(f"Nao foi possivel decodificar a imagem da figura: {exc}") from exc
     return copied, ALLOWED_FIGURE_PIL_FORMATS[fmt]

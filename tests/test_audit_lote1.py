@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import inspect
+import io
 import json
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -23,18 +28,47 @@ if str(SRC_DIR) not in sys.path:
 import main as app_main  # noqa: E402
 from handwrite import bridge as bridge_mod  # noqa: E402
 from handwrite import profiles as profiles_mod  # noqa: E402
-from handwrite.bridge import HandwriteBridge  # noqa: E402
-from handwrite.extractor import extrair_glifos, validar_layout  # noqa: E402
-from handwrite.paper import _carregar_fundo_personalizado  # noqa: E402
+from handwrite.bridge import (  # noqa: E402
+    DROP_MAX_FILE_BYTES,
+    DROP_MAX_FILES,
+    HandwriteBridge,
+    _sanitize_dropped_filename,
+)
+from handwrite.extractor import extrair_glifos, validar_layout, validar_layout_dict  # noqa: E402
+from handwrite.markup import open_validated_figure_bytes  # noqa: E402
+from handwrite.paper import (  # noqa: E402
+    DOCUMENT_MAX_PAGES,
+    DOCUMENT_MAX_PIXELS,
+    DOCUMENT_MAX_RASTER_DIM,
+    _carregar_fundo_personalizado,
+    _validar_documento_origem,
+    rasterizar_pagina_documento,
+)
 from handwrite.profiles import (  # noqa: E402
+    _ler_metadados,
     _resolve_package_root,
+    atomic_write_json,
     create_profile,
+    is_unc_path,
     list_profiles,
+    reject_unc_path,
     resolve_writable_base_dir,
+    salvar_glifo_digital,
     update_glyph_offset,
 )
-from handwrite.projects import save_project  # noqa: E402
-from handwrite.renderer import _resolver_caminhos_saida  # noqa: E402
+from handwrite.projects import (  # noqa: E402
+    MAX_PROJECT_FIGURES_TOTAL_BYTES,
+    PDF_DOCUMENT_EMBED_MAX_BYTES,
+    _normalizar_figuras,
+    _normalizar_pdf_document,
+    load_project,
+    save_project,
+)
+from handwrite.renderer import (  # noqa: E402
+    _carregar_glifos,
+    _resolver_caminhos_saida,
+    renderizar_paginas,
+)
 from handwrite.sheets import CANONICAL_SIZE_PX, FIDUCIALS_MM, PAGE_H_MM, PAGE_W_MM  # noqa: E402
 
 
@@ -467,7 +501,7 @@ def test_extensoes_com_ponto_no_nome(tmp_path: Path) -> None:
         def create_file_dialog(self, mode: int, **kwargs):
             return str(tmp_path / "Relatorio v1.2")
 
-    bridge.set_window(_DummyWin())
+    bridge._set_window(_DummyWin())
     assert bridge.save_project_dialog()["path"].endswith("Relatorio v1.2.hwpy")
     assert bridge.save_pdf_dialog()["path"].endswith("Relatorio v1.2.pdf")
 
@@ -515,3 +549,462 @@ def test_contratos_js_lote1() -> None:
 
     i18n_js = (ROOT_DIR / "ui" / "js" / "i18n.js").read_text(encoding="utf-8")
     assert i18n_js.count('"toast.profileNotFound":') == 5
+
+
+# ------------------------------------------------------------------
+# Auditoria pre-release v1.1.0 - Lote 1 (Seguranca Critica & Limites)
+# ------------------------------------------------------------------
+def test_crit01_atalho_desktop_sem_param_publico_e_env_ps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sig = inspect.signature(HandwriteBridge.criar_atalho_desktop)
+    assert list(sig.parameters.keys()) == ["self"]
+
+    curly_dir = tmp_path / "Dir\u2018Quote\u2019Test"
+    curly_dir.mkdir()
+    bridge = HandwriteBridge(base_dir=tmp_path)
+    captured: dict = {}
+
+    class _FakeProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def _fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs.get("env", {})
+        (curly_dir / "HandwritePy.lnk").write_bytes(b"lnk")
+        return _FakeProc()
+
+    monkeypatch.setattr(bridge_mod.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(bridge_mod.subprocess, "run", _fake_run)
+    res = bridge._criar_atalho_desktop(desktop_dir=curly_dir)
+    assert res["ok"] is True
+
+    script = captured["cmd"][-1]
+    assert "$env:HW_LNK_PATH" in script
+    assert "$env:HW_TARGET_PATH" in script
+    assert "$env:HW_WORKING_DIR" in script
+    assert "$env:HW_ICON_LOCATION" in script
+    assert "$env:HW_ARGUMENTS" in script
+    assert str(curly_dir) not in script
+    assert "\u2018" not in script and "\u2019" not in script
+    assert captured["env"]["HW_LNK_PATH"] == str((curly_dir / "HandwritePy.lnk").resolve())
+
+
+def test_crit02_unc_contencao_perfil_hwpy_extractor_e_renderer(tmp_path: Path) -> None:
+    # Helper UNC
+    for unc in (
+        r"\\evil-host\share\file.pdf",
+        "//evil-host/share/file.pdf",
+        r"\\?\UNC\evil-host\share\file.pdf",
+    ):
+        assert is_unc_path(unc) is True
+        with pytest.raises(ValueError):
+            reject_unc_path(unc)
+        with pytest.raises(ValueError):
+            _validar_documento_origem(unc)
+        with pytest.raises(ValueError):
+            _carregar_fundo_personalizado(unc, 200, 200)
+        with pytest.raises(ValueError):
+            load_project(unc)
+        with pytest.raises(ValueError):
+            save_project(unc, {"segments": [["a", "#141414"]]})
+        with pytest.raises(ValueError):
+            _normalizar_pdf_document({"name": "a.pdf", "path": unc})
+
+    assert is_unc_path(str(tmp_path / "local.pdf")) is False
+
+    # _match_available_profile nao chama Path.exists em caminhos arbitrarios
+    bridge = HandwriteBridge(base_dir=tmp_path)
+    evil_profile = tmp_path / "fora"
+    evil_profile.mkdir()
+    (evil_profile / "metadados.json").write_text('{"version":1,"glifos":{}}', encoding="utf-8")
+
+    with patch.object(Path, "exists", side_effect=AssertionError("Nao deveria chamar exists()")):
+        assert bridge._match_available_profile(r"\\attacker\share\x") is None
+        assert bridge._match_available_profile(str(evil_profile)) is None
+
+    # _resolve_profile_dir bloqueia pasta fora de perfis/, glifos/ e demo_profile
+    with pytest.raises(ValueError):
+        bridge._resolve_profile_dir(str(evil_profile))
+    with pytest.raises(ValueError):
+        bridge._resolve_profile_dir("../fora")
+    with pytest.raises(ValueError):
+        bridge._resolve_profile_dir(r"\\attacker\share\perfil")
+
+    # _hydrate_pdf_document_from_project prioriza data_b64, ignora UNC e nao re-embute path externo
+    doc_emb = pymupdf.open()
+    doc_emb.new_page(width=200, height=200)
+    pdf_emb_bytes = doc_emb.tobytes()
+    doc_emb.close()
+
+    doc_ext = pymupdf.open()
+    doc_ext.new_page(width=300, height=300)
+    ext_pdf = tmp_path / "externo_local.pdf"
+    doc_ext.save(str(ext_pdf))
+    doc_ext.close()
+
+    state_both = {
+        "mode": "pdf_regions",
+        "pdf_document": {
+            "name": "embutido.pdf",
+            "path": str(ext_pdf),
+            "is_pdf": True,
+            "page_count": 1,
+            "data_b64": base64.b64encode(pdf_emb_bytes).decode("ascii"),
+        },
+    }
+    info_both = bridge._hydrate_pdf_document_from_project(state_both)
+    assert info_both is not None and info_both["missing"] is False
+    assert info_both["document"]["name"] == "embutido.pdf"
+    assert Path(info_both["document"]["path"]).resolve() != ext_pdf.resolve()
+    bridge._cleanup_dropped_temp_files()
+
+    # Path UNC no .hwpy retorna missing sem tocar disco
+    info_unc = bridge._hydrate_pdf_document_from_project(
+        {
+            "mode": "pdf_regions",
+            "pdf_document": {
+                "name": "unc.pdf",
+                "path": r"\\evil\share\unc.pdf",
+                "is_pdf": True,
+                "page_count": 1,
+            },
+        }
+    )
+    assert info_unc is not None and info_unc["missing"] is True
+    assert info_unc["document"]["path"] is None
+
+    # Path externo sem data_b64 carrega mas NAO e re-embutido silenciosamente ao salvar
+    info_ext = bridge._hydrate_pdf_document_from_project(
+        {
+            "mode": "pdf_regions",
+            "pdf_document": {
+                "name": ext_pdf.name,
+                "path": str(ext_pdf),
+                "is_pdf": True,
+                "page_count": 1,
+            },
+        }
+    )
+    assert info_ext is not None and info_ext["missing"] is False
+    resave_path = tmp_path / "resaved.hwpy"
+    res_save = bridge.save_project(
+        {"mode": "pdf_regions", "regions": [], "pdf_document": {"name": ext_pdf.name, "path": str(ext_pdf)}},
+        path=str(resave_path),
+    )
+    assert res_save["ok"] is True
+    resaved_data = json.loads(resave_path.read_text(encoding="utf-8"))
+    assert "data_b64" not in (resaved_data.get("pdf_document") or {})
+
+    # extractor.validar_layout_dict exige regex ^U\+[0-9A-Fa-f]{4,6}$
+    base_layout = {
+        "page_size_mm": [210, 297],
+        "canonical_size_px": [2480, 3508],
+        "fiducials_mm": FIDUCIALS_MM,
+        "cells": [
+            {
+                "page": 0,
+                "char": "a",
+                "unicode": "U+0061",
+                "variation": 0,
+                "x": 0.1,
+                "y": 0.1,
+                "w": 0.1,
+                "h": 0.1,
+            }
+        ],
+    }
+    assert validar_layout_dict(base_layout) is base_layout
+    base_layout["cells"][0]["unicode"] = "U+1F600"
+    assert validar_layout_dict(base_layout) is base_layout
+    for bad_uni in ("D:evil", ".", "..", "U+12", "U+1234567", "../a", "0061"):
+        base_layout["cells"][0]["unicode"] = bad_uni
+        with pytest.raises(ValueError):
+            validar_layout_dict(base_layout)
+
+    # renderer._carregar_glifos bloqueia traversal
+    outside_png = tmp_path / "outside.png"
+    Image.new("RGBA", (10, 10), (0, 0, 0, 255)).save(outside_png)
+    gdir = tmp_path / "g_trav"
+    gdir.mkdir()
+    (gdir / "metadados.json").write_text(
+        json.dumps({"glifos": {"a": [{"arquivo": "../outside.png"}]}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError):
+        _carregar_glifos(gdir)
+
+
+def test_alt01_open_in_os_e_metodos_internos_renomeados(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for old_name in (
+        "set_window",
+        "set_native_drop_enabled",
+        "handle_native_drop_event",
+        "cleanup_dropped_temp_files",
+    ):
+        assert not hasattr(HandwriteBridge, old_name)
+
+    base = tmp_path / "app"
+    base.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    bridge = HandwriteBridge(base_dir=base)
+
+    # Bloqueia UNC, extensoes executaveis e diretorios fora da base
+    exe_file = base / "bad.exe"
+    exe_file.write_bytes(b"MZ")
+    bat_file = base / "bad.bat"
+    bat_file.write_text("echo hi", encoding="utf-8")
+    ps1_file = base / "bad.ps1"
+    ps1_file.write_text("Write-Host hi", encoding="utf-8")
+    safe_pdf = base / "ok.pdf"
+    safe_pdf.write_bytes(b"%PDF-1.4")
+
+    opened: list[str] = []
+    monkeypatch.setattr(bridge_mod.os, "startfile", lambda p: opened.append(p), raising=False)
+    monkeypatch.setattr(bridge_mod.webbrowser, "open", lambda u: opened.append(u))
+
+    assert bridge.open_in_os(r"\\evil\share\a.pdf")["ok"] is False
+    assert bridge.open_in_os(str(exe_file))["ok"] is False
+    assert bridge.open_in_os(str(bat_file))["ok"] is False
+    assert bridge.open_in_os(str(ps1_file))["ok"] is False
+    assert bridge.open_in_os(str(other))["ok"] is False
+    assert opened == []
+
+    assert bridge.open_in_os(str(base))["ok"] is True
+    assert bridge.open_in_os(str(safe_pdf))["ok"] is True
+    assert len(opened) == 2
+
+    # Pasta de saida gerada na sessao passa a ser permitida
+    bridge._session_output_dirs.add(other.resolve())
+    assert bridge.open_in_os(str(other))["ok"] is True
+
+
+def test_alt02_limites_raster_pdf_e_fundo_png_alfa(tmp_path: Path) -> None:
+    # PDF gigante respeita teto sem piso fixo de 36 DPI
+    giant_pdf = tmp_path / "giant.pdf"
+    doc = pymupdf.open()
+    doc.new_page(width=20000, height=20000)
+    doc.save(str(giant_pdf))
+    doc.close()
+
+    img, _, _ = rasterizar_pagina_documento(giant_pdf, page_index=0, dpi=300)
+    try:
+        assert max(img.size) <= DOCUMENT_MAX_RASTER_DIM
+        assert img.width * img.height <= DOCUMENT_MAX_PIXELS
+    finally:
+        img.close()
+
+    # PDF com mais paginas que DOCUMENT_MAX_PAGES e rejeitado
+    many_pdf = tmp_path / "many.pdf"
+    doc_many = pymupdf.open()
+    for _ in range(DOCUMENT_MAX_PAGES + 1):
+        doc_many.new_page(width=100, height=100)
+    doc_many.save(str(many_pdf))
+    doc_many.close()
+    with pytest.raises(ValueError):
+        rasterizar_pagina_documento(many_pdf, page_index=0, dpi=72)
+
+    # PNG transparente em _carregar_fundo_personalizado e achatado sobre branco
+    alpha_png = tmp_path / "alpha.png"
+    Image.new("RGBA", (200, 200), (0, 0, 0, 0)).save(alpha_png)
+    fundo, _, _, _ = _carregar_fundo_personalizado(alpha_png, 200, 200)
+    try:
+        arr = np.asarray(fundo, dtype=np.uint8)
+        assert float(arr.mean()) == 255.0
+    finally:
+        fundo.close()
+
+    # PDF com senha rejeitado em _carregar_fundo_personalizado
+    locked = _png_para_pdf(alpha_png, tmp_path / "locked_bg.pdf", password="secret")
+    with pytest.raises(ValueError, match="senha"):
+        _carregar_fundo_personalizado(locked, 200, 200)
+
+
+def test_alt03_bombas_memoria_e_limites_io(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # salvar_glifo_digital valida dimensoes de entrada/saida e DecompressionBombError
+    perfil = create_profile(tmp_path, "Pad Limits")
+    pdir = Path(perfil["caminho"])
+
+    big_png_buf = io.BytesIO()
+    Image.new("RGBA", (4100, 10), (0, 0, 0, 255)).save(big_png_buf, format="PNG")
+    with pytest.raises(ValueError):
+        salvar_glifo_digital(pdir, "a", big_png_buf.getvalue())
+
+    # Saida redimensionada > 2048px
+    tall_ink = io.BytesIO()
+    im_small = Image.new("RGBA", (4000, 10), (0, 0, 0, 255))
+    im_small.save(tall_ink, format="PNG")
+    with pytest.raises(ValueError):
+        salvar_glifo_digital(pdir, "a", tall_ink.getvalue())
+
+    def _bomb(*args, **kwargs):
+        raise Image.DecompressionBombError("bomb")
+
+    with patch("handwrite.profiles.Image.open", side_effect=_bomb):
+        with pytest.raises(ValueError):
+            salvar_glifo_digital(pdir, "a", b"fakepng")
+
+    # markup.open_validated_figure_bytes valida DOCUMENT_MAX_PIXELS
+    small_buf = io.BytesIO()
+    Image.new("RGB", (10, 10), (255, 255, 255)).save(small_buf, format="PNG")
+    with patch("handwrite.markup.DOCUMENT_MAX_PIXELS", 50):
+        with pytest.raises(ValueError, match="pixels"):
+            open_validated_figure_bytes(small_buf.getvalue())
+
+    # projects.load_project aplica limite de tamanho, UnicodeDecodeError e RecursionError
+    proj_file = tmp_path / "p.hwpy"
+    proj_file.write_bytes(b"\xff\xfe\x00\x00")
+    with pytest.raises(ValueError):
+        load_project(proj_file)
+
+    proj_file.write_text('{"schema_version":"1.0"}', encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_project(proj_file, max_bytes=5)
+
+    with patch("handwrite.projects.json.loads", side_effect=RecursionError("deep")):
+        with pytest.raises(ValueError):
+            load_project(proj_file)
+
+    # _normalizar_pdf_document checa len antes de re.sub
+    with patch("handwrite.projects.re.sub", side_effect=AssertionError("Nao deveria chamar re.sub")):
+        with pytest.raises(ValueError):
+            _normalizar_pdf_document(
+                {
+                    "name": "huge.pdf",
+                    "data_b64": "A" * (PDF_DOCUMENT_EMBED_MAX_BYTES * 2),
+                }
+            )
+
+    # _normalizar_figuras aplica teto agregado
+    tiny_png_b64 = base64.b64encode(small_buf.getvalue()).decode("ascii")
+    with patch("handwrite.projects.MAX_PROJECT_FIGURES_TOTAL_BYTES", 10):
+        with pytest.raises(ValueError, match="total"):
+            _normalizar_figuras([{"id": "f1", "name": "f1.png", "data_b64": tiny_png_b64}])
+
+    # import_scan e validate_dropped_paths aplicam limites
+    bridge = HandwriteBridge(base_dir=tmp_path)
+    png_file = tmp_path / "scan.png"
+    png_file.write_bytes(small_buf.getvalue())
+    bad_ext = tmp_path / "bad.txt"
+    bad_ext.write_text("hi", encoding="utf-8")
+    assert bridge.import_scan([str(png_file)] * (DROP_MAX_FILES + 1), profile=perfil["id"])["ok"] is False
+    assert bridge.import_scan([str(bad_ext)], profile=perfil["id"])["ok"] is False
+
+    empty_layout = tmp_path / "empty_layout.json"
+    empty_layout.write_bytes(b"")
+    val_empty = bridge.validate_dropped_paths([str(empty_layout)], kind="layout")
+    assert val_empty["ok"] is False
+    assert "empty_layout.json" in val_empty["rejected"]
+
+    assert bridge.import_scan([str(png_file)], layout_path=str(empty_layout), profile=perfil["id"])["ok"] is False
+
+
+def test_med02_med04_e_bai04(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # MED-02: clear_dropped_temp_files retorna _err sem stacktrace
+    bridge = HandwriteBridge(base_dir=tmp_path)
+    res_clear = bridge.clear_dropped_temp_files("invalid_kind")
+    assert res_clear["ok"] is False
+    assert res_clear["cleaned"] is False
+    assert res_clear["kind"] == "invalid_kind"
+    assert res_clear["error"]
+
+    # MED-04: allow_nan=False e rejeicao de bool/NaN/Inf
+    with pytest.raises(ValueError):
+        atomic_write_json(tmp_path / "nan.json", {"x": float("nan")})
+    with pytest.raises(ValueError):
+        save_project(tmp_path / "nan.hwpy", {"escala": float("nan")})
+    with pytest.raises(ValueError):
+        save_project(tmp_path / "bool.hwpy", {"seed": True})
+    with pytest.raises(ValueError):
+        _normalizar_pdf_document({"name": "..", "is_pdf": True})
+    with pytest.raises(ValueError):
+        _normalizar_pdf_document({"name": "ok.pdf", "page_count": float("inf")})
+    with pytest.raises(ValueError):
+        _normalizar_pdf_document({"name": "ok.pdf", "page_count": True})
+
+    small_buf = io.BytesIO()
+    Image.new("RGB", (10, 10), (255, 255, 255)).save(small_buf, format="PNG")
+    tiny_b64 = base64.b64encode(small_buf.getvalue()).decode("ascii")
+    with pytest.raises(ValueError):
+        _normalizar_figuras([{"id": "f1", "name": ".", "data_b64": tiny_b64}])
+
+    perfil = create_profile(tmp_path, "NumCheck")
+    pdir = Path(perfil["caminho"])
+    with pytest.raises(ValueError):
+        update_glyph_offset(pdir, "a", 0, float("nan"))
+    with pytest.raises(ValueError):
+        update_glyph_offset(pdir, "a", 0, True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        renderizar_paginas("oi", glifos_dir=pdir, escala=float("inf"))
+    with pytest.raises(ValueError):
+        renderizar_paginas("oi", glifos_dir=pdir, espacamento=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        renderizar_paginas("oi", glifos_dir=pdir, max_paginas=9999)
+
+    assert bridge.render_preview({"profile": perfil["id"], "texto": "a", "max_paginas": 9999})["ok"] is False
+    assert bridge.render_preview({"profile": perfil["id"], "texto": "a", "escala": True})["ok"] is False
+
+    # BAI-04: nomes reservados, trailing dot/space, truncamento <= 255
+    for reserved in ("CON", "nul.png", "COM1.pdf", "LPT9.hwpy"):
+        with pytest.raises(ValueError):
+            _sanitize_dropped_filename(reserved)
+    assert _sanitize_dropped_filename("arquivo.png . ") == "arquivo.png"
+    long_name = _sanitize_dropped_filename("a" * 300 + ".png")
+    assert len(long_name) <= 255 and long_name.endswith(".png")
+
+    # BAI-04: UnicodeDecodeError tratado
+    bad_meta_dir = tmp_path / "bad_utf8"
+    bad_meta_dir.mkdir()
+    (bad_meta_dir / "metadados.json").write_bytes(b"\xff\xfe")
+    with pytest.raises(ValueError):
+        _ler_metadados(bad_meta_dir)
+
+    prefs_path = bridge._prefs_path()
+    prefs_path.parent.mkdir(parents=True, exist_ok=True)
+    prefs_path.write_bytes(b"\xff\xfe")
+    assert bridge._load_ui_preferences() == {}
+
+    # BAI-04: fallback POSIX nao usa /tmp/HandwritePy previsivel
+    fake_exe = tmp_path / "ro_bin" / "HandwritePy"
+    fake_exe.parent.mkdir(parents=True)
+    fake_exe.write_bytes(b"")
+    fake_tmp = tmp_path / "posix_tmp"
+    fake_tmp.mkdir()
+    real_os = profiles_mod.os
+
+    class _FakePosixOs:
+        name = "posix"
+
+        @staticmethod
+        def getuid() -> int:
+            return 12345
+
+        @staticmethod
+        def lstat(p):
+            return type("S", (), {"st_uid": 12345})()
+
+        def __getattr__(self, item: str):
+            return getattr(real_os, item)
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(fake_exe))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(profiles_mod, "os", _FakePosixOs())
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "unwritable_xdg"))
+    monkeypatch.setattr(profiles_mod.tempfile, "gettempdir", lambda: str(fake_tmp))
+    monkeypatch.setattr(
+        profiles_mod,
+        "_is_dir_writable",
+        lambda p: Path(p).resolve().parent == fake_tmp.resolve(),
+    )
+    resolved_posix = resolve_writable_base_dir()
+    assert resolved_posix != (fake_tmp / "HandwritePy").resolve()
+    assert resolved_posix.name.startswith("HandwritePy-")

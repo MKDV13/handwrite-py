@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
 import tempfile
 import uuid
@@ -40,6 +41,7 @@ INK_HIGH_MIN = 115.0
 INK_HIGH_MAX = 160.0
 INK_GAMMA = 0.65
 OMR_MIN_CONTRAST = 45.0
+_UNICODE_CODE_RE = re.compile(r"^U\+[0-9A-Fa-f]{4,6}$")
 
 DEFAULT_CANONICAL_LAYOUT: dict[str, Any] = {
     "page_size_mm": [PAGE_W_MM, PAGE_H_MM],
@@ -477,7 +479,10 @@ def _proximo_indice_variacao(
             if stem.isdigit():
                 maior = max(maior, int(stem))
 
-    char_dir = out_root / unicode_code
+    out_root_resolved = out_root.resolve()
+    char_dir = (out_root_resolved / unicode_code).resolve()
+    if char_dir == out_root_resolved or not char_dir.is_relative_to(out_root_resolved):
+        raise ValueError(f"Codigo unicode fora do diretorio do perfil: {unicode_code!r}")
     if char_dir.is_dir():
         for png_file in char_dir.glob("*.png"):
             if png_file.stem.isdigit():
@@ -563,12 +568,8 @@ def validar_layout_dict(layout: Any) -> dict[str, Any]:
             )
 
         unicode_code = cell.get("unicode")
-        if (
-            not isinstance(unicode_code, str)
-            or not unicode_code
-            or "/" in unicode_code
-            or "\\" in unicode_code
-            or ".." in unicode_code
+        if not isinstance(unicode_code, str) or not _UNICODE_CODE_RE.fullmatch(
+            unicode_code
         ):
             raise ValueError(
                 f"Schema invalido no layout: cells[{idx}].unicode invalido."
@@ -615,7 +616,7 @@ def validar_layout(layout_path: str | Path) -> dict[str, Any]:
 
     try:
         layout = json.loads(lpath.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"Arquivo de layout JSON invalido ({lpath}): {exc}") from exc
 
     return validar_layout_dict(layout)
@@ -683,7 +684,7 @@ def extrair_glifos(
                     raise ValueError(
                         f"metadados.json invalido em {out_root}: objeto JSON esperado."
                     )
-            except json.JSONDecodeError as exc:
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 if acumular:
                     raise ValueError(
                         f"metadados.json invalido em {out_root}: {exc}"
@@ -718,6 +719,8 @@ def extrair_glifos(
                 dir=str(out_root.parent),
             )
         )
+        out_root_resolved = out_root.resolve()
+        stage_root_resolved = stage_dir.resolve()
         staged_rel_files: list[str] = []
 
         try:
@@ -770,10 +773,25 @@ def extrair_glifos(
                     else:
                         var_idx = int(cell["variation"])
 
-                    char_stage_dir = stage_dir / unicode_code
+                    char_stage_dir = (stage_root_resolved / unicode_code).resolve()
+                    if (
+                        char_stage_dir == stage_root_resolved
+                        or not char_stage_dir.is_relative_to(stage_root_resolved)
+                    ):
+                        raise ValueError(
+                            f"Diretorio de glifo invalido no staging: {unicode_code!r}"
+                        )
                     char_stage_dir.mkdir(parents=True, exist_ok=True)
                     rel_file = f"{unicode_code}/{var_idx}.png"
-                    Image.fromarray(rgba, mode="RGBA").save(stage_dir / rel_file)
+                    stage_file = (stage_root_resolved / rel_file).resolve()
+                    if (
+                        stage_file == stage_root_resolved
+                        or not stage_file.is_relative_to(stage_root_resolved)
+                    ):
+                        raise ValueError(
+                            f"Arquivo de glifo invalido no staging: {rel_file!r}"
+                        )
+                    Image.fromarray(rgba, mode="RGBA").save(stage_file)
                     staged_rel_files.append(rel_file)
 
                     glifos_meta.setdefault(ch_char, []).append(
@@ -834,12 +852,19 @@ def extrair_glifos(
                     else:
                         out_root.mkdir(parents=True, exist_ok=True)
                         for rel_file in staged_rel_files:
-                            dest_file = out_root / rel_file
+                            dest_file = (out_root_resolved / rel_file).resolve()
+                            if (
+                                dest_file == out_root_resolved
+                                or not dest_file.is_relative_to(out_root_resolved)
+                            ):
+                                raise ValueError(
+                                    f"Destino de glifo fora do diretorio de saida: {rel_file!r}"
+                                )
                             dest_file.parent.mkdir(parents=True, exist_ok=True)
-                            os.replace(stage_dir / rel_file, dest_file)
+                            os.replace(stage_root_resolved / rel_file, dest_file)
                         atomic_write_json(out_root / "metadados.json", metadados)
                         ativos = {
-                            (out_root / item["arquivo"]).resolve()
+                            (out_root_resolved / item["arquivo"]).resolve()
                             for itens in glifos_meta.values()
                             for item in itens
                             if isinstance(item, dict) and item.get("arquivo")
@@ -866,9 +891,16 @@ def extrair_glifos(
                 committed_files: list[Path] = []
                 try:
                     for rel_file in staged_rel_files:
-                        dest_file = out_root / rel_file
+                        dest_file = (out_root_resolved / rel_file).resolve()
+                        if (
+                            dest_file == out_root_resolved
+                            or not dest_file.is_relative_to(out_root_resolved)
+                        ):
+                            raise ValueError(
+                                f"Destino de glifo fora do diretorio de saida: {rel_file!r}"
+                            )
                         dest_file.parent.mkdir(parents=True, exist_ok=True)
-                        os.replace(stage_dir / rel_file, dest_file)
+                        os.replace(stage_root_resolved / rel_file, dest_file)
                         committed_files.append(dest_file)
                     atomic_write_json(out_root / "metadados.json", metadados)
                 except Exception:

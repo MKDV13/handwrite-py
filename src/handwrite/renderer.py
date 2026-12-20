@@ -71,8 +71,15 @@ from handwrite.paper import (
     inspecionar_documento_paginas,
     rasterizar_pagina_documento,
 )
+from handwrite.profiles import (
+    _validate_finite_float,
+    _validate_strict_int,
+    is_unc_path,
+)
 from handwrite.projects import normalizar_regioes
 from handwrite.scanner import _finalizar_pagina_escaneada
+
+MAX_RENDER_PAGES = 200
 
 ALPHA_GAIN_LUT = [
     0 if v == 0 else min(255, int(round(((v / 255.0) ** 0.78) * 1.15 * 255.0)))
@@ -204,7 +211,8 @@ def _carregar_glifos(
     glifos_dir: Path,
 ) -> tuple[dict[str, Any], dict[str, list[tuple[dict[str, Any], Image.Image]]]]:
     """Carrega metadados.json e canais alfa dos glifos em memoria."""
-    meta_path = glifos_dir / "metadados.json"
+    glifos_root = glifos_dir.resolve()
+    meta_path = glifos_root / "metadados.json"
     if not meta_path.is_file():
         raise FileNotFoundError(f"Arquivo metadados.json nao encontrado em: {glifos_dir}")
 
@@ -213,7 +221,16 @@ def _carregar_glifos(
     for ch, variacoes in meta.get("glifos", {}).items():
         lista: list[tuple[dict[str, Any], Image.Image]] = []
         for item in variacoes:
-            img_path = glifos_dir / item["arquivo"]
+            arquivo = item.get("arquivo")
+            if not isinstance(arquivo, str) or not arquivo.strip():
+                continue
+            if is_unc_path(arquivo):
+                raise ValueError(f"Caminho de glifo UNC bloqueado: {arquivo!r}")
+            img_path = (glifos_root / arquivo).resolve()
+            if img_path == glifos_root or not img_path.is_relative_to(glifos_root):
+                raise ValueError(
+                    f"Caminho de glifo fora do perfil bloqueado: {arquivo!r}"
+                )
             if not img_path.is_file():
                 continue
             with Image.open(img_path) as im:
@@ -2355,10 +2372,18 @@ def _renderizar_paginas_core(
     _box_meta_out: dict[str, Any] | None = None,
 ) -> tuple[list[Image.Image], list[str]]:
     """Nucleo de renderizacao compartilhado entre modo continuo e caixas de regiao."""
-    if escala <= 0:
-        raise ValueError("A escala deve ser maior que zero.")
-    if espacamento <= 0:
-        raise ValueError("O espacamento deve ser maior que zero.")
+    escala = _validate_finite_float(escala, "escala", positive=True)
+    espacamento = _validate_finite_float(espacamento, "espacamento", positive=True)
+    if pauta_mm is not None:
+        pauta_mm = _validate_finite_float(pauta_mm, "pauta_mm", positive=True)
+    if seed is not None:
+        seed = _validate_strict_int(seed, "seed")
+    if max_paginas is not None:
+        max_paginas = _validate_strict_int(max_paginas, "max_paginas")
+        if max_paginas <= 0 or max_paginas > MAX_RENDER_PAGES:
+            raise ValueError(
+                f"max_paginas deve estar entre 1 e {MAX_RENDER_PAGES}."
+            )
 
     micro_variacao_norm = _normalizar_micro_variacao(micro_variacao)
     micro_eff = micro_variacao_norm if ritmo_humano else 0.0
@@ -4049,10 +4074,10 @@ def renderizar_lista_pdf_regioes(
     filename: str | None = None,
 ) -> dict[str, Any]:
     """Renderiza regioes manuscritas sobre todas (ou uma) pagina de um PDF ou imagem."""
-    if escala <= 0:
-        raise ValueError("A escala deve ser maior que zero.")
-    if espacamento <= 0:
-        raise ValueError("O espacamento deve ser maior que zero.")
+    escala = _validate_finite_float(escala, "escala", positive=True)
+    espacamento = _validate_finite_float(espacamento, "espacamento", positive=True)
+    if seed is not None:
+        seed = _validate_strict_int(seed, "seed")
     parse_hex_color(cor_hex)
     micro_norm = _normalizar_micro_variacao(micro_variacao)
     regioes_norm = normalizar_regioes(regioes)

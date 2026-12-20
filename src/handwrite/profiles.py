@@ -48,6 +48,66 @@ _WINDOWS_RESERVED_NAMES = frozenset(
     }
 )
 
+DIGITAL_GLYPH_MAX_SRC_DIM = 4096
+DIGITAL_GLYPH_MAX_OUT_DIM = 2048
+
+
+def is_unc_path(path: str | Path) -> bool:
+    """Retorna True para caminhos UNC/rede (\\\\host\\..., //host/..., \\\\?\\UNC\\...)."""
+    raw = str(path or "").strip()
+    if not raw:
+        return False
+    norm = raw.replace("/", "\\")
+    if not norm.startswith("\\\\"):
+        return False
+    low = norm.lower()
+    if low.startswith("\\\\?\\unc\\") or low.startswith("\\\\.\\unc\\"):
+        return True
+    if low.startswith("\\\\?\\") or low.startswith("\\\\.\\"):
+        rest = norm[4:]
+        if len(rest) >= 2 and rest[0].isalpha() and rest[1] == ":":
+            return False
+        return True
+    return True
+
+
+def reject_unc_path(path: str | Path, context: str = "Caminho") -> str:
+    """Rejeita caminhos UNC/rede para evitar vazamento NTLM ou travamentos SMB."""
+    raw = str(path or "").strip()
+    if is_unc_path(raw):
+        raise ValueError(f"{context} UNC/rede nao permitido: {raw!r}")
+    return raw
+
+
+def _validate_finite_float(
+    value: Any,
+    field_name: str,
+    *,
+    positive: bool = False,
+) -> float:
+    """Valida numero float finito (rejeitando bool, None, NaN, Inf e opcionalmente <= 0)."""
+    if isinstance(value, bool) or value is None:
+        raise ValueError(f"Campo '{field_name}' deve ser um numero finito.")
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"Campo '{field_name}' deve ser um numero finito.") from exc
+    if not math.isfinite(num):
+        raise ValueError(f"Campo '{field_name}' deve ser um numero finito.")
+    if positive and num <= 0.0:
+        raise ValueError(f"Campo '{field_name}' deve ser maior que zero.")
+    return num
+
+
+def _validate_strict_int(value: Any, field_name: str) -> int:
+    """Valida inteiro estrito (rejeitando bool, float, None, NaN, Inf e overflow)."""
+    if isinstance(value, (bool, float)) or value is None:
+        raise ValueError(f"Campo '{field_name}' deve ser um numero inteiro valido.")
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"Campo '{field_name}' deve ser um numero inteiro valido.") from exc
+
 
 def _sanitize_profile_slug(nome: str) -> str:
     """Converte nome de perfil em slug seguro para nome de diretorio."""
@@ -77,7 +137,7 @@ def _ler_metadados(profile_dir: Path) -> dict[str, Any]:
         )
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"metadados.json invalido em {profile_dir}: {exc}") from exc
     if not isinstance(meta, dict):
         raise ValueError(f"metadados.json invalido em {profile_dir}.")
@@ -124,8 +184,11 @@ def _atomic_write_bytes(target_path: Path, data: bytes) -> None:
         raise
 
 
-def atomic_write_json(target_path: Path, data: Any) -> None:
+def atomic_write_json(
+    target_path: Path, data: Any, *, allow_nan: bool = False
+) -> None:
     """Grava JSON UTF-8 de forma atomica via arquivo temporario + os.replace()."""
+    serialized = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=allow_nan)
     target = Path(target_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
@@ -136,7 +199,7 @@ def atomic_write_json(target_path: Path, data: Any) -> None:
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
-            tmp_file.write(json.dumps(data, ensure_ascii=False, indent=2))
+            tmp_file.write(serialized)
             tmp_file.flush()
             os.fsync(tmp_file.fileno())
         os.replace(tmp_path, target)
@@ -220,6 +283,26 @@ def resolve_writable_base_dir(fallback_dir: Path | None = None) -> Path:
 
         if _is_dir_writable(exe_dir):
             return exe_dir
+
+        if os.name == "posix":
+            if hasattr(os, "getuid"):
+                uid = os.getuid()
+                temp_dir = Path(tempfile.gettempdir()) / f"HandwritePy-{uid}"
+                try:
+                    temp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    try:
+                        os.chmod(temp_dir, 0o700)
+                    except OSError:
+                        pass
+                    if (
+                        not temp_dir.is_symlink()
+                        and os.lstat(temp_dir).st_uid == uid
+                        and _is_dir_writable(temp_dir)
+                    ):
+                        return temp_dir.resolve()
+                except OSError:
+                    pass
+            return Path(tempfile.mkdtemp(prefix="HandwritePy-")).resolve()
 
         temp_dir = Path(tempfile.gettempdir()) / "HandwritePy"
         temp_dir.mkdir(parents=True, exist_ok=True)
@@ -640,6 +723,8 @@ def update_glyph_offset(
     delta_px: float,
 ) -> dict[str, Any]:
     """Ajusta baseline_offset de uma variacao especifica e persiste em metadados.json."""
+    idx = _validate_strict_int(index, "index")
+    delta_val = _validate_finite_float(delta_px, "delta_px")
     pdir = Path(profile_dir)
     with get_profile_lock(pdir):
         meta = _ler_metadados(pdir)
@@ -651,20 +736,20 @@ def update_glyph_offset(
             raise KeyError(f"Caractere nao encontrado no perfil: {char!r}")
 
         variacoes = glifos[char]
-        if index < 0 or index >= len(variacoes):
+        if idx < 0 or idx >= len(variacoes):
             raise IndexError(
-                f"Indice de variacao invalido ({index}) para {char!r}."
+                f"Indice de variacao invalido ({idx}) para {char!r}."
             )
 
-        item = variacoes[index]
-        novo_offset = round(float(item.get("baseline_offset", 0.0)) + float(delta_px), 2)
+        item = variacoes[idx]
+        novo_offset = round(float(item.get("baseline_offset", 0.0)) + delta_val, 2)
         item["baseline_offset"] = novo_offset
         _salvar_metadados(pdir, meta)
 
     return {
         "char": char,
-        "index": index,
-        "variacao": int(item.get("variacao", index)),
+        "index": idx,
+        "variacao": int(item.get("variacao", idx)),
         "arquivo": str(item.get("arquivo", "")),
         "largura": int(item.get("largura", 0)),
         "altura": int(item.get("altura", 0)),
@@ -679,6 +764,7 @@ def delete_glyph_variation(
     index: int,
 ) -> dict[str, Any]:
     """Remove o PNG da variacao do disco, atualiza metadados.json e retorna estado."""
+    idx = _validate_strict_int(index, "index")
     pdir = Path(profile_dir)
     with get_profile_lock(pdir):
         meta = _ler_metadados(pdir)
@@ -690,12 +776,12 @@ def delete_glyph_variation(
             raise KeyError(f"Caractere nao encontrado no perfil: {char!r}")
 
         variacoes = glifos[char]
-        if index < 0 or index >= len(variacoes):
+        if idx < 0 or idx >= len(variacoes):
             raise IndexError(
-                f"Indice de variacao invalido ({index}) para {char!r}."
+                f"Indice de variacao invalido ({idx}) para {char!r}."
             )
 
-        removido = variacoes.pop(index)
+        removido = variacoes.pop(idx)
         arquivo_rel = str(removido.get("arquivo", ""))
         if arquivo_rel:
             pdir_resolved = pdir.resolve()
@@ -916,10 +1002,23 @@ def salvar_glifo_digital(
 
         try:
             with Image.open(io.BytesIO(raw_bytes)) as im:
+                if (
+                    im.width <= 0
+                    or im.height <= 0
+                    or im.width > DIGITAL_GLYPH_MAX_SRC_DIM
+                    or im.height > DIGITAL_GLYPH_MAX_SRC_DIM
+                ):
+                    raise ValueError(
+                        f"Dimensoes do PNG invalidas ou acima do limite ({DIGITAL_GLYPH_MAX_SRC_DIM}px)."
+                    )
                 rgba_src = im.convert("RGBA")
                 arr = np.asarray(rgba_src, dtype=np.uint8)
-        except (OSError, ValueError) as exc:
-            raise ValueError("Imagem PNG invalida.") from exc
+        except ValueError:
+            raise
+        except (Image.DecompressionBombError, OSError) as exc:
+            raise ValueError(
+                "Imagem PNG invalida ou excede os limites permitidos."
+            ) from exc
 
         if arr.ndim != 3 or arr.shape[2] != 4 or arr.shape[0] < 1 or arr.shape[1] < 1:
             raise ValueError("Imagem RGBA invalida.")
@@ -950,12 +1049,26 @@ def salvar_glifo_digital(
         sby0, sby1 = int(ys.min()), int(ys.max()) + 1
         alpha_crop = alpha_u8[sby0:sby1, sbx0:sbx1]
 
-        target_cell_h = float(meta.get("cell_height_px") or 195.0)
+        raw_cell_h = meta.get("cell_height_px")
+        try:
+            target_cell_h = (
+                float(raw_cell_h)
+                if raw_cell_h is not None and not isinstance(raw_cell_h, bool)
+                else 195.0
+            )
+        except (TypeError, ValueError, OverflowError):
+            target_cell_h = 195.0
+        if not math.isfinite(target_cell_h) or target_cell_h <= 0.0:
+            target_cell_h = 195.0
         scale = target_cell_h / float(src_h)
         crop_h, crop_w = alpha_crop.shape
         if abs(scale - 1.0) > 1e-4:
             new_w = max(1, int(round(crop_w * scale)))
             new_h = max(1, int(round(crop_h * scale)))
+            if new_w > DIGITAL_GLYPH_MAX_OUT_DIM or new_h > DIGITAL_GLYPH_MAX_OUT_DIM:
+                raise ValueError(
+                    f"Glifo redimensionado excede o limite de {DIGITAL_GLYPH_MAX_OUT_DIM}px."
+                )
             orig_max = float(alpha_crop.max())
             alpha_img = Image.fromarray(alpha_crop, mode="L").resize(
                 (new_w, new_h),
@@ -971,6 +1084,10 @@ def salvar_glifo_digital(
         else:
             alpha_scaled = alpha_crop
             new_h, new_w = crop_h, crop_w
+            if new_w > DIGITAL_GLYPH_MAX_OUT_DIM or new_h > DIGITAL_GLYPH_MAX_OUT_DIM:
+                raise ValueError(
+                    f"Glifo excede o limite de {DIGITAL_GLYPH_MAX_OUT_DIM}px."
+                )
 
         pad = 2
         out_h = new_h + 2 * pad

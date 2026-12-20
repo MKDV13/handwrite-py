@@ -181,6 +181,7 @@ export function createEditor({
   highlightButtons = [],
   formatWrapButtons = [],
   latexButtons,
+  latexSnippetSelect = null,
   cleanAiBtn,
   statsEl,
   onCleanAi,
@@ -538,6 +539,30 @@ export function createEditor({
         snippet = "$$\n\n$$";
         caretOffset = 3;
       }
+    } else if (kind === "matrix") {
+      const beforeChar = sel.start > 0 ? plain[sel.start - 1] : "";
+      const afterChar = sel.end < plain.length ? plain[sel.end] : "";
+      const prefix = beforeChar && beforeChar !== "\n" ? "\n" : "";
+      const suffix = afterChar && afterChar !== "\n" ? "\n" : "";
+      snippet = `${prefix}$$\n\\begin{pmatrix}\na & b \\\\\nc & d\n\\end{pmatrix}\n$$${suffix}`;
+      caretOffset = snippet.length;
+    } else if (kind === "cases") {
+      const beforeChar = sel.start > 0 ? plain[sel.start - 1] : "";
+      const afterChar = sel.end < plain.length ? plain[sel.end] : "";
+      const prefix = beforeChar && beforeChar !== "\n" ? "\n" : "";
+      const suffix = afterChar && afterChar !== "\n" ? "\n" : "";
+      snippet = `${prefix}$$\nf(x) = \\begin{cases}\nx, & \\text{se } x \\ge 0 \\\\\n-x, & \\text{se } x < 0\n\\end{cases}\n$$${suffix}`;
+      caretOffset = snippet.length;
+    } else if (kind === "aligned") {
+      const beforeChar = sel.start > 0 ? plain[sel.start - 1] : "";
+      const afterChar = sel.end < plain.length ? plain[sel.end] : "";
+      const prefix = beforeChar && beforeChar !== "\n" ? "\n" : "";
+      const suffix = afterChar && afterChar !== "\n" ? "\n" : "";
+      snippet = `${prefix}$$\n\\begin{aligned}\na + b &= c \\\\\nx &= c - b\n\\end{aligned}\n$$${suffix}`;
+      caretOffset = snippet.length;
+    } else if (kind === "boxed") {
+      snippet = selected ? `\\boxed{${selected}}` : "\\boxed{x}";
+      caretOffset = snippet.length;
     }
 
     if (!snippet) return;
@@ -739,6 +764,14 @@ export function createEditor({
     btn.addEventListener("click", () => {
       insertLatex(btn.dataset.latex);
     });
+  });
+
+  latexSnippetSelect?.addEventListener("change", () => {
+    const kind = String(latexSnippetSelect.value || "").trim();
+    latexSnippetSelect.value = "";
+    if (kind) {
+      insertLatex(kind);
+    }
   });
 
   highlightButtons.forEach((btn) => {

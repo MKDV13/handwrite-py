@@ -16,7 +16,11 @@ if _MEIPASS:
         sys.path.insert(0, str(_MEI_SRC))
 
 from handwrite.latex import (  # noqa: E402, F401
+    AlignedToken,
+    BoxedToken,
+    CasesToken,
     FractionToken,
+    MatrixToken,
     RenderItem,
     RenderToken,
     SqrtToken,

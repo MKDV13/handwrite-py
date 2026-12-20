@@ -15,9 +15,12 @@ from PIL import Image, ImageOps
 
 from handwrite.latex import (
     RenderItem,
+    _LATEX_LEVEL3_ENVS,
     _eh_escapado_stream,
     _encontrar_fechamento_delimitador,
     _encontrar_fechamento_dolar_simples,
+    _encontrar_fim_ambiente,
+    _ler_comando_ambiente,
 )
 
 ALLOWED_FIGURE_EXTS: frozenset[str] = frozenset(
@@ -424,6 +427,10 @@ def _latex_span_end(
         if nxt == "[":
             close_pos = _encontrar_fechamento_delimitador(stream, pos + 2, ("\\", "]"))
             return (close_pos + 2) if close_pos is not None else None
+        env_name, after_begin = _ler_comando_ambiente(stream, pos, "begin")
+        if env_name in _LATEX_LEVEL3_ENVS:
+            body, after_end = _encontrar_fim_ambiente(stream, after_begin, env_name)
+            return after_end if body is not None else None
     return None
 
 
@@ -584,7 +591,7 @@ def split_styled_runs(
 
 
 def apply_style_to_render_item(item: RenderItem, style: SpanStyle) -> RenderItem:
-    """Estampa SpanStyle em um RenderItem (RenderToken/Fraction/TallOp/Sqrt)."""
+    """Estampa SpanStyle em um RenderItem (Niveis 1, 2 e 3)."""
     if style == DEFAULT_SPAN_STYLE:
         return item
     return replace(

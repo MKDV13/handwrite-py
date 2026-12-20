@@ -19,7 +19,11 @@ from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen.canvas import Canvas
 
 from handwrite.latex import (
+    AlignedToken,
+    BoxedToken,
+    CasesToken,
     FractionToken,
+    MatrixToken,
     RenderItem,
     RenderToken,
     SqrtToken,
@@ -27,9 +31,13 @@ from handwrite.latex import (
     _DELIMITADOR_PARA_2L,
     _ESCALA_FRACAO,
     _ESCALA_OPERADOR_ALTO,
+    _LATEX_LEVEL3_ENVS,
     _OPERADORES_ALTOS,
+    _contem_elemento_alto,
     _eh_escapado_stream,
+    _encontrar_fim_ambiente,
     _ler_colchetes_opcional,
+    _ler_comando_ambiente,
     tokenizar_latex_paragrafo,
 )
 from handwrite.markup import (
@@ -72,8 +80,11 @@ _FATOR_ATENUACAO_LATEX = 0.35
 _CHARS_ESTRUTURAIS_LATEX: frozenset[str] = (
     _OPERADORES_ALTOS
     | frozenset(_DELIMITADOR_PARA_2L.values())
-    | frozenset({"(", ")", "[", "]", "{", "}", "|", "√", "\u20d7", "=", "≤", "≥", "≠", "≈", "≡"})
+    | frozenset(
+        {"(", ")", "[", "]", "{", "}", "|", "√", "\u20d7", "=", "≤", "≥", "≠", "≈", "≡"}
+    )
 )
+_CHARS_RETICENCIAS_SINTETICAS: frozenset[str] = frozenset({"⋯", "⋮", "⋱"})
 
 
 def _normalizar_micro_variacao(valor: float) -> float:
@@ -543,6 +554,38 @@ def _tokenizar_styled_chars(
     return tokens
 
 
+def _contem_latex_nivel3(itens: list[RenderItem] | tuple[RenderItem, ...]) -> bool:
+    """Retorna True se a sequencia contiver qualquer token LaTeX Nivel 3."""
+    for tok in itens:
+        if isinstance(tok, (MatrixToken, CasesToken, AlignedToken, BoxedToken)):
+            return True
+        if isinstance(tok, SqrtToken) and _contem_latex_nivel3(tok.conteudo):
+            return True
+        if isinstance(tok, FractionToken) and (
+            _contem_latex_nivel3(tok.numerador) or _contem_latex_nivel3(tok.denominador)
+        ):
+            return True
+        if isinstance(tok, TallOpToken) and (
+            _contem_latex_nivel3(tok.sub) or _contem_latex_nivel3(tok.sup)
+        ):
+            return True
+    return False
+
+
+def _merge_span_style(outer: SpanStyle, inner: SpanStyle) -> SpanStyle:
+    if outer == DEFAULT_SPAN_STYLE:
+        return inner
+    if inner == DEFAULT_SPAN_STYLE:
+        return outer
+    return SpanStyle(
+        highlight_rgb=inner.highlight_rgb
+        if inner.highlight_rgb is not None
+        else outer.highlight_rgb,
+        underline=outer.underline or inner.underline,
+        strikethrough=outer.strikethrough or inner.strikethrough,
+    )
+
+
 def _preparar_blocos_documento(
     texto: str | list[tuple[str, str]],
     cor_padrao: str,
@@ -552,46 +595,129 @@ def _preparar_blocos_documento(
 ) -> list[tuple[str, Any]]:
     """Converte texto/segmentos em itens ('paragraph'|'equation'|'image', payload)."""
     default_rgb = parse_hex_color(cor_padrao)
-    raw_blocks = _normalizar_segmentos_em_blocos(
-        texto, cor_padrao, segmentos, latex=latex
-    )
+    if not latex:
+        raw_blocks = _normalizar_segmentos_em_blocos(
+            texto, cor_padrao, segmentos, latex=False
+        )
+        out: list[tuple[str, Any]] = []
+        inline_buf: list[tuple[str, tuple[int, int, int]]] = []
 
-    out: list[tuple[str, Any]] = []
-    inline_buf: list[tuple[str, tuple[int, int, int]]] = []
+        def _flush_plain() -> None:
+            nonlocal inline_buf
+            if not inline_buf:
+                return
+            styled_stream = parse_inline_spans(inline_buf, latex=False)
+            linhas_styled: list[list[StyledChar]] = [[]]
+            for sc in styled_stream:
+                if sc.char == "\n":
+                    linhas_styled.append([])
+                else:
+                    linhas_styled[-1].append(sc)
+            for s_line in linhas_styled:
+                plain_line = "".join(sc.char for sc in s_line)
+                first_rgb = s_line[0].rgb if s_line else default_rgb
+                img_block = parse_image_block_line(plain_line, caption_rgb=first_rgb)
+                if img_block is not None:
+                    out.append(("image", img_block))
+                else:
+                    out.append(("paragraph", s_line))
+            inline_buf = []
 
-    def _flush_inline() -> None:
-        nonlocal inline_buf
-        if not inline_buf:
-            return
-        styled_stream = parse_inline_spans(inline_buf, latex=latex)
-        linhas_styled: list[list[StyledChar]] = [[]]
-        for sc in styled_stream:
-            if sc.char == "\n":
-                linhas_styled.append([])
-            else:
-                linhas_styled[-1].append(sc)
-        for s_line in linhas_styled:
-            plain_line = "".join(sc.char for sc in s_line)
-            first_rgb = s_line[0].rgb if s_line else default_rgb
-            img_block = parse_image_block_line(plain_line, caption_rgb=first_rgb)
-            if img_block is not None:
-                out.append(("image", img_block))
-            else:
-                out.append(("paragraph", s_line))
-        inline_buf = []
-
-    for eh_bloco, itens_bloco in raw_blocks:
-        if eh_bloco:
-            _flush_inline()
-            styled_eq = parse_inline_spans(itens_bloco, latex=False)
-            out.append(("equation", styled_eq))
-        else:
+        for _eh_bloco, itens_bloco in raw_blocks:
             if inline_buf:
                 inline_buf.append(("\n", default_rgb))
             inline_buf.extend(itens_bloco)
+        _flush_plain()
+        return out
 
-    _flush_inline()
-    return out
+    if segmentos is not None:
+        brutos = segmentos
+    elif not isinstance(texto, str):
+        brutos = texto
+    else:
+        brutos = [(texto, cor_padrao)]
+
+    cores_cache: dict[str, tuple[int, int, int]] = {}
+    raw_stream: list[tuple[str, tuple[int, int, int]]] = []
+    prev_was_cr = False
+    inicio_paragrafo = True
+
+    for trecho, seg_cor in brutos:
+        if not trecho:
+            continue
+        if seg_cor is None or not str(seg_cor).strip():
+            seg_rgb = default_rgb
+        else:
+            chave = str(seg_cor).strip()
+            if chave not in cores_cache:
+                cores_cache[chave] = parse_hex_color(chave)
+            seg_rgb = cores_cache[chave]
+
+        for ch in trecho:
+            if ch == "\r":
+                raw_stream.append(("\n", seg_rgb))
+                prev_was_cr = True
+                inicio_paragrafo = True
+                continue
+            if ch == "\n":
+                if prev_was_cr:
+                    prev_was_cr = False
+                    continue
+                raw_stream.append(("\n", seg_rgb))
+                inicio_paragrafo = True
+                continue
+            prev_was_cr = False
+
+            if ch == "\t":
+                if inicio_paragrafo:
+                    raw_stream.append(("\t", seg_rgb))
+                else:
+                    raw_stream.extend([(" ", seg_rgb)] * 4)
+            else:
+                if ch != " ":
+                    inicio_paragrafo = False
+                raw_stream.append((ch, seg_rgb))
+
+    styled_all = parse_inline_spans(raw_stream, latex=True)
+    styled_blocks = _segmentar_stream_em_blocos(styled_all)
+
+    out_blocos: list[tuple[str, Any]] = []
+    for eh_bloco, s_itens in styled_blocks:
+        if eh_bloco:
+            # Permite tags inline ([hl], [u], [s], [cor]) tambem dentro de $$...$$
+            inner_plain = [(sc.char, sc.rgb) for sc in s_itens]
+            inner_parsed = parse_inline_spans(inner_plain, latex=False)
+            if len(inner_parsed) == len(s_itens) and all(
+                a.char == b.char for a, b in zip(inner_parsed, s_itens, strict=True)
+            ):
+                merged_eq = [
+                    StyledChar(
+                        a.char,
+                        a.rgb,
+                        _merge_span_style(b.style, a.style),
+                    )
+                    for a, b in zip(inner_parsed, s_itens, strict=True)
+                ]
+            else:
+                outer_style = s_itens[0].style if s_itens else DEFAULT_SPAN_STYLE
+                merged_eq = [
+                    StyledChar(
+                        sc.char,
+                        sc.rgb,
+                        _merge_span_style(outer_style, sc.style),
+                    )
+                    for sc in inner_parsed
+                ]
+            out_blocos.append(("equation", merged_eq))
+        else:
+            plain_line = "".join(sc.char for sc in s_itens)
+            first_rgb = s_itens[0].rgb if s_itens else default_rgb
+            img_block = parse_image_block_line(plain_line, caption_rgb=first_rgb)
+            if img_block is not None:
+                out_blocos.append(("image", img_block))
+            else:
+                out_blocos.append(("paragraph", s_itens))
+    return out_blocos
 
 
 def _item_style(tok: RenderItem) -> SpanStyle:
@@ -890,6 +1016,205 @@ def _quebrar_paragrafo_colorido(
     return linhas
 
 
+def _segmentar_stream_em_blocos(
+    stream: list[Any],
+) -> list[tuple[bool, list[Any]]]:
+    """Segmenta stream de (char, rgb) ou StyledChar em (eh_bloco_equacao, itens).
+
+    Preserva blocos multilinhas $$...$$, \\[...\\] e ambientes LaTeX Nivel 3
+    (\\begin{pmatrix}, cases, aligned, align, align*, etc.) sem quebrar '\\\\'
+    interno como paragrafo separado.
+    """
+    is_styled = bool(stream and isinstance(stream[0], StyledChar))
+
+    def _char_at(seq: list[Any], idx: int) -> str:
+        item = seq[idx]
+        return item.char if is_styled else item[0]
+
+    def _as_space(item: Any) -> Any:
+        if is_styled:
+            return StyledChar(" ", item.rgb, item.style)
+        return (" ", item[1])
+
+    def _pair_stream(seq: list[Any]) -> list[tuple[str, tuple[int, int, int]]]:
+        if is_styled:
+            return [(it.char, it.rgb) for it in seq]
+        return seq
+
+    pairs = _pair_stream(stream)
+    blocos: list[tuple[bool, list[Any]]] = []
+    inline_buf: list[Any] = []
+
+    def _flush_inline(antes_de_bloco: bool = False) -> None:
+        nonlocal inline_buf
+        if antes_de_bloco:
+            while inline_buf and _char_at(inline_buf, -1) in (" ", "\t"):
+                inline_buf.pop()
+            if inline_buf and _char_at(inline_buf, -1) == "\n":
+                inline_buf.pop()
+            if not inline_buf:
+                return
+        linha_atual: list[Any] = []
+        for item in inline_buf:
+            ch_it = item.char if is_styled else item[0]
+            if ch_it == "\n":
+                blocos.append((False, linha_atual))
+                linha_atual = []
+            else:
+                linha_atual.append(item)
+        blocos.append((False, linha_atual))
+        inline_buf = []
+
+    def _dividir_conteudo_bloco(inner_items: list[Any]) -> list[list[Any]]:
+        inner_pairs = _pair_stream(inner_items)
+        sub_blocos: list[list[Any]] = []
+        cur_sub: list[Any] = []
+        depth_cb = 0
+        env_depth = 0
+        k_in = 0
+        n_in = len(inner_items)
+        while k_in < n_in:
+            item_in = inner_items[k_in]
+            c_in = item_in.char if is_styled else item_in[0]
+            if c_in == "\\" and k_in + 1 < n_in:
+                nxt_in = inner_pairs[k_in + 1][0]
+                if nxt_in in ("{", "}", "&"):
+                    cur_sub.append(item_in)
+                    cur_sub.append(inner_items[k_in + 1])
+                    k_in += 2
+                    continue
+                if nxt_in == "\\":
+                    if depth_cb == 0 and env_depth == 0:
+                        sub_blocos.append(cur_sub)
+                        cur_sub = []
+                        k_in += 2
+                        if k_in < n_in and inner_pairs[k_in][0] == "*":
+                            k_in += 1
+                        _, k_in = _ler_colchetes_opcional(inner_pairs, k_in)
+                        continue
+                    cur_sub.append(item_in)
+                    cur_sub.append(inner_items[k_in + 1])
+                    k_in += 2
+                    continue
+                begin_name, after_begin = _ler_comando_ambiente(
+                    inner_pairs, k_in, "begin"
+                )
+                if begin_name is not None:
+                    env_depth += 1
+                    cur_sub.extend(inner_items[k_in:after_begin])
+                    k_in = after_begin
+                    continue
+                end_name, after_end = _ler_comando_ambiente(inner_pairs, k_in, "end")
+                if end_name is not None:
+                    if env_depth > 0:
+                        env_depth -= 1
+                    cur_sub.extend(inner_items[k_in:after_end])
+                    k_in = after_end
+                    continue
+            if c_in == "{":
+                depth_cb += 1
+            elif c_in == "}" and depth_cb > 0:
+                depth_cb -= 1
+            cur_sub.append(_as_space(item_in) if c_in in ("\n", "\t") else item_in)
+            k_in += 1
+        sub_blocos.append(cur_sub)
+        return sub_blocos
+
+    def _eh_linha_isolada(ini_idx: int, fim_idx: int) -> bool:
+        k_l = ini_idx - 1
+        while k_l >= 0 and pairs[k_l][0] in (" ", "\t"):
+            k_l -= 1
+        antes_ok = k_l < 0 or pairs[k_l][0] == "\n"
+        k_r = fim_idx
+        while k_r < len(pairs) and pairs[k_r][0] in (" ", "\t"):
+            k_r += 1
+        depois_ok = k_r >= len(pairs) or pairs[k_r][0] == "\n"
+        return antes_ok and depois_ok
+
+    n = len(stream)
+    i = 0
+    while i < n:
+        ch = pairs[i][0]
+        if not _eh_escapado_stream(pairs, i):
+            close_pos: int | None = None
+            if ch == "$" and i + 1 < n and pairs[i + 1][0] == "$":
+                j = i + 2
+                while j + 1 < n:
+                    if (
+                        pairs[j][0] == "$"
+                        and pairs[j + 1][0] == "$"
+                        and not _eh_escapado_stream(pairs, j)
+                    ):
+                        close_pos = j
+                        break
+                    j += 1
+            elif ch == "\\" and i + 1 < n and pairs[i + 1][0] == "[":
+                j = i + 2
+                while j + 1 < n:
+                    if (
+                        pairs[j][0] == "\\"
+                        and pairs[j + 1][0] == "]"
+                        and not _eh_escapado_stream(pairs, j)
+                    ):
+                        close_pos = j
+                        break
+                    j += 1
+
+            if close_pos is not None:
+                _flush_inline(antes_de_bloco=True)
+                inner_raw = stream[i + 2 : close_pos]
+                for sub_b in _dividir_conteudo_bloco(inner_raw):
+                    while sub_b and _char_at(sub_b, 0) == " ":
+                        sub_b.pop(0)
+                    while sub_b and _char_at(sub_b, -1) == " ":
+                        sub_b.pop()
+                    if sub_b:
+                        blocos.append((True, sub_b))
+
+                i = close_pos + 2
+                while i < n and pairs[i][0] == " ":
+                    i += 1
+                if i < n and pairs[i][0] == "\n":
+                    i += 1
+                continue
+
+            if ch == "\\":
+                env_name, after_begin = _ler_comando_ambiente(pairs, i, "begin")
+                if env_name in _LATEX_LEVEL3_ENVS:
+                    env_body, after_end = _encontrar_fim_ambiente(
+                        pairs, after_begin, env_name
+                    )
+                    if env_body is not None:
+                        env_slice = [
+                            _as_space(it)
+                            if (it.char if is_styled else it[0]) in ("\n", "\t")
+                            else it
+                            for it in stream[i:after_end]
+                        ]
+                        if env_name in ("align", "align*") or _eh_linha_isolada(
+                            i, after_end
+                        ):
+                            _flush_inline(antes_de_bloco=True)
+                            blocos.append((True, env_slice))
+                            i = after_end
+                            while i < n and pairs[i][0] == " ":
+                                i += 1
+                            if i < n and pairs[i][0] == "\n":
+                                i += 1
+                            continue
+                        inline_buf.extend(env_slice)
+                        i = after_end
+                        continue
+
+        inline_buf.append(stream[i])
+        i += 1
+
+    if inline_buf or not blocos:
+        _flush_inline(antes_de_bloco=False)
+
+    return blocos
+
+
 def _normalizar_segmentos_em_blocos(
     texto: str | list[tuple[str, str]],
     cor_padrao: str,
@@ -952,112 +1277,7 @@ def _normalizar_segmentos_em_blocos(
                     inicio_paragrafo = False
                 stream.append((ch, seg_rgb))
 
-    blocos: list[tuple[bool, list[tuple[str, tuple[int, int, int]]]]] = []
-    inline_buf: list[tuple[str, tuple[int, int, int]]] = []
-
-    def _flush_inline(antes_de_bloco: bool = False) -> None:
-        nonlocal inline_buf
-        if antes_de_bloco:
-            while inline_buf and inline_buf[-1][0] in (" ", "\t"):
-                inline_buf.pop()
-            if inline_buf and inline_buf[-1][0] == "\n":
-                inline_buf.pop()
-            if not inline_buf:
-                return
-        linha_atual: list[tuple[str, tuple[int, int, int]]] = []
-        for item in inline_buf:
-            if item[0] == "\n":
-                blocos.append((False, linha_atual))
-                linha_atual = []
-            else:
-                linha_atual.append(item)
-        blocos.append((False, linha_atual))
-        inline_buf = []
-
-    n = len(stream)
-    i = 0
-    while i < n:
-        ch = stream[i][0]
-        if not _eh_escapado_stream(stream, i):
-            close_pos: int | None = None
-            if ch == "$" and i + 1 < n and stream[i + 1][0] == "$":
-                j = i + 2
-                while j + 1 < n:
-                    if (
-                        stream[j][0] == "$"
-                        and stream[j + 1][0] == "$"
-                        and not _eh_escapado_stream(stream, j)
-                    ):
-                        close_pos = j
-                        break
-                    j += 1
-            elif ch == "\\" and i + 1 < n and stream[i + 1][0] == "[":
-                j = i + 2
-                while j + 1 < n:
-                    if (
-                        stream[j][0] == "\\"
-                        and stream[j + 1][0] == "]"
-                        and not _eh_escapado_stream(stream, j)
-                    ):
-                        close_pos = j
-                        break
-                    j += 1
-
-            if close_pos is not None:
-                _flush_inline(antes_de_bloco=True)
-                inner_raw = stream[i + 2 : close_pos]
-                sub_blocos: list[list[tuple[str, tuple[int, int, int]]]] = []
-                cur_sub: list[tuple[str, tuple[int, int, int]]] = []
-                depth_cb = 0
-                k_in = 0
-                n_in = len(inner_raw)
-                while k_in < n_in:
-                    c_in, rgb_in = inner_raw[k_in]
-                    if c_in == "\\" and k_in + 1 < n_in:
-                        nxt_in = inner_raw[k_in + 1][0]
-                        if nxt_in in ("{", "}"):
-                            cur_sub.append((c_in, rgb_in))
-                            cur_sub.append(inner_raw[k_in + 1])
-                            k_in += 2
-                            continue
-                        if nxt_in == "\\" and depth_cb == 0:
-                            sub_blocos.append(cur_sub)
-                            cur_sub = []
-                            k_in += 2
-                            if k_in < n_in and inner_raw[k_in][0] == "*":
-                                k_in += 1
-                            _, k_in = _ler_colchetes_opcional(inner_raw, k_in)
-                            continue
-                    if c_in == "{":
-                        depth_cb += 1
-                    elif c_in == "}" and depth_cb > 0:
-                        depth_cb -= 1
-                    cur_sub.append((" ", rgb_in) if c_in in ("\n", "\t") else (c_in, rgb_in))
-                    k_in += 1
-                sub_blocos.append(cur_sub)
-
-                for sub_b in sub_blocos:
-                    while sub_b and sub_b[0][0] == " ":
-                        sub_b.pop(0)
-                    while sub_b and sub_b[-1][0] == " ":
-                        sub_b.pop()
-                    if sub_b:
-                        blocos.append((True, sub_b))
-
-                i = close_pos + 2
-                while i < n and stream[i][0] == " ":
-                    i += 1
-                if i < n and stream[i][0] == "\n":
-                    i += 1
-                continue
-
-        inline_buf.append(stream[i])
-        i += 1
-
-    if inline_buf or not blocos:
-        _flush_inline(antes_de_bloco=False)
-
-    return blocos
+    return _segmentar_stream_em_blocos(stream)
 
 
 def _resolver_char_token(
@@ -1148,6 +1368,81 @@ def _estimar_largura_token(
             idx_extra_w = max(0.0, idx_w - rad_w * 0.35)
         return idx_extra_w + rad_w + inner_w + max(8.0, fallback_s * 0.35) + tracking_s + 10.0 * (0.6 if is_script else 1.0)
 
+    if isinstance(token, MatrixToken):
+        escala_cell = max(0.28, escala * 0.90)
+        space_c = space_w * (escala_cell / escala)
+        fallback_c = fallback_w * (escala_cell / escala)
+        tracking_c = base_tracking * (escala_cell / escala)
+        num_cols = max((len(r) for r in token.linhas), default=0)
+        col_ws = [0.0] * num_cols
+        for row in token.linhas:
+            for c_idx, cell in enumerate(row):
+                cw = sum(
+                    _estimar_largura_token(
+                        t, cache, escala_cell, space_c, fallback_c, tracking_c
+                    )
+                    for t in cell
+                )
+                col_ws[c_idx] = max(col_ws[c_idx], cw)
+        col_gap = max(16.0, fallback_c * 0.95)
+        body_w = sum(col_ws) + max(0, num_cols - 1) * col_gap
+        delim_w = (
+            (max(14.0 * escala, fallback_w * 0.55) if token.delimitador_esq else 0.0)
+            + (max(14.0 * escala, fallback_w * 0.55) if token.delimitador_dir else 0.0)
+        )
+        return body_w + delim_w + max(10.0, fallback_w * 0.4) + base_tracking
+
+    if isinstance(token, CasesToken):
+        escala_cell = max(0.28, escala * 0.94)
+        space_c = space_w * (escala_cell / escala)
+        fallback_c = fallback_w * (escala_cell / escala)
+        tracking_c = base_tracking * (escala_cell / escala)
+        num_cols = max((len(r) for r in token.linhas), default=0)
+        col_ws = [0.0] * num_cols
+        for row in token.linhas:
+            for c_idx, cell in enumerate(row):
+                cw = sum(
+                    _estimar_largura_token(
+                        t, cache, escala_cell, space_c, fallback_c, tracking_c
+                    )
+                    for t in cell
+                )
+                col_ws[c_idx] = max(col_ws[c_idx], cw)
+        col_gap = max(24.0, fallback_c * 1.45)
+        body_w = sum(col_ws) + max(0, num_cols - 1) * col_gap
+        brace_w = max(18.0 * escala, fallback_w * 0.72)
+        return brace_w + body_w + max(10.0, fallback_w * 0.3) + base_tracking
+
+    if isinstance(token, AlignedToken):
+        num_cols = max((len(r) for r in token.linhas), default=0)
+        col_ws = [0.0] * num_cols
+        for row in token.linhas:
+            for c_idx, cell in enumerate(row):
+                cw = sum(
+                    _estimar_largura_token(
+                        t, cache, escala, space_w, fallback_w, base_tracking
+                    )
+                    for t in cell
+                )
+                col_ws[c_idx] = max(col_ws[c_idx], cw)
+        pair_gap = max(4.0, space_w * 0.35)
+        group_gap = max(24.0, fallback_w * 1.45)
+        gaps = sum(
+            pair_gap if (c_idx % 2 == 0) else group_gap
+            for c_idx in range(max(0, num_cols - 1))
+        )
+        return sum(col_ws) + gaps + base_tracking
+
+    if isinstance(token, BoxedToken):
+        inner_w = sum(
+            _estimar_largura_token(
+                t, cache, escala, space_w, fallback_w, base_tracking
+            )
+            for t in token.conteudo
+        )
+        pad_x = max(10.0, 18.0 * escala)
+        return inner_w + 2.0 * pad_x + base_tracking
+
     is_script = token.modo in ("sup", "sub")
     mult = token.escala_mult * (0.60 if is_script else 1.0)
     escala_tok = escala * mult
@@ -1156,6 +1451,8 @@ def _estimar_largura_token(
         return space_w * 4.5 * mult
     if token.char == " ":
         return space_w * mult
+    if token.char in _CHARS_RETICENCIAS_SINTETICAS and token.char not in cache:
+        return max(18.0 * escala_tok, fallback_w * 0.9 * mult) + tracking_tok
     ch_eff = _resolver_char_token(token, cache)
     if ch_eff in cache:
         larguras = [item["largura"] for item, _ in cache[ch_eff]]
@@ -1257,6 +1554,380 @@ def _quebrar_paragrafo_tokens(
     if recuo_limitado:
         linhas[0] = list(recuo_limitado) + linhas[0]
     return linhas
+
+
+def _renderizar_tracos_organicos(
+    strokes: list[tuple[np.ndarray, np.ndarray]],
+    espessura: float,
+    rgb: tuple[int, int, int],
+    escala: float,
+    rng: random.Random,
+    *,
+    ritmo_humano: bool = True,
+    pressao: float = 1.0,
+    pad: int = 4,
+) -> tuple[Image.Image, float, float]:
+    """Rasteriza polilinhas suaves com micro-imperfeicao manual e pressao organica."""
+    perturbed: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    amp_max = min(1.5, 1.7 * escala)
+    for raw_x, raw_y in strokes:
+        xs = np.asarray(raw_x, dtype=np.float32)
+        ys = np.asarray(raw_y, dtype=np.float32)
+        m = len(xs)
+        if m == 0:
+            continue
+        if m == 1:
+            perturbed.append((xs, ys, np.ones(1, dtype=np.float32)))
+            continue
+        t = np.linspace(0.0, 1.0, m, dtype=np.float32)
+        if ritmo_humano:
+            amp_x = rng.uniform(0.35, 1.0) * amp_max
+            amp_y = rng.uniform(0.35, 1.0) * amp_max
+            fase1 = rng.uniform(0.0, math.tau)
+            fase2 = rng.uniform(0.0, math.tau)
+            freq1 = rng.uniform(1.0, 2.2) * math.pi
+            freq2 = rng.uniform(2.5, 4.2) * math.pi
+            envelope = np.maximum(0.0, np.sin(t * math.pi)) ** 0.5
+            dx = np.diff(xs)
+            dy = np.diff(ys)
+            seg_len = np.hypot(dx, dy)
+            total_len = float(seg_len.sum())
+            wob_scale = min(1.0, total_len / max(12.0, 28.0 * escala))
+            xs = xs + (
+                amp_x * 0.65 * np.sin(t * freq1 + fase1)
+                + amp_x * 0.35 * np.sin(t * freq2 + fase2)
+            ) * envelope * wob_scale
+            ys = ys + (
+                amp_y * 0.65 * np.sin(t * freq1 + fase2)
+                + amp_y * 0.35 * np.sin(t * freq2 + fase1)
+            ) * envelope * wob_scale
+            p_wave = 0.90 + 0.10 * np.sin(t * rng.uniform(1.5, 3.0) * math.pi + fase1)
+        else:
+            p_wave = np.ones(m, dtype=np.float32)
+        perturbed.append((xs, ys, p_wave.astype(np.float32)))
+
+    if not perturbed:
+        empty = Image.new("RGBA", (2, 2), (0, 0, 0, 0))
+        return empty, 0.0, 0.0
+
+    min_x = min(float(xs.min()) for xs, _, _ in perturbed)
+    max_x = max(float(xs.max()) for xs, _, _ in perturbed)
+    min_y = min(float(ys.min()) for _, ys, _ in perturbed)
+    max_y = max(float(ys.max()) for _, ys, _ in perturbed)
+    pad_eff = max(pad, int(math.ceil(espessura + 2.0)))
+    ox = math.floor(min_x) - pad_eff
+    oy = math.floor(min_y) - pad_eff
+    w = max(2, int(math.ceil(max_x - ox)) + pad_eff)
+    h = max(2, int(math.ceil(max_y - oy)) + pad_eff)
+
+    alpha_total = np.zeros((h, w), dtype=np.float32)
+    half_w_base = float(espessura) * 0.5
+    base_alpha = 242.0 * max(0.86, min(1.0, pressao))
+
+    for xs, ys, p_wave in perturbed:
+        lx = xs - ox
+        ly = ys - oy
+        m = len(lx)
+        t_pts = np.linspace(0.0, 1.0, m, dtype=np.float32)
+        taper_pts = np.minimum(1.0, np.minimum(t_pts / 0.06, (1.0 - t_pts) / 0.06))
+        if m == 1:
+            taper_pts = np.ones(1, dtype=np.float32)
+        for s_idx in range(m - 1):
+            x0, y0 = float(lx[s_idx]), float(ly[s_idx])
+            x1, y1 = float(lx[s_idx + 1]), float(ly[s_idx + 1])
+            seg_taper = 0.78 + 0.22 * float(
+                0.5 * (taper_pts[s_idx] + taper_pts[s_idx + 1])
+            )
+            seg_press = float(0.5 * (p_wave[s_idx] + p_wave[s_idx + 1]))
+            hw = half_w_base * (0.86 + 0.14 * seg_taper)
+            margin = hw + 1.5
+            bx0 = max(0, int(math.floor(min(x0, x1) - margin)))
+            bx1 = min(w, int(math.ceil(max(x0, x1) + margin)))
+            by0 = max(0, int(math.floor(min(y0, y1) - margin)))
+            by1 = min(h, int(math.ceil(max(y0, y1) + margin)))
+            if bx1 <= bx0 or by1 <= by0:
+                continue
+            vx = x1 - x0
+            vy = y1 - y0
+            len2 = vx * vx + vy * vy
+            xg = np.arange(bx0, bx1, dtype=np.float32)[None, :]
+            yg = np.arange(by0, by1, dtype=np.float32)[:, None]
+            if len2 <= 1e-6:
+                dist = np.hypot(xg - x0, yg - y0)
+            else:
+                proj = np.clip(((xg - x0) * vx + (yg - y0) * vy) / len2, 0.0, 1.0)
+                dist = np.hypot(xg - (x0 + proj * vx), yg - (y0 + proj * vy))
+            cov = np.clip(hw + 0.65 - dist, 0.0, 1.0)
+            val = base_alpha * seg_press * seg_taper * cov
+            alpha_total[by0:by1, bx0:bx1] = np.maximum(
+                alpha_total[by0:by1, bx0:bx1], val
+            )
+
+    rgba = np.zeros((h, w, 4), dtype=np.uint8)
+    rgba[:, :, 0] = rgb[0]
+    rgba[:, :, 1] = rgb[1]
+    rgba[:, :, 2] = rgb[2]
+    rgba[:, :, 3] = np.clip(np.rint(alpha_total), 0, 255).astype(np.uint8)
+    return Image.fromarray(rgba, mode="RGBA"), float(ox), float(oy)
+
+
+def _bezier_cubica(
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    p3: tuple[float, float],
+    passos: int = 18,
+) -> tuple[np.ndarray, np.ndarray]:
+    t = np.linspace(0.0, 1.0, max(4, passos), dtype=np.float32)
+    u = 1.0 - t
+    xs = (
+        (u**3) * p0[0]
+        + 3.0 * (u**2) * t * p1[0]
+        + 3.0 * u * (t**2) * p2[0]
+        + (t**3) * p3[0]
+    )
+    ys = (
+        (u**3) * p0[1]
+        + 3.0 * (u**2) * t * p1[1]
+        + 3.0 * u * (t**2) * p2[1]
+        + (t**3) * p3[1]
+    )
+    return xs, ys
+
+
+def _criar_patch_delimitador_alto(
+    kind: str,
+    altura: float,
+    rgb: tuple[int, int, int],
+    escala: float,
+    rng: random.Random,
+    *,
+    ritmo_humano: bool = True,
+    pressao: float = 1.0,
+) -> tuple[Image.Image, float, float, float]:
+    """Desenha delimitador alto a mao: '(', ')', '[', ']', '|', '{', '}'."""
+    h_eff = max(36.0 * escala, float(altura))
+    half_h = h_eff * 0.5
+    espessura = max(2.6, 0.96 * _espessura_traco(escala))
+    n_pts = max(20, min(64, int(round(h_eff / 4.5))))
+    tilt = rng.uniform(-1.6, 1.6) * escala if ritmo_humano else 0.0
+    strokes: list[tuple[np.ndarray, np.ndarray]] = []
+
+    if kind in ("(", ")"):
+        w_eff = max(14.0 * escala, min(42.0 * escala, h_eff * 0.14 + 8.0 * escala))
+        curve_mult = rng.uniform(0.90, 1.12) if ritmo_humano else 1.0
+        s = np.linspace(-1.0, 1.0, n_pts, dtype=np.float32)
+        bend = w_eff * (0.65 * (s**2) + 0.35 * (s**4)) * curve_mult
+        if kind == "(":
+            xs = bend + tilt * s
+        else:
+            xs = (w_eff - bend) + tilt * s
+        ys = s * half_h
+        strokes.append((xs, ys))
+        largura_visual = w_eff
+    elif kind in ("[", "]"):
+        w_eff = max(12.0 * escala, min(32.0 * escala, h_eff * 0.10 + 7.0 * escala))
+        serif = w_eff * (rng.uniform(0.88, 1.08) if ritmo_humano else 1.0)
+        ys_stem = np.linspace(-half_h, half_h, n_pts, dtype=np.float32)
+        if kind == "[":
+            xs_top = np.linspace(serif, 0.0, 8, dtype=np.float32)
+            ys_top = np.full(8, -half_h, dtype=np.float32)
+            xs_stem = tilt * (ys_stem / max(1.0, half_h))
+            xs_bot = np.linspace(0.0, serif, 8, dtype=np.float32)
+            ys_bot = np.full(8, half_h, dtype=np.float32)
+        else:
+            xs_top = np.linspace(w_eff - serif, w_eff, 8, dtype=np.float32)
+            ys_top = np.full(8, -half_h, dtype=np.float32)
+            xs_stem = w_eff + tilt * (ys_stem / max(1.0, half_h))
+            xs_bot = np.linspace(w_eff, w_eff - serif, 8, dtype=np.float32)
+            ys_bot = np.full(8, half_h, dtype=np.float32)
+        strokes.append(
+            (
+                np.concatenate([xs_top, xs_stem[1:-1], xs_bot]),
+                np.concatenate([ys_top, ys_stem[1:-1], ys_bot]),
+            )
+        )
+        largura_visual = w_eff
+    elif kind == "|":
+        w_eff = max(6.0 * escala, espessura * 2.4)
+        s = np.linspace(-1.0, 1.0, n_pts, dtype=np.float32)
+        xs = (w_eff * 0.5) + tilt * s
+        ys = s * half_h
+        strokes.append((xs, ys))
+        largura_visual = w_eff
+    else:
+        # '{' ou '}' via 4 segmentos de Bezier cubica suaves
+        w_eff = max(18.0 * escala, min(46.0 * escala, h_eff * 0.14 + 11.0 * escala))
+        cusp_y = rng.uniform(-0.04, 0.04) * half_h if ritmo_humano else 0.0
+        curl = rng.uniform(0.90, 1.12) if ritmo_humano else 1.0
+        seg_pts = max(12, n_pts // 3)
+        mid_x = w_eff * 0.50
+        tip_x = (w_eff * (0.50 + 0.44 * curl)) if kind == "{" else (w_eff * (0.50 - 0.44 * curl))
+        cusp_x = (w_eff * (0.50 - 0.46 * curl)) if kind == "{" else (w_eff * (0.50 + 0.46 * curl))
+        mid_y_top = -half_h * 0.80
+        mid_y_bot = half_h * 0.80
+        s1x, s1y = _bezier_cubica(
+            (tip_x, -half_h),
+            (mid_x, -half_h),
+            (mid_x, mid_y_top),
+            (mid_x, -half_h * 0.52),
+            passos=seg_pts,
+        )
+        s2x, s2y = _bezier_cubica(
+            (mid_x, -half_h * 0.52),
+            (mid_x, cusp_y - half_h * 0.18),
+            (mid_x, cusp_y),
+            (cusp_x, cusp_y),
+            passos=seg_pts,
+        )
+        s3x, s3y = _bezier_cubica(
+            (cusp_x, cusp_y),
+            (mid_x, cusp_y),
+            (mid_x, cusp_y + half_h * 0.18),
+            (mid_x, half_h * 0.52),
+            passos=seg_pts,
+        )
+        s4x, s4y = _bezier_cubica(
+            (mid_x, half_h * 0.52),
+            (mid_x, mid_y_bot),
+            (mid_x, half_h),
+            (tip_x, half_h),
+            passos=seg_pts,
+        )
+        xs = np.concatenate([s1x, s2x[1:], s3x[1:], s4x[1:]])
+        ys = np.concatenate([s1y, s2y[1:], s3y[1:], s4y[1:]])
+        if tilt != 0.0:
+            xs = xs + tilt * (ys / max(1.0, half_h))
+        strokes.append((xs, ys))
+        largura_visual = w_eff
+
+    patch, ox, oy = _renderizar_tracos_organicos(
+        strokes,
+        espessura,
+        rgb,
+        escala,
+        rng,
+        ritmo_humano=ritmo_humano,
+        pressao=pressao,
+        pad=3,
+    )
+    return patch, ox, oy, largura_visual
+
+
+def _criar_patch_caixa_boxed(
+    largura_conteudo: float,
+    altura_conteudo: float,
+    rgb: tuple[int, int, int],
+    escala: float,
+    rng: random.Random,
+    *,
+    ritmo_humano: bool = True,
+    pressao: float = 1.0,
+) -> tuple[Image.Image, float, float, float, float, float, float]:
+    """Desenha contorno retangular organico a mao para \\boxed{...}."""
+    pad_x = max(10.0, 18.0 * escala)
+    pad_y = max(7.0, 12.0 * escala)
+    box_w = max(18.0, float(largura_conteudo) + 2.0 * pad_x)
+    box_h = max(18.0, float(altura_conteudo) + 2.0 * pad_y)
+    espessura = max(2.6, 0.92 * _espessura_traco(escala))
+
+    def _jitter() -> float:
+        return rng.uniform(-1.1, 1.1) * escala if ritmo_humano else 0.0
+
+    over = rng.uniform(0.6, 1.8) * escala if ritmo_humano else 0.0
+
+    c_tl = (_jitter(), _jitter())
+    c_tr = (box_w + _jitter(), _jitter())
+    c_br = (box_w + _jitter(), box_h + _jitter())
+    c_bl = (_jitter(), box_h + _jitter())
+
+    def _lado(
+        p0: tuple[float, float], p1: tuple[float, float], extend: float
+    ) -> tuple[np.ndarray, np.ndarray]:
+        dist = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+        ux = (p1[0] - p0[0]) / max(1e-5, dist)
+        uy = (p1[1] - p0[1]) / max(1e-5, dist)
+        sx0, sy0 = p0[0] - ux * extend, p0[1] - uy * extend
+        sx1, sy1 = p1[0] + ux * extend, p1[1] + uy * extend
+        pts = max(14, min(48, int(round(dist / 8.0))))
+        return (
+            np.linspace(sx0, sx1, pts, dtype=np.float32),
+            np.linspace(sy0, sy1, pts, dtype=np.float32),
+        )
+
+    strokes = [
+        _lado(c_tl, c_tr, over),
+        _lado(c_tr, c_br, over),
+        _lado(c_br, c_bl, over),
+        _lado(c_bl, c_tl, over),
+    ]
+    patch, ox, oy = _renderizar_tracos_organicos(
+        strokes,
+        espessura,
+        rgb,
+        escala,
+        rng,
+        ritmo_humano=ritmo_humano,
+        pressao=pressao,
+        pad=4,
+    )
+    return patch, ox, oy, pad_x, pad_y, box_w, box_h
+
+
+def _criar_patch_reticencias(
+    ch: str,
+    rgb: tuple[int, int, int],
+    escala: float,
+    rng: random.Random,
+    *,
+    ritmo_humano: bool = True,
+    pressao: float = 1.0,
+) -> tuple[Image.Image, float, float, float]:
+    """Desenha reticencias de matriz ('⋯', '⋮', '⋱') com 3 pontos organicos."""
+    r = max(2.2, 3.6 * escala)
+    step = max(8.0, 14.0 * escala)
+    if ch == "⋯":
+        centros = [(-step, 0.0), (0.0, 0.0), (step, 0.0)]
+        adv_w = step * 2.0 + r * 3.0
+    elif ch == "⋮":
+        centros = [(0.0, -step), (0.0, 0.0), (0.0, step)]
+        adv_w = r * 4.0 + 4.0 * escala
+    else:  # '⋱'
+        d = step * 0.85
+        centros = [(-d, -d), (0.0, 0.0), (d, d)]
+        adv_w = d * 2.0 + r * 3.0
+
+    jit = 0.8 * escala if ritmo_humano else 0.0
+    pts_eff = [
+        (
+            cx + (rng.uniform(-jit, jit) if ritmo_humano else 0.0),
+            cy + (rng.uniform(-jit, jit) if ritmo_humano else 0.0),
+        )
+        for cx, cy in centros
+    ]
+    min_x = min(cx for cx, _ in pts_eff) - r - 3.0
+    max_x = max(cx for cx, _ in pts_eff) + r + 3.0
+    min_y = min(cy for _, cy in pts_eff) - r - 3.0
+    max_y = max(cy for _, cy in pts_eff) + r + 3.0
+    ox = math.floor(min_x)
+    oy = math.floor(min_y)
+    w = max(4, int(math.ceil(max_x - ox)))
+    h = max(4, int(math.ceil(max_y - oy)))
+    alpha = np.zeros((h, w), dtype=np.float32)
+    xg = np.arange(w, dtype=np.float32)[None, :]
+    yg = np.arange(h, dtype=np.float32)[:, None]
+    base_alpha = 242.0 * max(0.86, min(1.0, pressao))
+    for cx, cy in pts_eff:
+        rr = r * (rng.uniform(0.92, 1.08) if ritmo_humano else 1.0)
+        dist = np.hypot(xg - (cx - ox), yg - (cy - oy))
+        cov = np.clip(rr + 0.65 - dist, 0.0, 1.0)
+        alpha = np.maximum(alpha, base_alpha * cov)
+    rgba = np.zeros((h, w, 4), dtype=np.uint8)
+    rgba[:, :, 0] = rgb[0]
+    rgba[:, :, 1] = rgb[1]
+    rgba[:, :, 2] = rgb[2]
+    rgba[:, :, 3] = np.clip(np.rint(alpha), 0, 255).astype(np.uint8)
+    return Image.fromarray(rgba, mode="RGBA"), float(ox), float(oy), adv_w
 
 
 def _espessura_traco(escala: float) -> float:
@@ -2142,6 +2813,239 @@ def renderizar_paginas(
             )
             return s_ops, s_adv, s_vis_w, s_min_y, s_max_y, True
 
+        if isinstance(tok, (MatrixToken, CasesToken, AlignedToken)):
+            fator_math = min(fator_variacao, _FATOR_ATENUACAO_LATEX)
+            is_matrix = isinstance(tok, MatrixToken)
+            is_cases = isinstance(tok, CasesToken)
+            is_aligned = isinstance(tok, AlignedToken)
+
+            escala_cell = (
+                max(0.28, escala_base * 0.90)
+                if is_matrix
+                else (max(0.28, escala_base * 0.94) if is_cases else escala_base)
+            )
+            fator_cell = escala_cell / escala
+            fallback_cell = fallback_w * fator_cell
+
+            prepared_rows: list[
+                list[tuple[list[tuple[Image.Image, float, float]], float, float, float, float]]
+            ] = []
+            num_cols = max((len(r) for r in tok.linhas), default=0)
+            col_widths = [0.0] * num_cols
+            row_asc: list[float] = []
+            row_desc: list[float] = []
+            min_asc = cell_height_px * 0.34 * escala_cell
+            min_desc = cell_height_px * 0.16 * escala_cell
+
+            for raw_row in tok.linhas:
+                p_row: list[
+                    tuple[list[tuple[Image.Image, float, float]], float, float, float, float]
+                ] = []
+                asc_r = min_asc
+                desc_r = min_desc
+                for c_idx, cell_toks in enumerate(raw_row):
+                    if cell_toks:
+                        c_ops, c_adv, _, c_min_y, c_max_y = _preparar_itens(
+                            cell_toks,
+                            escala_cell,
+                            True,
+                            pressao_state,
+                            fator_variacao=fator_math,
+                        )
+                    else:
+                        c_ops, c_adv, c_min_y, c_max_y = [], 0.0, 0.0, 0.0
+                    if c_ops:
+                        c_min_x = min(rx for _, rx, _ in c_ops)
+                        c_max_x = max(rx + im_op.width for im_op, rx, _ in c_ops)
+                        c_w = max(0.0, c_max_x - c_min_x)
+                        c_ops = [(im_op, rx - c_min_x, ry) for im_op, rx, ry in c_ops]
+                        asc_r = max(asc_r, -c_min_y)
+                        desc_r = max(desc_r, c_max_y)
+                    else:
+                        c_w = max(0.0, c_adv)
+                    if c_idx < num_cols:
+                        col_widths[c_idx] = max(col_widths[c_idx], c_w)
+                    p_row.append((c_ops, c_w, c_min_y, c_max_y, c_adv))
+                prepared_rows.append(p_row)
+                row_asc.append(asc_r)
+                row_desc.append(desc_r)
+
+            if not prepared_rows:
+                prepared_rows = [[]]
+                row_asc = [min_asc]
+                row_desc = [min_desc]
+
+            row_gap = (
+                max(10.0, cell_height_px * 0.14 * escala_cell)
+                if is_aligned
+                else max(12.0, cell_height_px * 0.16 * escala_cell)
+            )
+            row_heights = [a + d for a, d in zip(row_asc, row_desc, strict=True)]
+            total_h = sum(row_heights) + max(0, len(row_heights) - 1) * row_gap
+            center_y = 0.0 if eh_bloco_ctx else (-0.24 * glyph_line_ref_px * fator_rel)
+            top_y = center_y - total_h * 0.5
+
+            row_origin_y: list[float] = []
+            y_cur = top_y
+            for a_r, d_r in zip(row_asc, row_desc, strict=True):
+                row_origin_y.append(y_cur + a_r)
+                y_cur += a_r + d_r + row_gap
+
+            # Posicoes horizontais das colunas
+            col_x: list[float] = []
+            x_cur = 0.0
+            if is_aligned:
+                pair_gap = max(4.0, space_base * 0.35)
+                group_gap = max(24.0, fallback_base * 1.45)
+                for c_idx, cw in enumerate(col_widths):
+                    col_x.append(x_cur)
+                    x_cur += cw + (pair_gap if (c_idx % 2 == 0) else group_gap)
+                body_w = max(
+                    0.0,
+                    x_cur
+                    - (
+                        (pair_gap if ((num_cols - 1) % 2 == 0) else group_gap)
+                        if num_cols > 0
+                        else 0.0
+                    ),
+                )
+            elif is_cases:
+                col_gap = max(24.0, fallback_cell * 1.45)
+                for cw in col_widths:
+                    col_x.append(x_cur)
+                    x_cur += cw + col_gap
+                body_w = max(0.0, x_cur - (col_gap if num_cols > 0 else 0.0))
+            else:
+                col_gap = max(16.0, fallback_cell * 0.95)
+                for cw in col_widths:
+                    col_x.append(x_cur)
+                    x_cur += cw + col_gap
+                body_w = max(0.0, x_cur - (col_gap if num_cols > 0 else 0.0))
+
+            ops_lvl3: list[tuple[Image.Image, float, float]] = []
+            delim_h = total_h + max(10.0, 14.0 * escala_base)
+            gap_delim = max(6.0, 10.0 * escala_base)
+            cursor_x = 0.0
+
+            if is_matrix and tok.delimitador_esq is not None:
+                d_patch, d_ox, d_oy, d_w = _criar_patch_delimitador_alto(
+                    tok.delimitador_esq,
+                    delim_h,
+                    tok.rgb,
+                    escala_base,
+                    rng,
+                    ritmo_humano=ritmo_humano,
+                    pressao=pressao_state[0],
+                )
+                ops_lvl3.append((d_patch, cursor_x + d_ox, center_y + d_oy))
+                cursor_x += d_w + gap_delim
+            elif is_cases:
+                d_patch, d_ox, d_oy, d_w = _criar_patch_delimitador_alto(
+                    "{",
+                    delim_h,
+                    tok.rgb,
+                    escala_base,
+                    rng,
+                    ritmo_humano=ritmo_humano,
+                    pressao=pressao_state[0],
+                )
+                ops_lvl3.append((d_patch, cursor_x + d_ox, center_y + d_oy))
+                cursor_x += d_w + max(8.0, 12.0 * escala_base)
+
+            body_x0 = cursor_x
+            for r_idx, p_row in enumerate(prepared_rows):
+                oy_r = row_origin_y[r_idx]
+                for c_idx, (c_ops, c_w, _, _, _) in enumerate(p_row):
+                    if not c_ops:
+                        continue
+                    if is_aligned:
+                        # Convencao LaTeX: colunas 0,2,4... alinhadas a direita; 1,3,5... a esquerda
+                        if c_idx % 2 == 0:
+                            cx_pos = body_x0 + col_x[c_idx] + (col_widths[c_idx] - c_w)
+                        else:
+                            cx_pos = body_x0 + col_x[c_idx]
+                    elif is_cases:
+                        cx_pos = body_x0 + col_x[c_idx]
+                    else:
+                        cx_pos = (
+                            body_x0
+                            + col_x[c_idx]
+                            + (col_widths[c_idx] - c_w) * 0.5
+                        )
+                    for im_op, rx, ry in c_ops:
+                        ops_lvl3.append((im_op, cx_pos + rx, oy_r + ry))
+
+            cursor_x = body_x0 + body_w
+            if is_matrix and tok.delimitador_dir is not None:
+                cursor_x += gap_delim
+                d_patch, d_ox, d_oy, d_w = _criar_patch_delimitador_alto(
+                    tok.delimitador_dir,
+                    delim_h,
+                    tok.rgb,
+                    escala_base,
+                    rng,
+                    ritmo_humano=ritmo_humano,
+                    pressao=pressao_state[0],
+                )
+                ops_lvl3.append((d_patch, cursor_x + d_ox, center_y + d_oy))
+                cursor_x += d_w
+
+            vis_w, min_y, max_y = _medir_bounds_ops(ops_lvl3, cursor_x)
+            adv = max(cursor_x, vis_w) + tracking_base
+            return ops_lvl3, adv, vis_w, min_y, max_y, True
+
+        if isinstance(tok, BoxedToken):
+            fator_math = min(fator_variacao, _FATOR_ATENUACAO_LATEX)
+            eh_bloco_inner = eh_bloco_ctx or tok.bloco
+            if tok.conteudo:
+                inner_ops, inner_adv, inner_vis_w, inner_min_y, inner_max_y = (
+                    _preparar_itens(
+                        tok.conteudo,
+                        escala_base,
+                        eh_bloco_inner,
+                        pressao_state,
+                        fator_variacao=fator_math,
+                    )
+                )
+            else:
+                inner_ops, inner_adv, inner_vis_w, inner_min_y, inner_max_y = (
+                    [],
+                    fallback_base * 0.8,
+                    fallback_base * 0.8,
+                    -cell_height_px * 0.45 * escala_base,
+                    cell_height_px * 0.10 * escala_base,
+                )
+            if inner_ops:
+                min_ix = min(rx for _, rx, _ in inner_ops)
+                max_ix = max(rx + im_op.width for im_op, rx, _ in inner_ops)
+                min_iy = min(ry for _, _, ry in inner_ops)
+                max_iy = max(ry + im_op.height for im_op, _, ry in inner_ops)
+            else:
+                min_ix = 0.0
+                max_ix = max(fallback_base * 0.8, inner_vis_w)
+                min_iy = inner_min_y
+                max_iy = inner_max_y
+            cont_w = max(8.0, max_ix - min_ix)
+            cont_h = max(12.0, max_iy - min_iy)
+            box_patch, box_ox, box_oy, pad_x, pad_y, box_w, _box_h = (
+                _criar_patch_caixa_boxed(
+                    cont_w,
+                    cont_h,
+                    tok.rgb,
+                    escala_base,
+                    rng,
+                    ritmo_humano=ritmo_humano,
+                    pressao=pressao_state[0],
+                )
+            )
+            box_ops: list[tuple[Image.Image, float, float]] = []
+            for im_op, rx, ry in inner_ops:
+                box_ops.append((im_op, (rx - min_ix) + pad_x, ry))
+            box_ops.append((box_patch, box_ox, min_iy - pad_y + box_oy))
+            vis_w, min_y, max_y = _medir_bounds_ops(box_ops, max(box_w, inner_adv))
+            adv = max(box_w, vis_w) + tracking_base
+            return box_ops, adv, vis_w, min_y, max_y, _contem_elemento_alto(tok)
+
         # RenderToken
         assert isinstance(tok, RenderToken)
         is_script = tok.modo in ("sup", "sub")
@@ -2159,6 +3063,23 @@ def renderizar_paginas(
             space_tok = space_base * mult
             adv = space_tok + rng.uniform(-2.0, 2.0) * max(0.5, escala_base)
             return [], adv, adv, 0.0, 0.0, False
+
+        if tok.char in _CHARS_RETICENCIAS_SINTETICAS and tok.char not in cache:
+            center_ref_y = 0.0 if (tok.alinhar_centro and eh_bloco_ctx) else (
+                (0.27 * line_height_px * fator_rel if eh_bloco_ctx else 0.0)
+                - cell_height_px * 0.24 * escala_base
+            )
+            r_patch, r_ox, r_oy, r_w = _criar_patch_reticencias(
+                tok.char,
+                tok.rgb,
+                escala_tok,
+                rng,
+                ritmo_humano=ritmo_humano,
+                pressao=pressao_state[0],
+            )
+            ops_ret = [(r_patch, r_ox + r_w * 0.5, center_ref_y + r_oy)]
+            vis_w, min_y, max_y = _medir_bounds_ops(ops_ret, r_w)
+            return ops_ret, max(r_w, vis_w) + tracking_tok, vis_w, min_y, max_y, False
 
         rel_baseline_eq = (0.27 * line_height_px * fator_rel) if eh_bloco_ctx else 0.0
         if tok.alinhar_centro and eh_bloco_ctx:
@@ -2281,15 +3202,21 @@ def renderizar_paginas(
         margem_drift = rng.uniform(-3.0, 3.0) * dpi_scale if ritmo_humano else 0.0
         return True
 
-    def _desenhar_linha_com_estilos(
-        pagina_alvo: Image.Image,
+    def _preparar_linha_com_estilos(
         linha_itens: list[RenderItem],
         eh_bloco_flag: bool,
-        ref_origin_y_val: float,
         escala_linha: float,
         *,
         forcar_centralizar: bool = False,
-    ) -> None:
+    ) -> tuple[
+        list[tuple[RenderItem, float, float, list[tuple[Image.Image, float, float]]]],
+        float,
+        float,
+        float,
+        float,
+        float,
+        float,
+    ]:
         nonlocal margem_drift
         if ritmo_humano:
             margem_drift = max(
@@ -2312,7 +3239,9 @@ def renderizar_paginas(
             pressao_local = [1.0]
 
         prev_alto_local = False
-        preparados_local: list[tuple[RenderItem, list[tuple[Image.Image, float, float]], float]] = []
+        preparados_local: list[
+            tuple[RenderItem, list[tuple[Image.Image, float, float]], float]
+        ] = []
         for item_tok in linha_itens:
             i_ops, adv, _, _, _, eh_alto = _preparar_item(
                 item_tok,
@@ -2356,10 +3285,40 @@ def renderizar_paginas(
             tuple[RenderItem, float, float, list[tuple[Image.Image, float, float]]]
         ] = []
         cur_pos_x = cursor_x_local
+        line_min_y: float | None = None
+        line_max_y: float | None = None
         for item_tok, i_ops, adv in preparados_local:
             linha_meta.append((item_tok, cur_pos_x, adv, i_ops))
+            for im_op, _, ry in i_ops:
+                line_min_y = ry if line_min_y is None else min(line_min_y, ry)
+                line_max_y = (
+                    (ry + im_op.height)
+                    if line_max_y is None
+                    else max(line_max_y, ry + im_op.height)
+                )
             cur_pos_x += adv
 
+        return (
+            linha_meta,
+            wave_amp_local,
+            wave_phase_local,
+            wave_freq_local,
+            line_min_y if line_min_y is not None else 0.0,
+            line_max_y if line_max_y is not None else 0.0,
+            cursor_x_local,
+        )
+
+    def _compor_linha_preparada(
+        pagina_alvo: Image.Image,
+        linha_meta: list[
+            tuple[RenderItem, float, float, list[tuple[Image.Image, float, float]]]
+        ],
+        wave_amp_local: float,
+        wave_phase_local: float,
+        wave_freq_local: float,
+        ref_origin_y_val: float,
+        escala_linha: float,
+    ) -> None:
         def _onda_em(x_val: float) -> float:
             if wave_amp_local <= 0.0:
                 return 0.0
@@ -2376,8 +3335,12 @@ def renderizar_paginas(
         for hl_rgb, hx0, hx1, h_min_y, h_max_y in hl_runs:
             if hl_rgb is None or hx1 <= hx0:
                 continue
-            band_top = min(h_min_y - 2.0 * dpi_scale, -cell_height_px * 0.44 * escala_linha)
-            band_bot = max(h_max_y + 1.0 * dpi_scale, cell_height_px * 0.08 * escala_linha)
+            band_top = min(
+                h_min_y - 2.0 * dpi_scale, -cell_height_px * 0.44 * escala_linha
+            )
+            band_bot = max(
+                h_max_y + 1.0 * dpi_scale, cell_height_px * 0.08 * escala_linha
+            )
             band_h = max(16.0, band_bot - band_top)
             rgb_u8, alpha_u8, h_ox, h_oy = _criar_patch_marca_texto(
                 hx1 - hx0,
@@ -2450,6 +3413,39 @@ def renderizar_paginas(
                 int(round(sx0 + s_ox)),
                 int(round(ref_origin_y_val + onda_mid + st_offset_y + s_oy)),
             )
+
+    def _desenhar_linha_com_estilos(
+        pagina_alvo: Image.Image,
+        linha_itens: list[RenderItem],
+        eh_bloco_flag: bool,
+        ref_origin_y_val: float,
+        escala_linha: float,
+        *,
+        forcar_centralizar: bool = False,
+    ) -> None:
+        (
+            linha_meta,
+            wave_amp_local,
+            wave_phase_local,
+            wave_freq_local,
+            _,
+            _,
+            _,
+        ) = _preparar_linha_com_estilos(
+            linha_itens,
+            eh_bloco_flag,
+            escala_linha,
+            forcar_centralizar=forcar_centralizar,
+        )
+        _compor_linha_preparada(
+            pagina_alvo,
+            linha_meta,
+            wave_amp_local,
+            wave_phase_local,
+            wave_freq_local,
+            ref_origin_y_val,
+            escala_linha,
+        )
 
     for tipo_linha, conteudo_linha in linhas_render:
         if tipo_linha == "image":
@@ -2592,30 +3588,108 @@ def renderizar_paginas(
             if not _iniciar_nova_pagina():
                 break
 
-        pagina_atual = paginas[-1]
-        if baselines_custom is not None:
-            idx_base = min(linha_idx, len(baselines_custom) - 1)
-            base_atual = baselines_custom[idx_base]
-            if eh_bloco:
-                gap_bloco = (
-                    baselines_custom[idx_base + 1] - base_atual
-                    if (idx_base + 1 < len(baselines_custom))
-                    else line_height_px
-                )
-                ref_origin_y = base_atual + 0.54 * gap_bloco
+        if not _contem_latex_nivel3(linha):
+            pagina_atual = paginas[-1]
+            if baselines_custom is not None:
+                idx_base = min(linha_idx, len(baselines_custom) - 1)
+                base_atual = baselines_custom[idx_base]
+                if eh_bloco:
+                    gap_bloco = (
+                        baselines_custom[idx_base + 1] - base_atual
+                        if (idx_base + 1 < len(baselines_custom))
+                        else line_height_px
+                    )
+                    ref_origin_y = base_atual + 0.54 * gap_bloco
+                else:
+                    ref_origin_y = base_atual
             else:
-                ref_origin_y = base_atual
-        else:
-            ref_origin_y = (
-                baseline_y + 0.54 * line_height_px if eh_bloco else baseline_y
+                ref_origin_y = (
+                    baseline_y + 0.54 * line_height_px if eh_bloco else baseline_y
+                )
+
+            _desenhar_linha_com_estilos(
+                pagina_atual, linha, eh_bloco, ref_origin_y, escala
             )
 
-        _desenhar_linha_com_estilos(pagina_atual, linha, eh_bloco, ref_origin_y, escala)
+            if baselines_custom is not None:
+                linha_idx += 2 if eh_bloco else 1
+            else:
+                baseline_y += (2.0 * line_height_px) if eh_bloco else line_height_px
+            continue
 
+        # Caminho LaTeX Nivel 3: mede altura real, evita cortar bloco na quebra de pagina
+        (
+            linha_meta_l3,
+            wave_amp_l3,
+            wave_phase_l3,
+            wave_freq_l3,
+            l3_min_y,
+            l3_max_y,
+            _,
+        ) = _preparar_linha_com_estilos(linha, eh_bloco, escala)
+
+        def _calc_ref_y_l3(
+            cur_linha_idx: int = linha_idx,
+            cur_baseline_y: float = baseline_y,
+            is_bloco: bool = eh_bloco,
+            min_y_val: float = l3_min_y,
+        ) -> tuple[float, float, bool]:
+            if baselines_custom is not None:
+                at_top_l = cur_linha_idx <= start_linha_idx
+                idx_b = min(cur_linha_idx, len(baselines_custom) - 1)
+                cur_b = baselines_custom[idx_b] if baselines_custom else start_baseline_y
+                if is_bloco:
+                    gap_b = (
+                        baselines_custom[idx_b + 1] - cur_b
+                        if (idx_b + 1 < len(baselines_custom))
+                        else line_height_px
+                    )
+                    def_ref = cur_b + 0.54 * gap_b
+                else:
+                    def_ref = cur_b
+            else:
+                at_top_l = cur_baseline_y <= start_baseline_y + 1e-3
+                cur_b = cur_baseline_y
+                def_ref = (cur_baseline_y + 0.54 * line_height_px) if is_bloco else cur_baseline_y
+            cur_top_limit = cur_b - 0.72 * line_height_px
+            ref_y_l = max(def_ref, cur_top_limit - min_y_val)
+            return ref_y_l, cur_b, at_top_l
+
+        page_bottom_l3 = can_h - margin_bottom_px + line_height_px * 0.15
+        ref_origin_y, _cur_b_l3, at_top_l3 = _calc_ref_y_l3()
+        block_bottom_y = ref_origin_y + l3_max_y
+
+        if not at_top_l3 and block_bottom_y > page_bottom_l3:
+            if not _iniciar_nova_pagina():
+                break
+            ref_origin_y, _cur_b_l3, _ = _calc_ref_y_l3(linha_idx, baseline_y)
+            block_bottom_y = ref_origin_y + l3_max_y
+
+        _compor_linha_preparada(
+            paginas[-1],
+            linha_meta_l3,
+            wave_amp_l3,
+            wave_phase_l3,
+            wave_freq_l3,
+            ref_origin_y,
+            escala,
+        )
+
+        pad_after_l3 = max(6.0 * dpi_scale, line_height_px * 0.25)
+        target_next_y_l3 = block_bottom_y + pad_after_l3
+        min_step_l3 = 2 if eh_bloco else 1
         if baselines_custom is not None:
-            linha_idx += 2 if eh_bloco else 1
+            linha_idx += min_step_l3
+            while (
+                linha_idx < len(baselines_custom)
+                and baselines_custom[linha_idx] - 0.72 * line_height_px
+                < target_next_y_l3
+            ):
+                linha_idx += 1
         else:
-            baseline_y += (2.0 * line_height_px) if eh_bloco else line_height_px
+            baseline_y += min_step_l3 * line_height_px
+            while baseline_y - 0.72 * line_height_px < target_next_y_l3:
+                baseline_y += line_height_px
 
     if info_out is not None:
         info_out.setdefault("truncated", False)

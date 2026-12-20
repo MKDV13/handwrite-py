@@ -207,6 +207,80 @@ def _eh_escapado_texto(texto: str, idx: int) -> bool:
     return (barras % 2) == 1
 
 
+_LEVEL3_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        "pmatrix",
+        "bmatrix",
+        "vmatrix",
+        "Bmatrix",
+        "matrix",
+        "cases",
+        "aligned",
+        "align",
+        "align*",
+    }
+)
+_BEGIN_ENV_TEXT_RE = re.compile(r"\\begin\{([A-Za-z*]+)\}")
+_END_ENV_TEXT_RE = re.compile(r"\\end\{([A-Za-z*]+)\}")
+
+
+def _encontrar_fim_ambiente_texto(texto: str, start_pos: int, env_name: str) -> int | None:
+    """Localiza o indice exclusivo apos \\end{env_name} balanceado em texto plano."""
+    n = len(texto)
+    stack = [env_name]
+    k = start_pos
+    while k < n:
+        if texto[k] == "\\":
+            if k + 1 < n and texto[k + 1] == "\\":
+                k += 2
+                continue
+            m_begin = _BEGIN_ENV_TEXT_RE.match(texto, k)
+            if m_begin:
+                stack.append(m_begin.group(1))
+                k = m_begin.end()
+                continue
+            m_end = _END_ENV_TEXT_RE.match(texto, k)
+            if m_end:
+                if stack[-1] != m_end.group(1):
+                    return None
+                stack.pop()
+                if not stack:
+                    return m_end.end()
+                k = m_end.end()
+                continue
+        k += 1
+    return None
+
+
+def _encontrar_fim_boxed_texto(texto: str, pos: int) -> int | None:
+    """Localiza o indice exclusivo apos \\boxed{...} balanceado em texto plano."""
+    if not texto.startswith("\\boxed", pos):
+        return None
+    n = len(texto)
+    k = pos + 6
+    if k < n and texto[k].isalpha():
+        return None
+    while k < n and texto[k] in (" ", "\n", "\t"):
+        k += 1
+    if k >= n or texto[k] != "{":
+        return None
+    depth = 1
+    k += 1
+    while k < n and depth > 0:
+        ch = texto[k]
+        if ch == "\\" and k + 1 < n and texto[k + 1] in ("\\", "{", "}"):
+            k += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return k + 1
+        k += 1
+    return None
+
+
 def _proteger_trechos_latex(texto: str) -> tuple[str, list[str]]:
     """Substitui blocos e expressoes matematicas LaTeX por placeholders temporarios."""
     placeholders: list[str] = []
@@ -276,6 +350,20 @@ def _proteger_trechos_latex(texto: str) -> tuple[str, list[str]]:
                     _push(texto[i : close_pos + 2])
                     i = close_pos + 2
                     continue
+            m_begin = _BEGIN_ENV_TEXT_RE.match(texto, i)
+            if m_begin and m_begin.group(1) in _LEVEL3_ENV_NAMES:
+                end_env = _encontrar_fim_ambiente_texto(
+                    texto, m_begin.end(), m_begin.group(1)
+                )
+                if end_env is not None:
+                    _push(texto[i:end_env])
+                    i = end_env
+                    continue
+            end_boxed = _encontrar_fim_boxed_texto(texto, i)
+            if end_boxed is not None:
+                _push(texto[i:end_boxed])
+                i = end_boxed
+                continue
 
         out.append(ch)
         i += 1
@@ -370,12 +458,14 @@ def limpar_texto_ia(
             texto = re.sub(
                 r"\\sqrt\[([^\[\]]*)\]\{([^{}]*)\}", r"sqrt[\1](\2)", texto
             )
+            texto = re.sub(r"\\boxed\{([^{}]*)\}", r"\1", texto)
             texto = re.sub(r"\\sqrt\{([^{}]*)\}", r"sqrt(\1)", texto)
+        texto = re.sub(r"\\(?:begin|end)\{[A-Za-z*]+\}", "", texto)
         texto = re.sub(r"\\vec\s+([A-Za-z0-9])", r"\1", texto)
         texto = re.sub(r"\\sqrt\b", "sqrt", texto)
         texto = re.sub(r"\\times\b", "x", texto)
         texto = re.sub(r"\\cdot\b", ".", texto)
-        texto = re.sub(r"\\(?:dots|ldots|cdots)\b", "...", texto)
+        texto = re.sub(r"\\(?:dots|ldots|cdots|vdots|ddots)\b", "...", texto)
         texto = re.sub(r"\\(?:quad|qquad)\b", " ", texto)
         texto = re.sub(r"\\[,;: ]", " ", texto)
         texto = texto.replace(r"\!", "")

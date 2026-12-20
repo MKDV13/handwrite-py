@@ -473,6 +473,7 @@ async function initApp() {
     highlightButtons: Array.from(document.querySelectorAll(".hl-chip[data-hl]")),
     formatWrapButtons: Array.from(document.querySelectorAll(".format-chip[data-wrap]")),
     latexButtons: Array.from(document.querySelectorAll(".latex-chip[data-latex]")),
+    latexSnippetSelect: document.getElementById("select-latex-snippet"),
     cleanAiBtn: document.getElementById("btn-clean-ai"),
     statsEl: document.getElementById("editor-stats"),
     onInvalidHex: () => showToast(t("toast.invalidHex"), "warning"),

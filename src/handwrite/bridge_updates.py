@@ -88,6 +88,15 @@ class BridgeUpdatesMixin:
             "error": err_msg if manual else None,
         }
 
+    def get_update_capabilities(self) -> dict[str, Any]:
+        """Inspeciona a elegibilidade de auto-atualizacao sem realizar chamadas de rede."""
+        try:
+            import handwrite.bridge as _bridge
+
+            return _ok(_bridge.get_update_capabilities(base_dir=self._base_dir))
+        except Exception as exc:
+            return _err(exc)
+
     def open_release_page(self, url: str | None = None) -> dict[str, Any]:
         """Valida e abre a pagina da Release no navegador padrao."""
         try:

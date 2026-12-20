@@ -58,7 +58,7 @@ class _FakeOpener:
 
 
 def test_version_and_initial_state(tmp_path: Path) -> None:
-    assert handwrite.__version__ == "1.1.0"
+    assert parse_semver(handwrite.__version__) is not None
     bridge = HandwriteBridge(base_dir=tmp_path)
     state = bridge.get_initial_state()
     assert state["ok"] is True
@@ -81,6 +81,11 @@ def test_semver_comparison() -> None:
 
 def test_check_for_updates_newer_release(tmp_path: Path) -> None:
     bridge = HandwriteBridge(base_dir=tmp_path)
+    parsed = parse_semver(handwrite.__version__)
+    assert parsed is not None
+    newer_ver = f"{parsed[0]}.{parsed[1] + 1}.0"
+    newer_tag = f"v{newer_ver}"
+    newer_url = f"https://github.com/MKDV13/handwrite-py/releases/tag/{newer_tag}"
     captured: dict[str, object] = {}
 
     def _fake_urlopen(req: urllib.request.Request, timeout: float = 0.0):
@@ -89,8 +94,8 @@ def test_check_for_updates_newer_release(tmp_path: Path) -> None:
         captured["headers"] = {k.lower(): v for k, v in req.header_items()}
         return _FakeHTTPResponse(
             {
-                "tag_name": "v1.2.0",
-                "html_url": "https://github.com/MKDV13/handwrite-py/releases/tag/v1.2.0",
+                "tag_name": newer_tag,
+                "html_url": newer_url,
             }
         )
 
@@ -104,8 +109,8 @@ def test_check_for_updates_newer_release(tmp_path: Path) -> None:
         "ok": True,
         "has_update": True,
         "current_version": handwrite.__version__,
-        "latest_version": "1.2.0",
-        "release_url": "https://github.com/MKDV13/handwrite-py/releases/tag/v1.2.0",
+        "latest_version": newer_ver,
+        "release_url": newer_url,
         "error": None,
     }
     assert captured["url"] == GITHUB_RELEASES_API_URL
@@ -115,7 +120,16 @@ def test_check_for_updates_newer_release(tmp_path: Path) -> None:
     assert headers["accept"] == "application/vnd.github+json"
 
 
-@pytest.mark.parametrize("tag_name", ["v1.1.0", "1.1.0", "v1.0.0", "v0.9.0", "1.0.1-beta"])
+@pytest.mark.parametrize(
+    "tag_name",
+    [
+        f"v{handwrite.__version__}",
+        handwrite.__version__,
+        f"{handwrite.__version__}-beta",
+        "v1.0.0",
+        "v0.9.0",
+    ],
+)
 def test_check_for_updates_same_or_older_version(tmp_path: Path, tag_name: str) -> None:
     bridge = HandwriteBridge(base_dir=tmp_path)
 
@@ -197,7 +211,7 @@ def test_open_release_page_validates_url(tmp_path: Path) -> None:
         assert ok_default["ok"] is True
         assert ok_default["url"] == GITHUB_RELEASES_WEB_URL
 
-        tag_url = "https://github.com/MKDV13/handwrite-py/releases/tag/v1.1.0"
+        tag_url = f"https://github.com/MKDV13/handwrite-py/releases/tag/v{handwrite.__version__}"
         ok_tag = bridge.open_release_page(tag_url)
         assert ok_tag["ok"] is True
         assert ok_tag["url"] == tag_url

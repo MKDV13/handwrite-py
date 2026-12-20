@@ -535,6 +535,16 @@ from handwrite.bridge_utils import BridgeUtilsMixin
 from handwrite.bridge_figures import BridgeFiguresMixin
 from handwrite.bridge_pdf_regions import BridgePdfRegionsMixin
 from handwrite.bridge_drops import BridgeDropsMixin
+from handwrite.updater import (
+    _RestrictedAssetRedirectHandler,  # noqa: F401
+    cleanup_orphaned_update_artifacts,  # noqa: F401
+    compute_file_sha256,  # noqa: F401
+    get_update_capabilities,  # noqa: F401
+    is_allowed_asset_url,  # noqa: F401
+    is_valid_pe_executable,  # noqa: F401
+    parse_sha256sums,  # noqa: F401
+    verify_file_sha256,  # noqa: F401
+)
 from handwrite.bridge_updates import BridgeUpdatesMixin
 
 

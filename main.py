@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 import sys
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,147 @@ if _SRC.is_dir() and str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from handwrite.profiles import resolve_writable_base_dir  # noqa: E402
+
+# Conjunto completo de portas bloqueadas pelo padrao WHATWG Fetch / Chromium
+# (net/base/port_util.cc), incluindo portas < 1024 e portas >= 1024 restritas.
+PORTAS_RESTRITAS_CHROMIUM: frozenset[int] = frozenset(
+    {
+        # Portas privilegiadas (< 1024)
+        1,
+        7,
+        9,
+        11,
+        13,
+        15,
+        17,
+        19,
+        20,
+        21,
+        22,
+        23,
+        25,
+        37,
+        42,
+        43,
+        53,
+        69,
+        77,
+        79,
+        87,
+        95,
+        101,
+        102,
+        103,
+        104,
+        109,
+        110,
+        111,
+        113,
+        115,
+        117,
+        119,
+        123,
+        135,
+        137,
+        139,
+        143,
+        161,
+        179,
+        389,
+        427,
+        465,
+        512,
+        513,
+        514,
+        515,
+        526,
+        530,
+        531,
+        532,
+        540,
+        548,
+        554,
+        556,
+        563,
+        587,
+        601,
+        636,
+        989,
+        990,
+        993,
+        995,
+        # Portas >= 1024 bloqueadas pelo Chromium / WHATWG Fetch
+        1719,
+        1720,
+        1723,
+        2049,
+        3659,
+        4045,
+        4190,
+        5060,
+        5061,
+        6000,
+        6566,
+        6665,
+        6666,
+        6667,
+        6668,
+        6669,
+        6697,
+        10080,
+    }
+)
+
+
+def eh_porta_segura_localhost(porta: int) -> bool:
+    """Retorna True se a porta for valida, nao privilegiada e segura no Chromium."""
+    if isinstance(porta, bool) or not isinstance(porta, int):
+        return False
+    return 1024 <= porta <= 65535 and porta not in PORTAS_RESTRITAS_CHROMIUM
+
+
+def escolher_porta_segura_localhost(
+    host: str = "127.0.0.1",
+    max_tentativas: int = 64,
+) -> int:
+    """Escolhe uma porta TCP livre em localhost fora da lista restrita do Chromium."""
+    if isinstance(max_tentativas, bool) or not isinstance(max_tentativas, int) or max_tentativas < 1:
+        raise ValueError("max_tentativas deve ser um inteiro >= 1")
+
+    rejeitados: list[socket.socket] = []
+    try:
+        for _ in range(max_tentativas):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                sock.bind((host, 0))
+                porta = int(sock.getsockname()[1])
+            except OSError:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                continue
+
+            if eh_porta_segura_localhost(porta):
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                return porta
+
+            # Mantem o socket aberto durante a busca para o SO nao devolver
+            # imediatamente a mesma porta insegura na tentativa seguinte.
+            rejeitados.append(sock)
+    finally:
+        for sock in rejeitados:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    raise RuntimeError(
+        f"Nao foi possivel encontrar uma porta segura em {host} apos {max_tentativas} tentativa(s)."
+    )
 
 
 def _base_dir() -> Path:
@@ -136,6 +278,7 @@ def main() -> None:
         "func": _attach_native_drop,
         "args": (window, bridge),
         "http_server": True,
+        "http_port": escolher_porta_segura_localhost(),
     }
     if icon_path is not None:
         start_kwargs["icon"] = str(icon_path)

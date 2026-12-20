@@ -17,6 +17,8 @@ import pymupdf
 import pytest
 from PIL import Image
 
+from _i18n_helper import _extract_i18n_dictionaries
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
 if str(ROOT_DIR) not in sys.path:
@@ -544,8 +546,8 @@ def test_contratos_js_lote1() -> None:
     inspector_js = (ROOT_DIR / "ui" / "js" / "inspector.js").read_text(encoding="utf-8")
     assert "setRowDisabled" in inspector_js
 
-    i18n_js = (ROOT_DIR / "ui" / "js" / "i18n.js").read_text(encoding="utf-8")
-    assert i18n_js.count('"toast.profileNotFound":') == 5
+    dicts = _extract_i18n_dictionaries(ROOT_DIR / "ui" / "js" / "i18n.js")
+    assert all("toast.profileNotFound" in dictionary for dictionary in dicts.values())
 
 
 # ------------------------------------------------------------------

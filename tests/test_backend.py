@@ -12,6 +12,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from _i18n_helper import _extract_i18n_dictionaries
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
 if str(ROOT_DIR) not in sys.path:
@@ -494,8 +496,8 @@ def test_criar_atalho_desktop_e_icone(
 
     html_text = (ROOT_DIR / "ui" / "index.html").read_text(encoding="utf-8")
     assert "btn-create-desktop-shortcut" in html_text
-    i18n_text = (ROOT_DIR / "ui" / "js" / "i18n.js").read_text(encoding="utf-8")
-    assert i18n_text.count('"settings.createShortcut":') == 5
+    dicts = _extract_i18n_dictionaries(ROOT_DIR / "ui" / "js" / "i18n.js")
+    assert all("settings.createShortcut" in dictionary for dictionary in dicts.values())
 
 
 def test_lote2_profiles_clonagem_ids_reservados_exclusao_e_limpeza(

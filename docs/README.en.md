@@ -1,0 +1,307 @@
+<div align="center">
+
+<img src="../assets/icon.png" alt="HandwritePy" width="72" />
+
+# HandwritePy
+
+Desktop application that turns typed text and LaTeX math into natural-looking handwritten pages using your own handwriting captured from printable A4 guide sheets.
+
+[![Version](https://img.shields.io/badge/version-v1.0.1-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
+![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
+![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20PyMuPDF-4B5563?style=flat-square)
+
+[🇧🇷 Português](../README.md) · 🇺🇸 **English** · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md) · [🇷🇺 Русский](README.ru.md)
+
+[Overview](#overview) · [Features and Modules](#features-and-modules) · [Installation and Quick Start](#installation-and-quick-start) · [Guide Sheets](#quick-workflow-and-guide-sheet-filling) · [Executable and Privacy](#windows-executable-and-privacy) · [Technical Reference](#technical-reference) · [Credits](#credits)
+
+</div>
+
+## Overview
+
+**HandwritePy** converts UTF-8 text and LaTeX math expressions into realistic handwritten A4 pages rendered from multiple variations of your own handwriting extracted from printed and scanned guide sheets.
+
+Key highlights:
+
+- **Real handwriting synthesis:** extract multiple variations per character from scanned A4 guide sheets (*Portuguese (PT-BR)*, *English (EN)*, *Spanish (ES)*, *Russian (RU)*, and *Math & Physics*) so repeated letters never look identical.
+- **Automatic guide sheet detection (OMR):** new guide sheets carry an OMR marker at the top that automatically identifies the sheet type/language and page order (even when scanned out of order), removing the need for manual `layout*.json` selection (manual selection remains available as a fallback for older sheets or low-quality scans).
+- **LaTeX support (Levels 1 and 2):** render fractions (`\frac`), roots (`\sqrt`), integrals (`\int`, `\iint`, `\iiint`, `\oint`), summations and products (`\sum`, `\prod`), vectors (`\vec`), math/Greek symbols, and centered `$$...$$` equation blocks.
+- **Millimeter ruling and custom sheet detection:** choose built-in ruled presets (`6 mm`, `7 mm`, `8 mm`, `10 mm`, or blank) or import your own custom PDF/image sheet (`Custom Sheet (PDF/Img)`) with automatic horizontal line and margin detection.
+- **Human rhythm and scanned sheet mode:** add organic baseline and spacing variation, switch ink colors (`Black`, `Blue`, `Red`, or custom hex), clean AI-formatted text (`Clean AI text`), and apply realistic scanned-page finishing (off-white paper, texture, and subtle micro-rotation).
+- **Visual glyph inspector:** inspect character coverage (`PT-BR`, `EN`, `ES`, `RU`, and `Mathematics`) in **My Handwriting**, fine-tune baseline offsets per character, remove unwanted variations, and manage multiple handwriting profiles.
+- **Desktop usability:**
+  - **Drag-and-drop:** drop `.hwpy` project files on any tab, scanned PDFs/images/`layout*.json` on **Guide Sheet & Scan**, and custom background sheets (PDF/image) on **Write**.
+  - **Draggable splitter:** resize the editor and preview panels between `28%` and `72%` (double-click to reset to `50%`; width preference is saved automatically).
+  - **Update checker:** automatic and manual checks for new versions via GitHub Releases (`MKDV13/handwrite-py`).
+  - **Windows Desktop shortcut and safe persistence:** one-click button in **Settings** to create `HandwritePy.lnk` on the Desktop, plus safe data persistence in `%LOCALAPPDATA%\HandwritePy` in standalone executable mode.
+- **Projects and localization:** save and reopen `.hwpy` project files, switch the UI language between `PT-BR`, `EN`, `ES`, and `RU`, and choose `System`, `Light`, or `Dark` themes.
+
+> [!IMPORTANT]
+> **HandwritePy** renders text from individual glyphs, delivering the most realistic results with **print (block) or semi-cursive handwriting** rather than fully connected cursive script. When filling and scanning guide sheets, keep the **4 corner fiducial markers** and the **top OMR marker** intact so alignment and automatic sheet/page detection work accurately.
+
+## Features and Modules
+
+### Core modules and scripts
+
+| File / Module | Role | Interface / Entrypoint |
+| --- | --- | --- |
+| [main.py](../main.py) | Main desktop application (`v1.0.1`) via `pywebview` with 4 tabs: **Write**, **My Handwriting**, **Guide Sheet & Scan**, and **Settings** | Desktop GUI (`python main.py`) |
+| [src/handwrite/bridge.py](../src/handwrite/bridge.py) | `HandwriteBridge` (`pywebview` `js_api`): preview rendering, PDF export, drag-and-drop, splitter persistence, Windows shortcut, and update checker | Internal API |
+| [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Generates A4 PDF guide sheets with corner fiducials, top OMR bar, and fallback `layout*.json` | CLI and API |
+| [src/handwrite/extractor.py](../src/handwrite/extractor.py) · [extrair_glifos.py](../extrair_glifos.py) | Lighting normalization, fiducial and OMR detection, projective rectification, and RGBA glyph extraction + `metadados.json` | CLI and API |
+| [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Handwritten page composition, line wrapping, equation blocks, human rhythm, and PDF/PNG export | CLI and API |
+| [src/handwrite/latex.py](../src/handwrite/latex.py) | LaTeX Level 1 and 2 parser and tokenizer (`FractionToken`, `SqrtToken`, `TallOpToken`, `2L` delimiters, and `\vec`) | Internal API |
+| [src/handwrite/paper.py](../src/handwrite/paper.py) | Ruled/blank A4 page generator and automatic line/margin detection for custom sheets (PDF/image) | Internal API |
+| [src/handwrite/scanner.py](../src/handwrite/scanner.py) | Scanned-page finishing (off-white paper, multiply ink blending, texture, and micro-rotation) | Internal API |
+| [src/handwrite/profiles.py](../src/handwrite/profiles.py) | Profile management (create, clone, delete variations, baseline offset updates, atomic writes, and writable dir resolution) | Internal API |
+| [src/handwrite/projects.py](../src/handwrite/projects.py) | `.hwpy` project read/write (schema `1.0`) and text sanitization (`limpar_texto_ia`) | Internal API |
+| [app.py](../app.py) | Alternative (legacy) 3-tab desktop interface built with `customtkinter` | Alternative GUI |
+| [scripts/gerar_demo_profile.py](../scripts/gerar_demo_profile.py) | Generator for the read-only synthetic `Demo` profile in `assets/demo_profile/` | Utility script |
+
+### Supported formats, ruling, and options
+
+| Category | Supported values | Notes |
+| --- | --- | --- |
+| **Guide sheet sets** | `pt` / `texto` (PT-BR), `en`, `es`, `ru`, `matematica` / `math`, `all` | CLI default: `texto` (PT-BR); default variations: `3` per character |
+| **Built-in ruling** | `6 mm` (*Compact*), `7 mm` (*College*, default), `8 mm` (*Wide*), `10 mm` (*Extra wide*), `Blank` | Plus `Custom Sheet (PDF/Img)` with automatic detection |
+| **Scan / background files** | `.pdf`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tif`, `.tiff` | Up to `50 MiB` per file and `64` files per drop in drag-and-drop |
+| **Projects and layouts** | `.hwpy` (projects), `layout*.json` (manual guide sheet fallback) | `.hwpy` can be dropped on any tab |
+| **Quick ink colors** | `Black` (`#141414`), `Blue`, `Red` | Also accepts hex `#RGB` or `#RRGGBB` (`--cor` on CLI) |
+| **UI languages** | `PT-BR`, `EN`, `ES`, `RU` | Themes: `System`, `Light`, and `Dark` |
+
+## Installation and Quick Start
+
+### Prerequisites
+
+- **Python 3.10+**
+- On Windows, **Microsoft Edge WebView2 Runtime** (required by `pywebview`; typically pre-installed on Windows 10/11).
+- Full dependencies are listed in [requirements.txt](../requirements.txt): `opencv-python-headless`, `pillow`, `reportlab`, `numpy`, `pytest`, `customtkinter`, `pymupdf`, `pyinstaller`, and `pywebview`.
+
+### Windows (CMD)
+
+```cmd
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe main.py
+```
+
+### Linux / macOS
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python main.py
+```
+
+> [!TIP]
+> To try the app immediately without scanning anything, keep the built-in read-only **Demo** profile selected ([assets/demo_profile/metadados.json](../assets/demo_profile/metadados.json) — **245 characters**, **490 variations**). Type text or LaTeX formulas in **Write**, click **Update preview**, and save via **Export PDF**.
+
+### Quick CLI examples
+
+Root wrapper scripts expose the pipeline directly in your terminal (replace `.venv\Scripts\python.exe` with `python` on Linux/macOS):
+
+```cmd
+REM 1. Generate an A4 guide sheet (PT-BR) with 3 variations per character + fallback layout JSON
+.venv\Scripts\python.exe gerar_folha.py --tipo pt --variacoes 3 --pdf saida/folha_guia_pt.pdf --layout saida/layout_pt.json
+
+REM 2. Extract RGBA glyphs from scanned pages into an output folder
+.venv\Scripts\python.exe extrair_glifos.py --imagens fotos/pagina1.png fotos/pagina2.png --layout saida/layout_pt.json --saida glifos
+
+REM 3. Render a UTF-8 .txt file with 7 mm ruling, LaTeX, human rhythm, and scanned finishing
+.venv\Scripts\python.exe renderizar_texto.py --texto entrada.txt --glifos assets/demo_profile --pauta --pauta-mm 7 --cor "#141414" --latex --ritmo-humano --escaneado --saida saida/documento.pdf
+```
+
+## Quick Workflow and Guide Sheet Filling
+
+### The 4-step workflow
+
+1. **Generate guide sheet:** open **Guide Sheet & Scan**, choose a sheet type (*Portuguese (PT-BR)*, *English (EN)*, *Spanish (ES)*, *Russian (RU)*, or *Math & Physics*), set the number of variations per character, and generate the A4 PDF (with the top OMR marker; a fallback `layout*.json` file is saved alongside it).
+2. **Fill & scan:** print the guide sheet, write inside each box with a dark pen, and scan or photograph the pages.
+3. **Import & extract:** select or drag-and-drop the scanned PDF or images (even out of order) — the top **OMR marker** automatically identifies the sheet type/language and page order without manually selecting `layout*.json`. Choose a destination profile and click **Extract Glyphs** (manual `layout*.json` selection remains available as a fallback for older sheets or low-quality scans).
+4. **Write & export PDF:** switch to **Write**, pick your profile and ruling (or drag-and-drop a custom background sheet), adjust the editor/preview divider if desired, preview the rendered pages, and click **Export PDF**.
+
+### Practical filling and scanning rules
+
+- **Ink & paper:** use a dark ballpoint or fineliner pen (**black** or **dark blue**) on plain white paper for high contrast. Avoid pencils, light highlighters, or textured/colored paper.
+- **Box boundaries & dashed baseline:** write each character **inside its cell without touching the inner borders**, aligning letters and symbols to the **dashed baseline** (descenders such as `g`, `j`, `p`, `q`, `y`, and `,` extend slightly below the dashed line).
+- **Keep fiducial & OMR markers intact:** never scribble over, crease, fold, crop, or cover the **4 black square corner markers (fiducials)** or the **top OMR marker** — automatic alignment and sheet/page detection depend on them.
+- **Scanning & manual fallback:** scan at **300 DPI** (or take a well-lit, straight, overhead photo without shadows or glare). With new OMR guide sheets, pages can be scanned in any order (avoid mixing different sheet types in the same batch). For older sheets (without OMR) or low-quality scans, select the exact matching `layout*.json` manually.
+
+### Commonly confused characters
+
+| Category | Characters to watch | Tips to avoid confusion |
+| --- | --- | --- |
+| **Lookalike letters & digits** | `0` vs `O` vs `o`<br>`1` vs `I` vs `l` | Keep `0` narrower (or slashed) than round `O`, and size `o` smaller on the baseline. Give `1` a clear top serif/base, keep `I` with horizontal bars, and make `l` taller than lowercase letters. |
+| **Same-shape upper/lowercase** | `S`/`s`, `C`/`c`, `V`/`v`, `W`/`w`, `X`/`x`, `Z`/`z`, `P`/`p`, `K`/`k` | Differentiate them primarily by **height relative to the dashed baseline** (uppercase tall, lowercase at x-height; for `p`, extend the stem below the dashed baseline). |
+| **Ordinals & degree sign** | `ª` (`1ª`), `º` (`1º`) vs `°` (`90°`) | `ª` and `º` sit high as small superscript letters (optionally underlined), while `°` (degree) is a clean small open circle near the top. |
+| **Punctuation & dashes** | `-` vs `–`<br>`,` vs `'`<br>`:` vs `;`<br>`¿` and `¡` | Draw `-` (hyphen) noticeably shorter than `–` (en dash). Place `,` **on/below the dashed baseline** and `'` **near the top**. Clearly distinguish the bottom dot in `:` from the curved tail in `;`. For Spanish, `¿` and `¡` are inverted opening marks used at the start of sentences. |
+| **Special & math symbols** | `*`, `#`, `&`, `@`<br>`×` vs `x`, `−` vs `-`<br>`α`, `β`, `γ`, `π`, `θ`, `Δ`, `Σ` | Keep `*`, `#`, `&`, and `@` crisp and centered inside the cell. In **Math & Physics** sheets, draw `×` centered and symmetric (distinct from `x`) and `−` slightly wider and vertically centered compared to hyphen `-`. Keep Greek letters (`α`, `β`, `γ`, `π`, `θ`, `Δ`, `Σ`) distinct from Latin lookalikes (`a`, `B`, `y`, `n`, `0`, `A`, `E`). |
+
+> [!NOTE]
+> **Russian (RU) vs. Latin alphabet:** HandwritePy identifies every glyph by its distinct Unicode code point (`U+XXXX`). Visually similar letters across Latin and Cyrillic — such as `A`/`А`, `B`/`В`, `C`/`С`, `E`/`Е`, `H`/`Н`, `K`/`К`, `M`/`М`, `O`/`О`, `P`/`Р`, `T`/`Т`, `X`/`Х`, `a`/`а`, `e`/`е`, `o`/`о`, `p`/`р`, `c`/`с`, `y`/`у`, and `x`/`х` — are **not** shared and occupy their own dedicated cells when you generate a Russian guide sheet. Fill every cell on the Russian sheet even if it looks identical to a Latin letter you already filled elsewhere.
+
+## Windows Executable and Privacy
+
+Download the portable `HandwritePy.exe` directly from [GitHub Releases](https://github.com/MKDV13/handwrite-py/releases/latest). In standalone executable mode:
+
+- Profiles and settings are safely persisted in `%LOCALAPPDATA%\HandwritePy` (or in the executable folder in portable mode when `portable.flag`, `.portable`, `perfis/`, `preferencias.json`, or `glifos/metadados.json` is present).
+- You can create the `HandwritePy.lnk` Desktop shortcut directly from **Settings**.
+- The app checks for updates automatically and manually via GitHub Releases (`MKDV13/handwrite-py`) with strict URL and SemVer validation.
+
+> [!WARNING]
+> **Windows SmartScreen notice:** the portable `HandwritePy.exe` is not signed with a paid code-signing certificate. On first launch, Windows SmartScreen may display *"Windows protected your PC"*. Click **More info → Run anyway** to launch the application.
+
+### Building the executable locally
+
+With `pyinstaller` and `pywebview` installed in your `.venv`, run [build_exe.bat](../build_exe.bat):
+
+```bat
+build_exe.bat
+```
+
+The script uses the local `HandwritePy.spec` file (not tracked in Git) to build `dist\HandwritePy.exe` with `ui/`, `assets/demo_profile/`, `assets/icon.ico`, and `assets/icon.png` bundled, and also creates the `HandwritePy.lnk` shortcut on your Desktop.
+
+### Privacy
+
+Never commit personal handwriting glyphs, scans, generated PDFs, or project files to a public repository. [.gitignore](../.gitignore) already excludes `glifos/`, `perfis/`, `fotos/`, `scans/`, `saida/`, `entrada.txt`, `*.pdf`, `*.hwpy`, and loose root images while keeping `assets/demo_profile/` tracked.
+
+## Technical Reference
+
+<details>
+<summary>Architecture and Repository Structure</summary>
+
+```text
+handwrite-py/
+├── README.md                        # Primary documentation (PT-BR)
+├── docs/
+│   ├── README.en.md                 # English translation
+│   ├── README.es.md                 # Spanish translation
+│   ├── README.fr.md                 # French translation
+│   └── README.ru.md                 # Russian translation
+├── main.py                          # Main desktop entrypoint (pywebview)
+├── app.py                           # Alternative/legacy desktop GUI (CustomTkinter)
+├── gerar_folha.py                   # CLI wrapper -> handwrite.sheets
+├── extrair_glifos.py                # CLI wrapper -> handwrite.extractor
+├── renderizar_texto.py              # CLI wrapper -> handwrite.renderer / latex / paper / scanner
+├── build_exe.bat                    # PyInstaller packaging script (Windows)
+├── requirements.txt                 # Python dependencies
+├── .gitignore                       # Privacy and ignore rules
+├── assets/
+│   ├── icon.ico                     # Windows icon
+│   ├── icon.png                     # Cross-platform icon
+│   └── demo_profile/                # Synthetic Demo profile (245 chars / 490 variations)
+├── scripts/
+│   └── gerar_demo_profile.py        # Synthetic Demo profile generator
+├── src/handwrite/
+│   ├── __init__.py                  # Version (1.0.1) and public exports
+│   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
+│   ├── sheets.py                    # A4 guide sheets, fiducials, and OMR encoding
+│   ├── extractor.py                 # Projective rectification, OMR, and RGBA extraction
+│   ├── renderer.py                  # A4 rendering (PNG/PDF), rhythm, and alignment
+│   ├── latex.py                     # LaTeX Level 1 and 2 parser/tokenizer
+│   ├── paper.py                     # A4 ruling and custom sheet detection
+│   ├── scanner.py                   # Scanned-page finishing (multiply/texture)
+│   ├── profiles.py                  # Profiles, atomic writes, and writable dir resolution
+│   └── projects.py                  # .hwpy projects (schema 1.0) and limpar_texto_ia
+├── ui/
+│   ├── index.html                   # 4-tab layout (Write, My Handwriting, Guide Sheet & Scan, Settings)
+│   ├── js/                          # app.js, editor.js, i18n.js, inspector.js, preview.js, sheets.js
+│   └── styles/                      # tokens.css and app.css
+└── tests/
+    ├── test_pipeline.py             # End-to-end synthetic pipeline test
+    ├── test_backend.py              # Profiles, projects, Demo, and HandwriteBridge
+    ├── test_omr_autodetect.py       # OMR autodetect, reordering, and manual fallback
+    ├── test_ui_dnd_split.py         # Draggable splitter, drag-and-drop, and i18n parity
+    ├── test_updates.py              # Update checker and i18n parity
+    ├── test_audit_lote1.py          # Regression and concurrency (audit batch 1)
+    └── test_audit_lote2.py          # Regression and integration (audit batch 2)
+```
+
+Desktop flow: the static frontend in `ui/` (`PT-BR`, `EN`, `ES`, `RU`) talks through `pywebview` (`js_api`) to `HandwriteBridge` in [src/handwrite/bridge.py](../src/handwrite/bridge.py), which orchestrates the modules under [src/handwrite/](../src/handwrite/__init__.py) via an embedded local HTTP server (`http_server=True`).
+
+</details>
+
+<details>
+<summary>Technical Details, CLI Parameters, and Internal Flow</summary>
+
+### A4 guide sheet, fiducials, and OMR specification
+
+- **Dimensions:** A4 (`210 × 297 mm`), canonical resolution `2480 × 3508 px` (`300 DPI`), `9 × 12` cell grid.
+- **Fiducials:** 4 black squares of `10 × 10 mm` at the corners (`[15, 15]`, `[195, 15]`, `[195, 282]`, `[15, 282]` mm).
+- **Top OMR bar (`14` cells):** `1` black calibration cell + `4` sheet-type bits (`1=pt-BR`, `2=en`, `3=es`, `4=ru`, `5=matematica`, `6=all`) + `4` page-index bits + `4` checksum bits (`XOR 0xA`) + `1` white calibration cell.
+
+### Internal extraction and rendering pipeline
+
+1. **Extraction ([src/handwrite/extractor.py](../src/handwrite/extractor.py)):** lighting normalization by dividing by estimated local background → 4-fiducial detection and projective center via diagonal intersection → homographic warp to `2480 × 3508 px` → optional OMR bar decoding → per-cell alpha extraction with noise filtering and `baseline_offset` calculation → atomic `metadados.json` write guarded by a reentrant per-profile lock.
+2. **Rendering ([src/handwrite/renderer.py](../src/handwrite/renderer.py), [src/handwrite/latex.py](../src/handwrite/latex.py), [src/handwrite/paper.py](../src/handwrite/paper.py), [src/handwrite/scanner.py](../src/handwrite/scanner.py)):** colored text and LaTeX tokenization (`FractionToken`, `SqrtToken`, `TallOpToken`, `2L` delimiters, `\vec`) → line wrapping with organic human rhythm → composition onto generated A4 ruling or custom sheet (with morphological horizontal line and margin detection) → optional scanned-page finishing (off-white paper, soft illumination gradient, multiply ink blending, texture, and micro-rotation).
+
+### Real CLI parameters
+
+| Script | Flag | Description / Default |
+| --- | --- | --- |
+| `gerar_folha.py` | `--tipo` | `texto`, `pt` (default), `en`, `es`, `ru`, `matematica`, `math`, `all` |
+| `gerar_folha.py` | `--pdf` | Output PDF path (default: `saida/folha_guia.pdf` or `saida/folha_guia_<tipo>.pdf`) |
+| `gerar_folha.py` | `--layout` | Output layout JSON path (default: `saida/layout.json` or `saida/layout_<tipo>.json`) |
+| `gerar_folha.py` | `--variacoes` | Number of variations per character (default: `3`) |
+| `extrair_glifos.py` | `--imagens` | Required — ordered list of page images (JPG/PNG) |
+| `extrair_glifos.py` | `--layout` | Path to `layout.json` (default: `saida/layout.json`) |
+| `extrair_glifos.py` | `--saida` | Output directory for glyphs and `metadados.json` (default: `glifos`) |
+| `extrair_glifos.py` | `--acumular` | Appends new variations while preserving existing glyphs |
+| `renderizar_texto.py` | `--texto` | Required — input UTF-8 `.txt` file |
+| `renderizar_texto.py` | `--glifos` | Profile directory containing `metadados.json` (default: `glifos`) |
+| `renderizar_texto.py` | `--pauta` / `--pauta-mm` | Enables A4 ruling and sets spacing in mm (e.g. `6`, `7`, `8`, `10`) |
+| `renderizar_texto.py` | `--fundo` | Custom ruled sheet PDF or image (PNG/JPG) |
+| `renderizar_texto.py` | `--cor` | Ink color in hexadecimal (default: `#1A1A1A`) |
+| `renderizar_texto.py` | `--escala` / `--espacamento` | Scale factor (default: `0.5`) and letter-spacing multiplier (default: `1.0`) |
+| `renderizar_texto.py` | `--saida` | Output PDF and/or PNG path (default: `saida/documento.pdf`) |
+| `renderizar_texto.py` | `--seed` | Optional seed for reproducibility |
+| `renderizar_texto.py` | `--latex` / `--sem-latex` | Enables (default) or disables Level 1 and 2 LaTeX parsing |
+| `renderizar_texto.py` | `--ritmo-humano` / `--sem-ritmo` | Enables (default) or disables organic margin, baseline, and pressure jitter |
+| `renderizar_texto.py` | `--escaneado` | Applies scanned-page visual finishing |
+| `renderizar_texto.py` | `--centralizar-equacoes` / `--sem-centralizar-equacoes` | Centers (default) or left-aligns block equations |
+| `renderizar_texto.py` | `--pular-primeira-linha` | Skips the first usable line on every rendered page |
+
+### UI limits and data persistence
+
+- **Drag-and-drop:** up to `50 MiB` per file and up to `64` files per drop, with automatic temp-file cleanup on window close.
+- **Editor splitter:** range `0.28` to `0.72` (default `0.50`).
+- **Quick preview:** capped at `10` pages (max width `1100 px`, JPEG quality `88`); PDF export always renders the full document.
+- **Executable persistence:** defaults to `%LOCALAPPDATA%\HandwritePy`; enables portable mode if `portable.flag`, `.portable`, `perfis/`, `preferencias.json`, or `glifos/metadados.json` exists next to the `.exe`.
+
+</details>
+
+<details>
+<summary>Development and Tests</summary>
+
+Run the full test suite with `pytest`:
+
+```cmd
+.venv\Scripts\python.exe -m pytest tests -q
+```
+
+When your `.venv` is activated:
+
+```bash
+pytest tests -q
+```
+
+### Test files
+
+| File | Main coverage |
+| --- | --- |
+| [tests/test_pipeline.py](../tests/test_pipeline.py) | End-to-end synthetic test: guide sheet → extraction → rendering |
+| [tests/test_backend.py](../tests/test_backend.py) | Profile management, `.hwpy` projects, `Demo` profile, and `HandwriteBridge` |
+| [tests/test_omr_autodetect.py](../tests/test_omr_autodetect.py) | Automatic OMR detection, page reordering, and manual fallback |
+| [tests/test_ui_dnd_split.py](../tests/test_ui_dnd_split.py) | Draggable splitter, drag-and-drop, and i18n key parity |
+| [tests/test_updates.py](../tests/test_updates.py) | GitHub Releases update checker, SemVer, and URL safety |
+| [tests/test_audit_lote1.py](../tests/test_audit_lote1.py) | Regression and concurrency (audit batch 1) |
+| [tests/test_audit_lote2.py](../tests/test_audit_lote2.py) | Regression and integration (audit batch 2) |
+
+> **Note:** to regenerate the built-in synthetic profile in `assets/demo_profile/`, run `python scripts/gerar_demo_profile.py` (uses system TTF fonts).
+
+</details>
+
+## Credits
+
+Developed and maintained by [MKDV13](https://github.com/MKDV13) — official repository [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.0.1`).

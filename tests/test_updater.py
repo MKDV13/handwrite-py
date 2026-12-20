@@ -1421,3 +1421,230 @@ def test_bridge_apply_staged_update_cleans_drops_and_destroys_window(
     second_res = bridge.apply_staged_update(close_delay_s=0.0)
     assert second_res["ok"] is False
     assert second_res["error_code"] == "apply_in_progress"
+
+
+def test_build_apply_update_env_cleans_pyinstaller_vars_and_meipass_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target_exe = tmp_path / "app" / "HandwritePy.exe"
+    staged_exe = tmp_path / "staging" / "HandwritePy.exe"
+    backup_exe = tmp_path / "app" / "HandwritePy.exe.bak"
+    log_path = tmp_path / "updates" / updater.UPDATE_LAST_LOG_FILENAME
+    script_path = tmp_path / "updates" / "apply_envtest.ps1"
+
+    meipass_dir = tmp_path / "Temp" / "_MEI12345"
+    nested_dir = meipass_dir / "nested"
+    win_sys32 = r"C:\Windows\System32"
+    tools_bin = r"C:\Tools\Bin"
+    meipass_str = str(meipass_dir)
+    path_entries = [
+        win_sys32,
+        meipass_str,
+        meipass_str.lower() + "\\",
+        meipass_str.replace("\\", "/").upper(),
+        f'"{meipass_str}"',
+        str(nested_dir),
+        tools_bin,
+    ]
+    base_env = {
+        "_PYI_ARCHIVE_FILE": r"C:\old\HandwritePy.exe",
+        "_PYI_APPLICATION_HOME_DIR": str(meipass_dir),
+        "_PYI_PARENT_PROCESS_LEVEL": "1",
+        "_PYI_SPLASH_IPC": "12345",
+        "_pyi_extra": "should_be_removed",
+        "_MEIPASS2": str(meipass_dir),
+        "_meipass2": "lowercase_should_be_removed",
+        "PYINSTALLER_RESET_ENVIRONMENT": "0",
+        "KEEP_ME": "yes",
+        "Path": ";".join(path_entries),
+    }
+    original_snapshot = dict(base_env)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "_MEIPASS", meipass_str, raising=False)
+
+    env = updater.build_apply_update_env(
+        target_exe=target_exe,
+        staged_exe=staged_exe,
+        backup_exe=backup_exe,
+        log_path=log_path,
+        script_path=script_path,
+        child_pid=1234,
+        parent_pid=5678,
+        relaunch=True,
+        base_env=base_env,
+    )
+
+    assert base_env == original_snapshot
+    assert not any(k.upper().startswith("_PYI_") for k in env)
+    assert not any(k.upper() == "_MEIPASS2" for k in env)
+    assert env["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+    assert env["KEEP_ME"] == "yes"
+    assert env["Path"] == ";".join([win_sys32, str(nested_dir), tools_bin])
+
+    # Sem sys._MEIPASS: PATH deve permanecer intacto, mas _PYI_*/_MEIPASS2 removidos
+    monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+    env_no_meipass = updater.build_apply_update_env(
+        target_exe=target_exe,
+        staged_exe=staged_exe,
+        backup_exe=backup_exe,
+        log_path=log_path,
+        script_path=script_path,
+        child_pid=1234,
+        parent_pid=0,
+        relaunch=True,
+        base_env=base_env,
+    )
+    assert not any(k.upper().startswith("_PYI_") for k in env_no_meipass)
+    assert not any(k.upper() == "_MEIPASS2" for k in env_no_meipass)
+    assert env_no_meipass["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+    assert env_no_meipass["Path"] == base_env["Path"]
+
+
+def test_render_apply_update_script_cleans_relaunch_env_static() -> None:
+    script = updater.render_apply_update_script()
+    # Script deve ser estatico e estritamente ASCII
+    script.encode("ascii")
+
+    assert "function Clear-RelaunchEnvironment" in script
+    assert "StartsWith('_PYI_'" in script
+    assert "Equals('_MEIPASS2'" in script
+    assert "StartsWith('HW_UPDATE_'" in script
+    assert "$env:PYINSTALLER_RESET_ENVIRONMENT = '1'" in script
+
+    read_pos = script.index("$relaunchFlag = $env:HW_UPDATE_RELAUNCH")
+    fn_def_pos = script.index("function Clear-RelaunchEnvironment")
+    assert read_pos < fn_def_pos
+
+    relaunch_start = script.index("function Start-RelaunchTarget")
+    relaunch_body = script[relaunch_start:]
+    clear_call_pos = relaunch_body.index("Clear-RelaunchEnvironment")
+    start_proc_pos = relaunch_body.index(
+        "Start-Process -FilePath $ExePath -WorkingDirectory $workDir"
+    )
+    assert clear_call_pos < start_proc_pos
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Helper PowerShell especifico do Windows")
+def test_apply_helper_script_relaunch_strips_pyi_and_hw_update_env(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+
+    csc_candidates = [
+        Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+        Path(r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"),
+    ]
+    csc_exe = next((p for p in csc_candidates if p.is_file()), None)
+    assert csc_exe is not None, "csc.exe (.NET Framework 4.x) nao encontrado"
+
+    case_dir = tmp_path / "relaunch_case"
+    bin_dir = case_dir / "bin"
+    bin_dir.mkdir(parents=True)
+    target_exe = bin_dir / "HandwritePy.exe"
+    target_exe.write_bytes(b"MZ-OLD-V1")
+    backup_exe = bin_dir / "HandwritePy.exe.bak"
+
+    base_dir = case_dir / "data"
+    staged_dir = base_dir / "updates" / "staging" / "v2.1.0"
+    staged_dir.mkdir(parents=True)
+    staged_exe = staged_dir / "HandwritePy.exe"
+    dump_path = case_dir / "relaunch_env_dump.txt"
+
+    cs_source = case_dir / "EnvDumper.cs"
+    cs_source.write_text(
+        "\n".join(
+            [
+                "using System;",
+                "using System.Collections;",
+                "using System.IO;",
+                "using System.Text;",
+                "class Program {",
+                "    static void Main() {",
+                '        string outPath = Environment.GetEnvironmentVariable("HW_TEST_ENV_DUMP_PATH");',
+                "        if (string.IsNullOrEmpty(outPath)) { return; }",
+                "        StringBuilder sb = new StringBuilder();",
+                "        foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables()) {",
+                '            sb.Append(entry.Key).Append("=").Append(entry.Value).Append("\\n");',
+                "        }",
+                '        string tmpPath = outPath + ".tmp";',
+                "        File.WriteAllText(tmpPath, sb.ToString(), new UTF8Encoding(false));",
+                "        if (File.Exists(outPath)) { File.Delete(outPath); }",
+                "        File.Move(tmpPath, outPath);",
+                "    }",
+                "}",
+            ]
+        ),
+        encoding="ascii",
+    )
+    compile_res = subprocess.run(
+        [str(csc_exe), "/nologo", "/target:winexe", f"/out:{staged_exe}", str(cs_source)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert compile_res.returncode == 0, compile_res.stderr or compile_res.stdout
+    expected_sha = updater.compute_file_sha256(staged_exe)
+
+    finished = subprocess.Popen([sys.executable, "-c", "pass"])
+    finished.wait(timeout=10)
+    dead_pid = finished.pid
+
+    log_path = base_dir / "updates" / updater.UPDATE_LAST_LOG_FILENAME
+    script_path = updater.create_apply_update_script(base_dir, apply_id="relaunch01")
+    ps_env = updater.build_apply_update_env(
+        target_exe=target_exe,
+        staged_exe=staged_exe,
+        backup_exe=backup_exe,
+        log_path=log_path,
+        script_path=script_path,
+        child_pid=dead_pid,
+        parent_pid=0,
+        expected_sha256=expected_sha,
+        wait_timeout_s=5,
+        lock_retries=5,
+        lock_delay_ms=50,
+        relaunch=True,
+    )
+    # Reinjeta deliberadamente variaveis contaminadas para validar a defesa em profundidade do .ps1
+    ps_env["_PYI_ARCHIVE_FILE"] = r"C:\old\HandwritePy.exe"
+    ps_env["_PYI_APPLICATION_HOME_DIR"] = r"C:\Temp\_MEI99999"
+    ps_env["_PYI_PARENT_PROCESS_LEVEL"] = "1"
+    ps_env["_PYI_SPLASH_IPC"] = "99999"
+    ps_env["_MEIPASS2"] = r"C:\Temp\_MEI99999"
+    ps_env["PYINSTALLER_RESET_ENVIRONMENT"] = "0"
+    ps_env["HW_TEST_ENV_DUMP_PATH"] = str(dump_path)
+    ps_env["HW_TEST_KEEP_ME"] = "clean-relaunch"
+
+    ps_exe = updater.resolve_powershell_executable()
+    proc = subprocess.run(
+        [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script_path)],
+        env=ps_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
+    deadline = time.monotonic() + 10.0
+    while not dump_path.is_file() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert dump_path.is_file(), f"Arquivo de dump nao gerado; log:\n{log_path.read_text(encoding='utf-8') if log_path.exists() else '<sem log>'}"
+
+    dumped: dict[str, str] = {}
+    for line in dump_path.read_text(encoding="utf-8").splitlines():
+        if "=" in line:
+            key, val = line.split("=", 1)
+            dumped[key.upper()] = val
+
+    assert not any(k.startswith("_PYI_") for k in dumped)
+    assert "_MEIPASS2" not in dumped
+    assert not any(k.startswith("HW_UPDATE_") for k in dumped)
+    assert dumped.get("PYINSTALLER_RESET_ENVIRONMENT") == "1"
+    assert dumped.get("HW_TEST_KEEP_ME") == "clean-relaunch"
+
+    assert updater.compute_file_sha256(target_exe) == expected_sha
+    assert backup_exe.read_bytes() == b"MZ-OLD-V1"
+    assert not staged_exe.exists()
+    assert not script_path.exists()
+    assert "Relaunched executable:" in log_path.read_text(encoding="utf-8")

@@ -1059,6 +1059,11 @@ def test_apply_update_env_script_and_detached_popen(
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(sys, "executable", str(target_exe))
+    monkeypatch.setattr(
+        updater,
+        "resolve_powershell_executable",
+        lambda: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+    )
 
     captured: dict[str, object] = {}
 

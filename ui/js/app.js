@@ -17,6 +17,7 @@ import { createDndHandlers } from "./dnd.js";
 import { createSheets } from "./sheets.js";
 import {
   clampSplitRatio,
+  createUpdatesController,
   formatVersion,
   parseSeedValue,
   SPLIT_MIN_EDITOR_PX,
@@ -101,7 +102,6 @@ async function initApp() {
     writeMode: "continuous",
   };
   let isSavingProject = false;
-  let isCheckingUpdates = false;
   let previewRequestId = 0;
   let previewTimer = null;
 
@@ -152,7 +152,12 @@ async function initApp() {
   const btnCreateDesktopShortcut = document.getElementById("btn-create-desktop-shortcut");
   const settingsAppVersion = document.getElementById("settings-app-version");
   const settingsUpdateStatus = document.getElementById("settings-update-status");
+  const settingsUpdateProgressWrap = document.getElementById("settings-update-progress-wrap");
+  const settingsUpdateProgressBar = document.getElementById("settings-update-progress-bar");
+  const settingsUpdateProgressText = document.getElementById("settings-update-progress-text");
   const btnDownloadUpdate = document.getElementById("btn-download-update");
+  const btnCancelUpdateDownload = document.getElementById("btn-cancel-update-download");
+  const btnOpenReleasePage = document.getElementById("btn-open-release-page");
   const btnCheckUpdates = document.getElementById("btn-check-updates");
 
   const navButtons = Array.from(document.querySelectorAll(".nav-item[data-nav]"));
@@ -248,111 +253,29 @@ async function initApp() {
     }
   }
 
+  const updates = createUpdatesController({
+    state,
+    elements: {
+      btnUpdateAvailable,
+      updateAvailableLabel,
+      settingsAppVersion,
+      settingsUpdateStatus,
+      progressWrap: settingsUpdateProgressWrap,
+      progressBar: settingsUpdateProgressBar,
+      progressText: settingsUpdateProgressText,
+      btnDownloadUpdate,
+      btnCancelDownload: btnCancelUpdateDownload,
+      btnOpenReleasePage,
+      btnCheckUpdates,
+    },
+    api,
+    t,
+    showToast,
+    onOpenSettings: () => switchView("settings"),
+  });
+
   function updateVersionUI() {
-    if (settingsAppVersion) {
-      settingsAppVersion.textContent = t("settings.currentVersion", {
-        version: formatVersion(state.appVersion),
-      });
-    }
-
-    if (state.updateInfo?.version) {
-      const ver = formatVersion(state.updateInfo.version);
-      if (updateAvailableLabel) {
-        updateAvailableLabel.textContent = t("topbar.updateBadge", { version: ver });
-      }
-      if (btnUpdateAvailable) {
-        const titleText = t("topbar.updateAvailableTitle", { version: ver });
-        btnUpdateAvailable.title = titleText;
-        btnUpdateAvailable.setAttribute("aria-label", titleText);
-        btnUpdateAvailable.classList.remove("is-hidden");
-      }
-      if (settingsUpdateStatus) {
-        settingsUpdateStatus.textContent = t("settings.updateAvailableInline", {
-          version: ver,
-        });
-      }
-      if (btnDownloadUpdate) {
-        btnDownloadUpdate.classList.remove("is-hidden");
-      }
-    } else {
-      if (btnUpdateAvailable) {
-        btnUpdateAvailable.classList.add("is-hidden");
-      }
-      if (settingsUpdateStatus) {
-        settingsUpdateStatus.textContent = "";
-      }
-      if (btnDownloadUpdate) {
-        btnDownloadUpdate.classList.add("is-hidden");
-      }
-    }
-
-    if (btnCheckUpdates && isCheckingUpdates) {
-      btnCheckUpdates.textContent = t("settings.checkingUpdates");
-    }
-  }
-
-  async function openReleasePage() {
-    if (typeof api.open_release_page !== "function") return;
-    try {
-      const res = await api.open_release_page(state.updateInfo?.releaseUrl || null);
-      if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
-      }
-    } catch (err) {
-      showToast(err?.message || t("common.error"), "error");
-    }
-  }
-
-  async function runUpdateCheck(manual = false) {
-    if (isCheckingUpdates || typeof api.check_for_updates !== "function") return;
-    isCheckingUpdates = true;
-    if (manual && btnCheckUpdates) {
-      btnCheckUpdates.disabled = true;
-      btnCheckUpdates.textContent = t("settings.checkingUpdates");
-    }
-    try {
-      const res = await api.check_for_updates(Boolean(manual));
-      if (res?.ok && res.has_update) {
-        state.updateInfo = {
-          version: res.latest_version,
-          releaseUrl: res.release_url,
-        };
-        updateVersionUI();
-        if (manual) {
-          showToast(
-            t("toast.updateAvailable", {
-              version: formatVersion(res.latest_version),
-            }),
-            "info",
-            {
-              actionLabel: t("toast.updateOpenRelease"),
-              onAction: openReleasePage,
-            }
-          );
-        }
-      } else if (res?.ok) {
-        if (manual) {
-          showToast(
-            t("toast.upToDate", {
-              version: formatVersion(res.current_version || state.appVersion),
-            }),
-            "success"
-          );
-        }
-      } else if (manual) {
-        showToast(t("toast.updateCheckError"), "warning");
-      }
-    } catch {
-      if (manual) {
-        showToast(t("toast.updateCheckError"), "warning");
-      }
-    } finally {
-      isCheckingUpdates = false;
-      if (btnCheckUpdates) {
-        btnCheckUpdates.disabled = false;
-        btnCheckUpdates.textContent = t("settings.checkUpdates");
-      }
-    }
+    updates.refreshUI();
   }
 
   function applyLanguage(lang, persistBackend = true) {
@@ -1557,13 +1480,27 @@ async function initApp() {
   }
 
   if (btnUpdateAvailable) {
-    btnUpdateAvailable.addEventListener("click", openReleasePage);
+    btnUpdateAvailable.addEventListener("click", () =>
+      updates.handleTopbarUpdateClick()
+    );
   }
   if (btnDownloadUpdate) {
-    btnDownloadUpdate.addEventListener("click", openReleasePage);
+    btnDownloadUpdate.addEventListener("click", () => updates.startDownload());
+  }
+  if (btnCancelUpdateDownload) {
+    btnCancelUpdateDownload.addEventListener("click", () =>
+      updates.cancelDownload()
+    );
+  }
+  if (btnOpenReleasePage) {
+    btnOpenReleasePage.addEventListener("click", () =>
+      updates.openReleasePage()
+    );
   }
   if (btnCheckUpdates) {
-    btnCheckUpdates.addEventListener("click", () => runUpdateCheck(true));
+    btnCheckUpdates.addEventListener("click", () =>
+      updates.runUpdateCheck(true)
+    );
   }
 
   // Global keyboard shortcuts (Ctrl+S save project)
@@ -1621,8 +1558,11 @@ async function initApp() {
   updateProjectBadge();
   updateVersionUI();
 
+  await updates.loadCapabilities();
+  await updates.syncDownloadStatus();
+
   setTimeout(() => {
-    runUpdateCheck(false);
+    updates.runUpdateCheck(false);
   }, 0);
 }
 

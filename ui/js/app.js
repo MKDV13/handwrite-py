@@ -9,6 +9,7 @@ import {
   translatePaperPreset,
 } from "./i18n.js";
 import { createInspector } from "./inspector.js";
+import { createPdfRegionsEditor } from "./pdf_regions.js";
 import { createPreview } from "./preview.js";
 import { createSheets } from "./sheets.js";
 
@@ -153,6 +154,7 @@ async function initApp() {
     contentLanguage: "pt",
     contentLanguageExplicit: false,
     figures: [],
+    writeMode: "continuous",
   };
   let isSavingProject = false;
   let isCheckingUpdates = false;
@@ -213,6 +215,13 @@ async function initApp() {
   const writeEditorPanel = document.getElementById("write-editor-panel");
   const writePreviewPanel = document.getElementById("write-preview-panel");
   const splitResizer = document.getElementById("split-resizer");
+  const btnModeContinuous = document.getElementById("btn-mode-continuous");
+  const btnModePdfRegions = document.getElementById("btn-mode-pdf-regions");
+  const editorSurfaceEl = document.getElementById("editor-surface");
+  const editorFooterEl = writeEditorPanel?.querySelector(".editor-footer");
+  const regionsEditorPane = document.getElementById("regions-editor-pane");
+  const btnToggleRegionsOverlay = document.getElementById("btn-toggle-regions-overlay");
+  const regionsOverlayEl = document.getElementById("regions-overlay");
 
   const btnInsertFigure = document.getElementById("btn-insert-figure");
   const figuresStrip = document.getElementById("figures-strip");
@@ -437,6 +446,7 @@ async function initApp() {
     updateVersionUI();
     updateDropOverlayHint();
     renderFiguresStrip();
+    pdfRegions.refreshLabels();
   }
 
   function parseSeedValue(raw) {
@@ -463,8 +473,98 @@ async function initApp() {
     refreshBtn: document.getElementById("btn-refresh-preview"),
     statusTimeEl: document.getElementById("preview-status-time"),
     missingBadgeEl: document.getElementById("preview-missing-badge"),
-    onRefresh: () => runPreview(),
+    onRefresh: () => {
+      if (state.writeMode === "pdf_regions") {
+        pdfRegions.renderCurrentPagePreview({ forceFit: false });
+      } else {
+        runPreview();
+      }
+    },
+    shouldIgnorePan: (e) => pdfRegions.shouldIgnorePan(e),
   });
+
+  const pdfRegions = createPdfRegionsEditor({
+    elements: {
+      loadDocBtn: document.getElementById("btn-load-pdf-doc"),
+      docNameEl: document.getElementById("pdf-doc-name"),
+      countBadgeEl: document.getElementById("regions-page-count-badge"),
+      regionsListEl: document.getElementById("regions-list"),
+      regionsEmptyEl: document.getElementById("regions-list-empty"),
+      detailCardEl: document.getElementById("region-detail-card"),
+      labelInputEl: document.getElementById("region-label-input"),
+      duplicateBtn: document.getElementById("btn-duplicate-region"),
+      deleteBtn: document.getElementById("btn-delete-region"),
+      colorSelectEl: document.getElementById("region-color-select"),
+      scaleInputEl: document.getElementById("region-scale-input"),
+      lineMmInputEl: document.getElementById("region-line-mm-input"),
+      overflowAlertEl: document.getElementById("region-overflow-alert"),
+      textInputEl: document.getElementById("region-text-input"),
+      toggleOverlayBtn: btnToggleRegionsOverlay,
+      overlayEl: regionsOverlayEl,
+      exportBtn: btnExportPdf,
+    },
+    api: getApi,
+    preview,
+    showToast,
+    onChange: () => markDirty(),
+    isModeActive: () => state.writeMode === "pdf_regions",
+    getRenderSettings: () => {
+      const microRatio = sliderMicroVariation
+        ? clampMicroVariation(Number.parseFloat(sliderMicroVariation.value) / 100)
+        : 0.5;
+      return {
+        cor_padrao: editor.getDefaultColor(),
+        profile: getActiveProfileId(),
+        escala: Number.parseFloat(sliderScale.value),
+        espacamento: Number.parseFloat(sliderSpacing.value),
+        latex: Boolean(chkLatex.checked),
+        ritmo_humano: Boolean(chkRitmo.checked),
+        micro_variacao: microRatio,
+        modo_escaneado: Boolean(chkEscaneado.checked),
+        centralizar_equacoes: Boolean(chkCentralizar.checked),
+        seed: state.seed,
+        figures: state.figures.map((fig) => fig.id),
+      };
+    },
+  });
+
+  function setWriteMode(nextMode, { skipRender = false } = {}) {
+    const norm = nextMode === "pdf_regions" ? "pdf_regions" : "continuous";
+    state.writeMode = norm;
+    const isRegions = norm === "pdf_regions";
+
+    views.write?.classList.toggle("is-pdf-regions-mode", isRegions);
+    btnModeContinuous?.classList.toggle("is-active", !isRegions);
+    btnModePdfRegions?.classList.toggle("is-active", isRegions);
+    editorSurfaceEl?.classList.toggle("is-hidden", isRegions);
+    editorFooterEl?.classList.toggle("is-hidden", isRegions);
+    regionsEditorPane?.classList.toggle("is-hidden", !isRegions);
+    btnToggleRegionsOverlay?.classList.toggle("is-hidden", !isRegions);
+    if (!isRegions) {
+      regionsOverlayEl?.classList.add("is-hidden");
+    }
+
+    updateDropOverlayHint();
+
+    if (isRegions) {
+      preview.setExternalNavHandler((pageIdx) => pdfRegions.goToPage(pageIdx));
+      if (!skipRender) {
+        pdfRegions.activate();
+      } else {
+        pdfRegions.refreshLabels();
+      }
+    } else {
+      pdfRegions.deactivate();
+      preview.setExternalNavHandler(null);
+      if (!skipRender) {
+        if (editor.getPlainText().trim()) {
+          runPreview();
+        } else {
+          preview.clear();
+        }
+      }
+    }
+  }
 
   const editor = createEditor({
     surfaceEl: document.getElementById("editor-surface"),
@@ -763,7 +863,10 @@ async function initApp() {
       ? clampMicroVariation(Number.parseFloat(sliderMicroVariation.value) / 100)
       : 0.5;
 
+    const isRegions = state.writeMode === "pdf_regions";
+    const regionsData = pdfRegions.getProjectData();
     return {
+      mode: state.writeMode,
       segments: editor.getSegments(),
       cor_padrao: editor.getDefaultColor(),
       profile: getActiveProfileId(),
@@ -781,6 +884,8 @@ async function initApp() {
       pular_primeira_linha: Boolean(chkPularPrimeiraLinha.checked),
       seed: state.seed,
       figures: state.figures.map((fig) => fig.id),
+      regions: regionsData.regions,
+      pdf_document: isRegions ? regionsData.pdf_document : regionsData.pdf_document,
     };
   }
 
@@ -911,7 +1016,8 @@ async function initApp() {
     projectState,
     path,
     displayName = null,
-    figuresMeta = null
+    figuresMeta = null,
+    pdfDocInfo = null
   ) {
     state.currentProjectPath = path || null;
     state.currentProjectDisplayName = path ? null : displayName || null;
@@ -979,11 +1085,18 @@ async function initApp() {
     }
     renderFiguresStrip();
 
+    const loadedMode =
+      projectState.mode === "pdf_regions" ? "pdf_regions" : "continuous";
+    setWriteMode(loadedMode, { skipRender: true });
+    pdfRegions.loadProjectData(projectState, pdfDocInfo);
+
     updateProjectBadge();
-    if (editor.getPlainText().trim()) {
-      runPreview();
-    } else {
-      preview.clear();
+    if (loadedMode === "continuous") {
+      if (editor.getPlainText().trim()) {
+        runPreview();
+      } else {
+        preview.clear();
+      }
     }
   }
 
@@ -997,7 +1110,8 @@ async function initApp() {
       loaded.state,
       loaded.path,
       null,
-      loaded.figures_meta || null
+      loaded.figures_meta || null,
+      loaded.pdf_document_info || null
     );
     showToast(
       t("toast.projectLoaded", {
@@ -1060,6 +1174,10 @@ async function initApp() {
   }
 
   async function handleExportPdf() {
+    if (state.writeMode === "pdf_regions") {
+      await pdfRegions.exportFilledPdf();
+      return;
+    }
     if (btnExportPdf.disabled) return;
     btnExportPdf.disabled = true;
     try {
@@ -1223,7 +1341,10 @@ async function initApp() {
   function updateDropOverlayHint() {
     if (!dropOverlayHint) return;
     if (state.activeView === "write") {
-      dropOverlayHint.textContent = t("dnd.overlayHintWrite");
+      dropOverlayHint.textContent =
+        state.writeMode === "pdf_regions"
+          ? t("dnd.overlayHintPdfRegions")
+          : t("dnd.overlayHintWrite");
     } else if (state.activeView === "sheets") {
       dropOverlayHint.textContent = t("dnd.overlayHintSheets");
     } else {
@@ -1340,6 +1461,21 @@ async function initApp() {
     }
 
     if (state.activeView === "write") {
+      if (state.writeMode === "pdf_regions") {
+        const listPaths = paths.filter((p) =>
+          DND_MEDIA_EXTS.has(getFileExtension(p))
+        );
+        const unsupported = paths.filter(
+          (p) => !DND_MEDIA_EXTS.has(getFileExtension(p))
+        );
+        if (listPaths.length > 0) {
+          await pdfRegions.loadDocumentFromPath(listPaths[0]);
+        }
+        for (const bad of unsupported) {
+          showToast(t("dnd.unsupportedFormat", { name: getBaseName(bad) }), "warning");
+        }
+        return;
+      }
       if (lastDropInEditorPanel && typeof api.attach_figure === "function") {
         const figPaths = paths.filter((p) =>
           DND_IMAGE_EXTS.has(getFileExtension(p))
@@ -1445,7 +1581,8 @@ async function initApp() {
           loaded.state,
           loaded.path || null,
           displayName,
-          loaded.figures_meta || null
+          loaded.figures_meta || null,
+          loaded.pdf_document_info || null
         );
         showToast(t("toast.projectLoaded", { name: displayName }), "success");
       } catch (err) {
@@ -1522,6 +1659,26 @@ async function initApp() {
     }
 
     if (state.activeView === "write") {
+      if (state.writeMode === "pdf_regions") {
+        const listFiles = files.filter((f) =>
+          DND_MEDIA_EXTS.has(getFileExtension(f.name))
+        );
+        const unsupported = files.filter(
+          (f) => !DND_MEDIA_EXTS.has(getFileExtension(f.name))
+        );
+        if (listFiles.length > 0 && checkSize(listFiles[0])) {
+          try {
+            const b64 = await readFileAsBase64(listFiles[0]);
+            await pdfRegions.loadDocumentFromBase64(listFiles[0].name, b64);
+          } catch (err) {
+            showToast(err?.message || t("common.error"), "error");
+          }
+        }
+        for (const bad of unsupported) {
+          showToast(t("dnd.unsupportedFormat", { name: bad.name }), "warning");
+        }
+        return;
+      }
       if (lastDropInEditorPanel && typeof api.attach_figure_base64 === "function") {
         const figFiles = files.filter((f) =>
           DND_IMAGE_EXTS.has(getFileExtension(f.name))
@@ -1786,9 +1943,120 @@ async function initApp() {
   btnOpenProject.addEventListener("click", handleOpenProject);
   btnSaveProject.addEventListener("click", handleSaveProject);
   btnExportPdf.addEventListener("click", handleExportPdf);
+  btnModeContinuous?.addEventListener("click", () => {
+    setWriteMode("continuous");
+    markDirty();
+  });
+  btnModePdfRegions?.addEventListener("click", () => {
+    setWriteMode("pdf_regions");
+    markDirty();
+  });
   if (btnInsertFigure) {
     btnInsertFigure.addEventListener("click", handleInsertFigureClick);
   }
+
+  // Forward formatting toolbar actions to active region textarea when in pdf_regions mode
+  document.querySelectorAll(".hl-chip[data-hl]").forEach((btn) => {
+    btn.addEventListener(
+      "click",
+      (e) => {
+        if (state.writeMode !== "pdf_regions") return;
+        e.stopImmediatePropagation();
+        const hlColor = String(btn.dataset.hl || "amarelo").trim().toLowerCase();
+        const openTag = hlColor === "amarelo" ? "[hl]" : `[hl=${hlColor}]`;
+        pdfRegions.wrapSelection(openTag, "[/hl]");
+      },
+      true
+    );
+  });
+  document.querySelectorAll(".format-chip[data-wrap]").forEach((btn) => {
+    btn.addEventListener(
+      "click",
+      (e) => {
+        if (state.writeMode !== "pdf_regions") return;
+        e.stopImmediatePropagation();
+        const tag = String(btn.dataset.wrap || "").trim().toLowerCase();
+        if (tag === "u" || tag === "s") {
+          pdfRegions.wrapSelection(`[${tag}]`, `[/${tag}]`);
+        }
+      },
+      true
+    );
+  });
+  document.querySelectorAll(".latex-chip[data-latex]").forEach((btn) => {
+    btn.addEventListener(
+      "click",
+      (e) => {
+        if (state.writeMode !== "pdf_regions") return;
+        e.stopImmediatePropagation();
+        pdfRegions.insertLatex(btn.dataset.latex);
+      },
+      true
+    );
+  });
+  document.getElementById("select-latex-snippet")?.addEventListener(
+    "change",
+    (e) => {
+      if (state.writeMode !== "pdf_regions") return;
+      e.stopImmediatePropagation();
+      const selEl = e.currentTarget;
+      const kind = String(selEl.value || "").trim();
+      selEl.value = "";
+      if (kind) pdfRegions.insertLatex(kind);
+    },
+    true
+  );
+  document.querySelectorAll(".color-btn[data-color]").forEach((btn) => {
+    btn.addEventListener(
+      "click",
+      (e) => {
+        if (state.writeMode !== "pdf_regions") return;
+        e.stopImmediatePropagation();
+        pdfRegions.applyColor(btn.dataset.color);
+      },
+      true
+    );
+  });
+  document.getElementById("btn-apply-hex")?.addEventListener(
+    "click",
+    (e) => {
+      if (state.writeMode !== "pdf_regions") return;
+      e.stopImmediatePropagation();
+      const hexVal = document.getElementById("input-hex")?.value || "";
+      pdfRegions.applyColor(hexVal);
+    },
+    true
+  );
+  document.getElementById("btn-clean-ai")?.addEventListener(
+    "click",
+    async (e) => {
+      if (state.writeMode !== "pdf_regions") return;
+      e.stopImmediatePropagation();
+      const plainText = pdfRegions.getPlainText();
+      if (!plainText) return;
+      try {
+        const cleanLang = editorCleanLangSelect?.value || state.contentLanguage || "pt";
+        const res = await api.clean_ai_text(
+          plainText,
+          Boolean(chkLatex.checked),
+          cleanLang
+        );
+        if (!res?.ok) {
+          showToast(res?.error || t("common.error"), "error");
+          return;
+        }
+        if (res.changed) {
+          pdfRegions.replacePlainText(res.texto);
+          showToast(t("toast.cleanedAi"), "success");
+        } else {
+          showToast(t("toast.cleanedAiNoChange"), "info");
+        }
+      } catch (err) {
+        showToast(err?.message || t("common.error"), "error");
+      }
+    },
+    true
+  );
 
   langButtons.forEach((btn) => {
     btn.addEventListener("click", () => applyLanguage(btn.dataset.lang));

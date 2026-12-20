@@ -102,6 +102,13 @@
       <main class="workspace">
         <!-- Screen 1: Escrever -->
         <section id="view-write" class="view is-active">
+          <div class="write-mode-bar">
+            <div class="segmented" role="group" aria-label="Modo de escrita" data-i18n-aria-label="write.modeAria">
+              <button id="btn-mode-continuous" class="segmented-btn is-active" type="button" data-write-mode="continuous" data-i18n="write.modeContinuous">Documento Contínuo</button>
+              <button id="btn-mode-pdf-regions" class="segmented-btn" type="button" data-write-mode="pdf_regions" data-i18n="write.modePdfRegions">Preencher PDF (Regiões)</button>
+            </div>
+          </div>
+
           <div id="write-grid" class="write-grid">
             <!-- Column 1: Controlled Editor -->
             <div id="write-editor-panel" class="panel">
@@ -212,6 +219,91 @@
                 <span id="editor-stats">0 chars</span>
                 <span data-i18n="write.shortcutsHint">Tab indenta · Ctrl+Z / Ctrl+Y</span>
               </div>
+
+              <!-- PDF Regions Editor Pane (hidden in continuous mode) -->
+              <div id="regions-editor-pane" class="regions-editor-pane is-hidden">
+                <div class="regions-doc-bar">
+                  <button id="btn-load-pdf-doc" class="btn btn-sm btn-primary" type="button" data-i18n="regions.loadDoc">Carregar PDF / Imagem</button>
+                  <span id="pdf-doc-name" class="paper-filename" data-i18n="regions.noDoc">Nenhuma lista carregada</span>
+                </div>
+
+                <div class="regions-list-header">
+                  <span class="toolbar-label" data-i18n="regions.listTitle">Regiões da página</span>
+                  <span id="regions-page-count-badge" class="regions-count-badge">0</span>
+                </div>
+
+                <div id="regions-list" class="regions-list"></div>
+                <div id="regions-list-empty" class="regions-empty-hint" data-i18n="regions.emptyHint">
+                  Carregue um PDF ou imagem e clique e arraste sobre a prévia para criar uma caixa de resposta.
+                </div>
+
+                <div id="region-detail-card" class="region-detail-card is-hidden">
+                  <div class="region-detail-top">
+                    <input
+                      id="region-label-input"
+                      class="input region-label-input"
+                      type="text"
+                      maxlength="80"
+                      placeholder="Q1"
+                      aria-label="Rótulo da região"
+                      data-i18n-aria-label="regions.labelAria"
+                    />
+                    <div class="region-detail-actions">
+                      <button id="btn-duplicate-region" class="btn btn-sm" type="button" title="Duplicar região" data-i18n-title="regions.duplicateTitle" data-i18n="regions.duplicate">Duplicar</button>
+                      <button id="btn-delete-region" class="btn btn-sm btn-danger-ghost" type="button" title="Excluir região" data-i18n-title="regions.deleteTitle" data-i18n="regions.delete">Excluir</button>
+                    </div>
+                  </div>
+
+                  <div class="region-overrides-row">
+                    <label class="region-override-field">
+                      <span data-i18n="regions.colorOverride">Cor</span>
+                      <select id="region-color-select" class="select region-override-select">
+                        <option value="" data-i18n="regions.inheritGlobal">Global</option>
+                        <option value="#141414" data-i18n="write.colorBlack">Preta</option>
+                        <option value="#1D4ED8" data-i18n="write.colorBlue">Azul</option>
+                        <option value="#B91C1C" data-i18n="write.colorRed">Vermelha</option>
+                        <option value="#15803D" data-i18n="regions.colorGreen">Verde</option>
+                      </select>
+                    </label>
+                    <label class="region-override-field">
+                      <span data-i18n="regions.scaleOverride">Escala</span>
+                      <input
+                        id="region-scale-input"
+                        class="input region-override-input"
+                        type="number"
+                        min="0.15"
+                        max="2.5"
+                        step="0.02"
+                        placeholder="Auto"
+                      />
+                    </label>
+                    <label class="region-override-field">
+                      <span data-i18n="regions.lineMmOverride">Pauta (mm)</span>
+                      <input
+                        id="region-line-mm-input"
+                        class="input region-override-input"
+                        type="number"
+                        min="2"
+                        max="60"
+                        step="0.5"
+                        placeholder="Auto"
+                      />
+                    </label>
+                  </div>
+
+                  <div id="region-overflow-alert" class="region-overflow-alert is-hidden" data-i18n="regions.overflowAlert">
+                    O conteúdo excede a altura desta caixa. Aumente a região ou reduza a escala.
+                  </div>
+
+                  <textarea
+                    id="region-text-input"
+                    class="region-textarea"
+                    spellcheck="false"
+                    placeholder="Digite a resposta desta região (suporta LaTeX e [hl]/[u]/[s])..."
+                    data-i18n-placeholder="regions.textPlaceholder"
+                  ></textarea>
+                </div>
+              </div>
             </div>
 
             <!-- Column 2: Controls -->
@@ -221,7 +313,7 @@
               </div>
 
               <div class="controls-body">
-                <div class="control-block">
+                <div class="control-block continuous-only-control">
                   <label class="control-label" for="select-paper-preset" data-i18n="write.paperLabel">Papel / Pauta</label>
                   <select id="select-paper-preset" class="select"></select>
                   <div class="paper-custom-row">
@@ -282,7 +374,7 @@
                       <input id="chk-centralizar" type="checkbox" checked />
                       <span data-i18n="write.optCenterEq">Centralizar equações em bloco</span>
                     </label>
-                    <label class="check-row">
+                    <label class="check-row continuous-only-control">
                       <input id="chk-pular-primeira-linha" type="checkbox" />
                       <span data-i18n="write.optSkipFirstLine">Pular primeira linha das páginas</span>
                     </label>
@@ -319,6 +411,7 @@
                 </div>
 
                 <div class="preview-zoom">
+                  <button id="btn-toggle-regions-overlay" class="btn btn-sm is-hidden" type="button" data-i18n="regions.toggleBoxesHide">Ocultar caixas</button>
                   <button id="btn-zoom-out" class="btn btn-sm" type="button">-</button>
                   <span id="preview-zoom-label" class="zoom-readout">100%</span>
                   <button id="btn-zoom-in" class="btn btn-sm" type="button">+</button>
@@ -330,6 +423,7 @@
               <div id="preview-viewport" class="preview-viewport">
                 <div id="preview-stage" class="preview-stage is-hidden">
                   <img id="preview-img" class="preview-img" alt="Prévia da página" data-i18n-alt="preview.imgAlt" draggable="false" />
+                  <div id="regions-overlay" class="regions-overlay is-hidden" aria-label="Caixas de resposta" data-i18n-aria-label="regions.overlayAria"></div>
                 </div>
                 <div id="preview-empty" class="preview-empty" data-i18n="preview.empty">
                   Digite um texto no editor e clique em "Atualizar prévia" para visualizar sua caligrafia.

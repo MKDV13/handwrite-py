@@ -910,6 +910,7 @@ input[type="range"].range {
 }
 
 .preview-stage {
+  position: relative;
   transform-origin: center center;
   will-change: transform;
   display: flex;
@@ -1795,6 +1796,328 @@ input[type="range"].range {
 
 .is-hidden {
   display: none !important;
+}
+
+/* PDF Regions Mode (Bloco 5) */
+.write-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-shrink: 0;
+  margin-bottom: 10px;
+}
+
+#view-write.is-pdf-regions-mode .continuous-only-control {
+  display: none !important;
+}
+
+.regions-editor-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  overflow-y: auto;
+}
+
+.regions-doc-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.regions-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+
+.regions-count-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.regions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+
+.region-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  transition: border-color var(--transition), background-color var(--transition);
+}
+
+.region-item.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.region-item.has-overflow {
+  border-color: var(--warning);
+}
+
+.region-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.region-item-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.region-item-snippet {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.region-overflow-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--warning-soft);
+  color: var(--warning);
+  flex-shrink: 0;
+}
+
+.region-item-delete {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.region-item-delete:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.regions-empty-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  text-align: center;
+}
+
+.region-detail-card {
+  flex: 1;
+  min-height: 170px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.region-detail-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.region-label-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.region-detail-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.region-overrides-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.region-override-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.region-override-select,
+.region-override-input {
+  height: 25px;
+  padding: 0 6px;
+  font-size: 11.5px;
+}
+
+.region-overflow-alert {
+  font-size: 11.5px;
+  color: var(--warning);
+  background: var(--warning-soft);
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-sm);
+  padding: 5px 8px;
+}
+
+.region-textarea {
+  flex: 1;
+  min-height: 100px;
+  width: 100%;
+  resize: none;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--editor-default-ink);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  outline: none;
+}
+
+.region-textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.regions-overlay {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+  z-index: 3;
+}
+
+.region-box {
+  position: absolute;
+  border: 1.5px solid var(--accent);
+  background: rgba(37, 99, 235, 0.08);
+  box-sizing: border-box;
+  cursor: move;
+}
+
+.region-box.is-selected {
+  border-width: 2px;
+  background: rgba(37, 99, 235, 0.14);
+  z-index: 2;
+}
+
+.region-box.has-overflow {
+  border-color: var(--warning);
+  background: rgba(217, 119, 6, 0.12);
+}
+
+.region-box-label {
+  position: absolute;
+  top: -19px;
+  left: -1px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  border-radius: 3px 3px 0 0;
+  background: var(--accent);
+  color: #ffffff;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.region-box.has-overflow .region-box-label {
+  background: var(--warning);
+}
+
+.region-handle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: #ffffff;
+  border: 1.5px solid var(--accent);
+  box-sizing: border-box;
+}
+
+.region-box.has-overflow .region-handle {
+  border-color: var(--warning);
+}
+
+.region-handle.is-nw {
+  top: -5px;
+  left: -5px;
+  cursor: nwse-resize;
+}
+
+.region-handle.is-ne {
+  top: -5px;
+  right: -5px;
+  cursor: nesw-resize;
+}
+
+.region-handle.is-sw {
+  bottom: -5px;
+  left: -5px;
+  cursor: nesw-resize;
+}
+
+.region-handle.is-se {
+  bottom: -5px;
+  right: -5px;
+  cursor: nwse-resize;
+}
+
+.region-draft-box {
+  position: absolute;
+  border: 1.5px dashed var(--accent);
+  background: rgba(37, 99, 235, 0.12);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+#btn-toggle-regions-overlay.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 /* Compact window adaptation (min_size 1020x700) */

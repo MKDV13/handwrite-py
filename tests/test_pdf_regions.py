@@ -1,0 +1,633 @@
+"""Testes do Bloco 5: preenchimento de listas em PDF por regioes."""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+import pymupdf
+import pytest
+from PIL import Image, ImageDraw
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+SRC_DIR = ROOT_DIR / "src"
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from handwrite.bridge import HandwriteBridge  # noqa: E402
+from handwrite.paper import (  # noqa: E402
+    detectar_pautas_regiao,
+    inspecionar_documento_paginas,
+    rasterizar_pagina_documento,
+)
+from handwrite.projects import (  # noqa: E402
+    load_project,
+    normalizar_regiao,
+    normalizar_regioes,
+    save_project,
+)
+from handwrite.renderer import renderizar_lista_pdf_regioes  # noqa: E402
+
+
+def _criar_pdf_multipagina(
+    destino: Path,
+    *,
+    num_paginas: int = 3,
+    com_pautas_pag0: bool = False,
+) -> Path:
+    """Cria PDF A4 sintetico com enunciados impressos e opcionalmente linhas pautadas."""
+    doc = pymupdf.open()
+    for idx in range(num_paginas):
+        page = doc.new_page(width=595.28, height=841.89)
+        page.insert_text(
+            (60, 72),
+            f"Exercicio {idx + 1}: Responda no quadro abaixo.",
+            fontsize=14,
+            color=(0, 0, 0),
+        )
+        # Borda cinza bem clara ao redor da area de resposta (apenas na pagina 0 se pautada)
+        if idx == 0 and com_pautas_pag0:
+            for y_line in range(220, 420, 28):
+                page.draw_line(
+                    (70, y_line),
+                    (525, y_line),
+                    color=(0.65, 0.72, 0.80),
+                    width=0.9,
+                )
+    doc.save(str(destino))
+    doc.close()
+    return destino
+
+
+def _criar_imagem_lista(destino: Path, size: tuple[int, int] = (1200, 1600)) -> Path:
+    im = Image.new("RGB", size, (255, 255, 255))
+    draw = ImageDraw.Draw(im)
+    draw.rectangle([80, 60, size[0] - 80, 140], outline=(30, 30, 30), width=4)
+    im.save(destino, format="PNG")
+    return destino
+
+
+def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
+    text = i18n_path.read_text(encoding="utf-8")
+    match = re.search(
+        r"const\s+DICTIONARIES\s*=\s*(\{.*?\n\});",
+        text,
+        flags=re.DOTALL,
+    )
+    assert match is not None
+    raw_obj = match.group(1)
+    normalized = re.sub(
+        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
+        r'\1"\2": {',
+        raw_obj,
+        flags=re.MULTILINE,
+    )
+    normalized = re.sub(r",(\s*[}\]])", r"\1", normalized)
+    return json.loads(normalized)
+
+
+def test_inspecao_multipagina_imagem_validacao_e_preservacao_paginas(
+    tmp_path: Path,
+) -> None:
+    demo_dir = ROOT_DIR / "assets" / "demo_profile"
+    pdf_path = _criar_pdf_multipagina(tmp_path / "lista_3p.pdf", num_paginas=3)
+    img_path = _criar_imagem_lista(tmp_path / "folha_unica.png")
+
+    # 1. Inspecao de PDF multipagina e imagem unica
+    info_pdf = inspecionar_documento_paginas(pdf_path)
+    assert info_pdf["is_pdf"] is True
+    assert info_pdf["page_count"] == 3
+    assert len(info_pdf["pages"]) == 3
+    assert info_pdf["pages"][0]["width_px_300"] > 2000
+
+    info_img = inspecionar_documento_paginas(img_path)
+    assert info_img["is_pdf"] is False
+    assert info_img["page_count"] == 1
+    assert info_img["pages"][0]["width_px_300"] == 1200
+    assert info_img["pages"][0]["height_px_300"] == 1600
+
+    # Validacao de bytes e erros
+    info_bytes = inspecionar_documento_paginas(
+        pdf_path.read_bytes(), filename="lista.pdf"
+    )
+    assert info_bytes["page_count"] == 3
+
+    with pytest.raises(FileNotFoundError):
+        inspecionar_documento_paginas(tmp_path / "nao_existe.pdf")
+    with pytest.raises(ValueError):
+        inspecionar_documento_paginas(b"", filename="vazio.pdf")
+    with pytest.raises(ValueError):
+        inspecionar_documento_paginas(b"abc", filename="script.exe")
+    with pytest.raises(ValueError):
+        inspecionar_documento_paginas(pdf_path, max_bytes=10)
+
+    # 2. Validacao e clamping de coordenadas normalizadas
+    clamped = normalizar_regiao(
+        {
+            "id": "q1_ok",
+            "label": "Q1",
+            "page": 0,
+            "x": -0.2,
+            "y": 0.9,
+            "w": 1.5,
+            "h": 0.5,
+            "text": "abc",
+            "cor_hex": "#1d4ed8",
+            "escala": 0.7,
+            "espacamento_linha_mm": 7.0,
+        }
+    )
+    assert clamped["x"] == 0.0
+    assert clamped["y"] == pytest.approx(0.9)
+    assert clamped["x"] + clamped["w"] <= 1.0
+    assert clamped["y"] + clamped["h"] <= 1.0
+    assert clamped["cor_hex"] == "#1D4ED8"
+
+    for bad_reg in (
+        {"id": "../evil", "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2},
+        {"id": "q_neg", "page": -1, "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2},
+        {"id": "q_zero_w", "x": 0.1, "y": 0.1, "w": 0.0, "h": 0.2},
+        {"id": "q_zero_h", "x": 0.1, "y": 0.1, "w": 0.2, "h": -0.1},
+        {"id": "q_bad_hex", "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2, "cor_hex": "azul"},
+        {"id": "q_nan", "x": float("nan"), "y": 0.1, "w": 0.2, "h": 0.2},
+    ):
+        with pytest.raises(ValueError):
+            normalizar_regiao(bad_reg)
+
+    with pytest.raises(ValueError):
+        normalizar_regioes(
+            [
+                {"id": "dup", "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2},
+                {"id": "dup", "x": 0.4, "y": 0.4, "w": 0.2, "h": 0.2},
+            ]
+        )
+
+    # 3. Exportacao preserva todas as paginas (inclusive pagina 1 sem regioes)
+    out_pdf = tmp_path / "lista_preenchida.pdf"
+    res = renderizar_lista_pdf_regioes(
+        documento=pdf_path,
+        regioes=[
+            {
+                "id": "r_p0",
+                "label": "Q1",
+                "page": 0,
+                "x": 0.1,
+                "y": 0.2,
+                "w": 0.8,
+                "h": 0.25,
+                "text": "Resposta pagina 1",
+            },
+            {
+                "id": "r_p2",
+                "label": "Q3",
+                "page": 2,
+                "x": 0.1,
+                "y": 0.2,
+                "w": 0.8,
+                "h": 0.25,
+                "text": "Resposta pagina 3",
+            },
+        ],
+        dir_glifos=demo_dir,
+        seed=42,
+        modo_escaneado=False,
+        dpi=120,
+        saida_pdf=out_pdf,
+    )
+    assert out_pdf.is_file()
+    assert res["page_count"] == 3
+    with pymupdf.open(str(out_pdf)) as doc_out:
+        assert len(doc_out) == 3
+
+    # Pagina 1 (sem regioes) permanece identica a pagina original rasterizada
+    orig_p1, _, _ = rasterizar_pagina_documento(pdf_path, page_index=1, dpi=120)
+    assert np.array_equal(np.asarray(res["pages"][1]), np.asarray(orig_p1))
+    orig_p1.close()
+    for pg in res["pages"]:
+        pg.close()
+
+
+def test_clipping_estrito_destaques_latex_e_deteccao_pautas(tmp_path: Path) -> None:
+    demo_dir = ROOT_DIR / "assets" / "demo_profile"
+    pdf_path = _criar_pdf_multipagina(
+        tmp_path / "lista_pautada.pdf", num_paginas=1, com_pautas_pag0=True
+    )
+
+    # Deteccao de pautas dentro de recorte pautado vs area em branco
+    base_rgb, _, _ = rasterizar_pagina_documento(pdf_path, page_index=0, dpi=150)
+    pw, ph = base_rgb.size
+    crop_pauta = base_rgb.crop(
+        (int(pw * 0.12), int(ph * 0.24), int(pw * 0.88), int(ph * 0.52))
+    )
+    linhas_det = detectar_pautas_regiao(crop_pauta, line_height_fallback=40.0)
+    assert len(linhas_det) >= 4
+    crop_pauta.close()
+
+    crop_branco = base_rgb.crop(
+        (int(pw * 0.12), int(ph * 0.65), int(pw * 0.88), int(ph * 0.90))
+    )
+    assert detectar_pautas_regiao(crop_branco, line_height_fallback=40.0) == []
+    crop_branco.close()
+
+    # Renderiza texto + LaTeX (\frac, \boxed) + destaques ([hl], [u], [s]) em caixa delimitada
+    reg = {
+        "id": "r_rich",
+        "label": "Q1",
+        "page": 0,
+        "x": 0.12,
+        "y": 0.25,
+        "w": 0.72,
+        "h": 0.22,
+        "text": (
+            "[hl]Solucao:[/hl] [cor=#1D4ED8][u]resultado importante[/u][/cor] "
+            "[cor=#B91C1C][s]erro[/s][/cor]\n"
+            "$$\\boxed{\\frac{x + 1}{2} = 5}$$\n"
+            "Linha extra para garantir preenchimento denso e clipping se passar da borda."
+        ),
+    }
+    res = renderizar_lista_pdf_regioes(
+        documento=pdf_path,
+        regioes=[reg],
+        dir_glifos=demo_dir,
+        escala=0.65,
+        seed=17,
+        usar_latex=True,
+        ritmo_humano=True,
+        micro_variacao=0.6,
+        modo_escaneado=False,
+        dpi=150,
+    )
+    rendered = res["pages"][0]
+    arr_orig = np.asarray(base_rgb, dtype=np.int16)
+    arr_ren = np.asarray(rendered, dtype=np.int16)
+    x0, y0, x1, y1 = res["regions_meta"][0]["bbox_px"]
+
+    # 1. Zero tinta vazando para fora da bounding box da regiao!
+    outside_mask = np.ones((ph, pw), dtype=bool)
+    outside_mask[y0:y1, x0:x1] = False
+    assert np.array_equal(arr_ren[outside_mask], arr_orig[outside_mask])
+
+    # 2. Tinta manuscrita, marca-texto amarelo, azul e vermelho presentes DENTRO da caixa
+    inside_ren = arr_ren[y0:y1, x0:x1]
+    inside_orig = arr_orig[y0:y1, x0:x1]
+    diff_inside = np.abs(inside_ren - inside_orig).max(axis=2) > 20
+    assert int(np.count_nonzero(diff_inside)) > 2500
+
+    hl_inside = (
+        (inside_ren[:, :, 0] > 215)
+        & (inside_ren[:, :, 1] > 200)
+        & (inside_ren[:, :, 2] < 185)
+    )
+    assert int(np.count_nonzero(hl_inside)) > 300
+
+    blue_inside = (inside_ren[:, :, 2] > 160) & (inside_ren[:, :, 0] < 100)
+    assert int(np.count_nonzero(blue_inside)) > 150
+
+    red_inside = (inside_ren[:, :, 0] > 150) & (inside_ren[:, :, 2] < 100)
+    assert int(np.count_nonzero(red_inside)) > 100
+
+    base_rgb.close()
+    rendered.close()
+
+
+def test_deteccao_overflow_real(tmp_path: Path) -> None:
+    demo_dir = ROOT_DIR / "assets" / "demo_profile"
+    pdf_path = _criar_pdf_multipagina(tmp_path / "lista_overflow.pdf", num_paginas=1)
+
+    res = renderizar_lista_pdf_regioes(
+        documento=pdf_path,
+        regioes=[
+            {
+                "id": "cabe",
+                "label": "Q1",
+                "page": 0,
+                "x": 0.1,
+                "y": 0.15,
+                "w": 0.8,
+                "h": 0.25,
+                "text": "x = 42",
+                "escala": 0.55,
+            },
+            {
+                "id": "estoura",
+                "label": "Q2",
+                "page": 0,
+                "x": 0.1,
+                "y": 0.55,
+                "w": 0.5,
+                "h": 0.05,
+                "text": "\n".join(
+                    [f"Linha de texto bem extensa numero {i}" for i in range(1, 8)]
+                ),
+                "escala": 0.72,
+            },
+        ],
+        dir_glifos=demo_dir,
+        seed=9,
+        modo_escaneado=False,
+        dpi=120,
+    )
+    meta_by_id = {m["id"]: m for m in res["regions_meta"]}
+    assert meta_by_id["cabe"]["overflow"] is False
+    assert meta_by_id["estoura"]["overflow"] is True
+    assert res["overflow_ids"] == ["estoura"]
+    for pg in res["pages"]:
+        pg.close()
+
+
+def test_consistencia_dpi_determinismo_seed_e_modo_escaneado(tmp_path: Path) -> None:
+    demo_dir = ROOT_DIR / "assets" / "demo_profile"
+    pdf_path = _criar_pdf_multipagina(tmp_path / "lista_det.pdf", num_paginas=1)
+    regioes = [
+        {
+            "id": "q1",
+            "label": "Q1",
+            "page": 0,
+            "x": 0.15,
+            "y": 0.25,
+            "w": 0.70,
+            "h": 0.30,
+            "text": "Teste deterministico: $$\\frac{a}{b} + \\sqrt{x}$$",
+        }
+    ]
+
+    # 1. Consistencia proporcional entre DPI de previa (120) e exportacao (300)
+    r_prev = renderizar_lista_pdf_regioes(
+        documento=pdf_path,
+        regioes=regioes,
+        dir_glifos=demo_dir,
+        seed=101,
+        dpi=120,
+        modo_escaneado=False,
+    )
+    r_exp = renderizar_lista_pdf_regioes(
+        documento=pdf_path,
+        regioes=regioes,
+        dir_glifos=demo_dir,
+        seed=101,
+        dpi=300,
+        modo_escaneado=False,
+    )
+    assert r_prev["overflow_ids"] == r_exp["overflow_ids"]
+
+    orig_prev, _, _ = rasterizar_pagina_documento(pdf_path, page_index=0, dpi=120)
+    orig_exp, _, _ = rasterizar_pagina_documento(pdf_path, page_index=0, dpi=300)
+    diff_prev = np.abs(
+        np.asarray(r_prev["pages"][0], dtype=np.int16)
+        - np.asarray(orig_prev, dtype=np.int16)
+    ).max(axis=2) > 20
+    diff_exp = np.abs(
+        np.asarray(r_exp["pages"][0], dtype=np.int16)
+        - np.asarray(orig_exp, dtype=np.int16)
+    ).max(axis=2) > 20
+
+    yp, xp = np.nonzero(diff_prev)
+    ye, xe = np.nonzero(diff_exp)
+    assert len(xp) > 100 and len(xe) > 400
+    assert abs((xp.mean() / r_prev["pages"][0].width) - (xe.mean() / r_exp["pages"][0].width)) < 0.02
+    assert abs((yp.mean() / r_prev["pages"][0].height) - (ye.mean() / r_exp["pages"][0].height)) < 0.02
+
+    # 2. Determinismo por seed + micro_variacao + modo_escaneado=True
+    r_sc1 = renderizar_lista_pdf_regioes(
+        documento=pdf_path,
+        regioes=regioes,
+        dir_glifos=demo_dir,
+        seed=777,
+        micro_variacao=0.7,
+        modo_escaneado=True,
+        dpi=120,
+    )
+    r_sc2 = renderizar_lista_pdf_regioes(
+        documento=pdf_path,
+        regioes=regioes,
+        dir_glifos=demo_dir,
+        seed=777,
+        micro_variacao=0.7,
+        modo_escaneado=True,
+        dpi=120,
+    )
+    r_sc_diff = renderizar_lista_pdf_regioes(
+        documento=pdf_path,
+        regioes=regioes,
+        dir_glifos=demo_dir,
+        seed=888,
+        micro_variacao=0.7,
+        modo_escaneado=True,
+        dpi=120,
+    )
+    assert np.array_equal(np.asarray(r_sc1["pages"][0]), np.asarray(r_sc2["pages"][0]))
+    assert not np.array_equal(
+        np.asarray(r_sc1["pages"][0]), np.asarray(r_sc_diff["pages"][0])
+    )
+
+    # micro_variacao=0.0 vs 1.0 gera diferenca real
+    r_m0 = renderizar_lista_pdf_regioes(
+        documento=pdf_path,
+        regioes=regioes,
+        dir_glifos=demo_dir,
+        seed=55,
+        micro_variacao=0.0,
+        modo_escaneado=False,
+        dpi=150,
+    )
+    r_m1 = renderizar_lista_pdf_regioes(
+        documento=pdf_path,
+        regioes=regioes,
+        dir_glifos=demo_dir,
+        seed=55,
+        micro_variacao=1.0,
+        modo_escaneado=False,
+        dpi=150,
+    )
+    assert not np.array_equal(np.asarray(r_m0["pages"][0]), np.asarray(r_m1["pages"][0]))
+
+    for img in (
+        orig_prev,
+        orig_exp,
+        r_prev["pages"][0],
+        r_exp["pages"][0],
+        r_sc1["pages"][0],
+        r_sc2["pages"][0],
+        r_sc_diff["pages"][0],
+        r_m0["pages"][0],
+        r_m1["pages"][0],
+    ):
+        img.close()
+
+
+def test_hwpy_roundtrip_bridge_i18n_e_contratos_ui(tmp_path: Path) -> None:
+    pdf_path = _criar_pdf_multipagina(tmp_path / "lista_bridge.pdf", num_paginas=2)
+    raw_b64 = base64.b64encode(pdf_path.read_bytes()).decode("ascii")
+
+    # 1. Retrocompatibilidade de .hwpy antigo
+    legacy_path = tmp_path / "antigo.hwpy"
+    legacy_path.write_text(
+        json.dumps({"schema_version": "1.0", "segments": [["Texto legado", "#141414"]]}),
+        encoding="utf-8",
+    )
+    loaded_legacy = load_project(legacy_path)
+    assert loaded_legacy["mode"] == "continuous"
+    assert loaded_legacy["regions"] == []
+    assert loaded_legacy["pdf_document"] is None
+
+    # 2. Round-trip .hwpy com regioes e pdf_document embutido
+    reg_payload = [
+        {
+            "id": "r_1",
+            "label": "Q1",
+            "page": 0,
+            "x": 0.1,
+            "y": 0.2,
+            "w": 0.8,
+            "h": 0.2,
+            "text": "[hl]Resposta 1[/hl]",
+            "cor_hex": "#1D4ED8",
+            "escala": 0.65,
+            "espacamento_linha_mm": 7.0,
+        },
+        {
+            "id": "r_2",
+            "label": "Q2",
+            "page": 1,
+            "x": 0.12,
+            "y": 0.3,
+            "w": 0.7,
+            "h": 0.25,
+            "text": "Resposta 2",
+        },
+    ]
+    saved_path = save_project(
+        tmp_path / "lista_proj.hwpy",
+        {
+            "mode": "pdf_regions",
+            "profile": "demo",
+            "regions": reg_payload,
+            "pdf_document": {
+                "name": pdf_path.name,
+                "path": str(pdf_path),
+                "is_pdf": True,
+                "page_count": 2,
+                "data_b64": raw_b64,
+            },
+        },
+    )
+    loaded = load_project(saved_path)
+    assert loaded["mode"] == "pdf_regions"
+    assert len(loaded["regions"]) == 2
+    assert loaded["regions"][0]["cor_hex"] == "#1D4ED8"
+    assert loaded["pdf_document"]["page_count"] == 2
+    assert loaded["pdf_document"]["data_b64"] == raw_b64
+
+    # 3. HandwriteBridge: todos os novos endpoints
+    bridge = HandwriteBridge(base_dir=ROOT_DIR)
+    pick_cancel = bridge.pick_pdf_regions_document()
+    assert pick_cancel["ok"] is True and pick_cancel["cancelled"] is True
+
+    loaded_doc = bridge.load_pdf_regions_document(str(pdf_path))
+    assert loaded_doc["ok"] is True
+    assert loaded_doc["document"]["page_count"] == 2
+    assert loaded_doc["page_image"].startswith("data:image/jpeg;base64,")
+
+    page1 = bridge.get_pdf_regions_page(1)
+    assert page1["ok"] is True
+    assert page1["page_index"] == 1
+    assert page1["page_count"] == 2
+
+    preview = bridge.render_pdf_regions_preview(
+        {
+            "mode": "pdf_regions",
+            "profile": "demo",
+            "page_index": 0,
+            "regions": reg_payload,
+            "seed": 42,
+            "modo_escaneado": False,
+        }
+    )
+    assert preview["ok"] is True
+    assert preview["page_image"].startswith("data:image/jpeg;base64,")
+    assert preview["overflow_ids"] == []
+
+    exported_pdf = tmp_path / "bridge_lista_out.pdf"
+    exp = bridge.export_pdf(
+        {
+            "mode": "pdf_regions",
+            "profile": "demo",
+            "regions": reg_payload,
+            "seed": 42,
+            "modo_escaneado": False,
+        },
+        output_path=str(exported_pdf),
+    )
+    assert exp["ok"] is True
+    assert exp["num_pages"] == 2
+    assert exported_pdf.is_file() and exported_pdf.read_bytes().startswith(b"%PDF")
+
+    # save_project + load_project via bridge hidrata pdf_document_info
+    bridge_hwpy = tmp_path / "bridge_regions.hwpy"
+    sr = bridge.save_project(
+        {
+            "mode": "pdf_regions",
+            "profile": "demo",
+            "regions": reg_payload,
+        },
+        path=str(bridge_hwpy),
+    )
+    assert sr["ok"] is True
+
+    bridge2 = HandwriteBridge(base_dir=ROOT_DIR)
+    lr = bridge2.load_project(str(bridge_hwpy))
+    assert lr["ok"] is True
+    assert lr["state"]["mode"] == "pdf_regions"
+    assert lr["pdf_document_info"]["missing"] is False
+    assert lr["pdf_document_info"]["document"]["page_count"] == 2
+
+    # Upload via base64 usa temp gerenciado limpo em cleanup_dropped_temp_files
+    b64_doc = bridge2.load_pdf_regions_document_base64("drop_lista.pdf", raw_b64)
+    assert b64_doc["ok"] is True
+    assert b64_doc["document"]["page_count"] == 2
+    tmp_root = bridge2._drop_temp_dir
+    assert tmp_root is not None and tmp_root.is_dir()
+    bridge2.cleanup_dropped_temp_files()
+    assert not tmp_root.exists()
+
+    # 4. Paridade i18n nos 5 idiomas (pt-BR, en, es, ru, fr)
+    dicts = _extract_i18n_dictionaries(ROOT_DIR / "ui" / "js" / "i18n.js")
+    base_keys = set(dicts["pt-BR"].keys())
+    required_keys = (
+        "write.modeContinuous",
+        "write.modePdfRegions",
+        "regions.loadDoc",
+        "regions.listTitle",
+        "regions.duplicate",
+        "regions.delete",
+        "regions.overflowBadge",
+        "regions.overflowAlert",
+        "regions.toggleBoxesHide",
+        "regions.toggleBoxesShow",
+        "toast.pdfDocLoaded",
+        "toast.pdfRegionsNeedDoc",
+        "toast.pdfExportedOverflow",
+        "dnd.overlayHintPdfRegions",
+    )
+    for lang in ("pt-BR", "en", "es", "ru", "fr"):
+        assert set(dicts[lang].keys()) == base_keys
+        for k in required_keys:
+            assert dicts[lang][k].strip() != ""
+
+    # 5. Contratos UI: zero <input type="file"> e zero Promise.all
+    html = (ROOT_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    assert 'type="file"' not in html.lower()
+    assert 'id="btn-mode-continuous"' in html
+    assert 'id="btn-mode-pdf-regions"' in html
+    assert 'id="regions-editor-pane"' in html
+    assert 'id="regions-overlay"' in html
+
+    for js_rel in ("ui/js/app.js", "ui/js/pdf_regions.js"):
+        js_text = (ROOT_DIR / js_rel).read_text(encoding="utf-8")
+        assert "Promise.all" not in js_text

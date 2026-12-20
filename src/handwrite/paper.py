@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -15,6 +16,17 @@ MARGIN_RIGHT_PX = 236
 MARGIN_TOP_PX = 295
 MARGIN_BOTTOM_PX = 260
 ESCALA_PAUTA_REF = 0.68
+
+DOCUMENT_MAX_BYTES = 50 * 1024 * 1024  # 50 MiB
+DOCUMENT_IMAGE_EXTS: frozenset[str] = frozenset(
+    {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+)
+DOCUMENT_ALLOWED_EXTS: frozenset[str] = DOCUMENT_IMAGE_EXTS | frozenset({".pdf"})
+DOCUMENT_MAX_PAGES = 200
+DOCUMENT_DEFAULT_PREVIEW_DPI = 120
+DOCUMENT_EXPORT_DPI = 300
+DOCUMENT_MAX_RASTER_DIM = 12000
+DOCUMENT_MAX_PIXELS = 100_000_000
 
 
 def _criar_pagina_a4(
@@ -225,3 +237,365 @@ def _carregar_fundo_personalizado(
     x_esq_fb = float(MARGIN_LEFT_PX) * sx
     x_dir_fb = float(eff_w) - float(MARGIN_RIGHT_PX) * sx
     return fundo_rgb, baselines_fb, x_esq_fb, x_dir_fb
+
+
+def _validar_documento_origem(
+    origem: str | Path | bytes,
+    *,
+    filename: str | None = None,
+    max_bytes: int = DOCUMENT_MAX_BYTES,
+) -> tuple[bool, Path | None, bytes | None, str]:
+    """Valida documento PDF ou imagem (caminho ou bytes) e retorna (is_pdf, path, raw_bytes, safe_name)."""
+    if isinstance(origem, (bytes, bytearray)):
+        raw = bytes(origem)
+        if len(raw) == 0:
+            raise ValueError("Documento vazio nao pode ser carregado.")
+        if len(raw) > int(max_bytes):
+            max_mb = max(1, int(max_bytes) // (1024 * 1024))
+            raise ValueError(f"Documento excede o limite de {max_mb} MB.")
+
+        if filename is not None and str(filename).strip():
+            safe_name = Path(str(filename).replace("\\", "/")).name.strip()
+            if not safe_name or safe_name in (".", ".."):
+                raise ValueError("Nome de documento invalido.")
+            ext = Path(safe_name).suffix.lower()
+            if ext not in DOCUMENT_ALLOWED_EXTS:
+                raise ValueError(
+                    f"Extensao de documento nao suportada ({ext or 'sem extensao'}): {safe_name}"
+                )
+            is_pdf = ext == ".pdf"
+        else:
+            is_pdf = raw.startswith(b"%PDF")
+            safe_name = "documento.pdf" if is_pdf else "documento.png"
+        return is_pdf, None, raw, safe_name
+
+    if isinstance(origem, (str, Path)):
+        raw_str = str(origem).strip()
+        if not raw_str:
+            raise ValueError("Caminho de documento vazio.")
+        caminho = Path(raw_str)
+        if not caminho.is_file():
+            raise FileNotFoundError(f"Arquivo de documento nao encontrado: {caminho}")
+        ext = caminho.suffix.lower()
+        if ext not in DOCUMENT_ALLOWED_EXTS:
+            raise ValueError(
+                f"Extensao de documento nao suportada ({ext or 'sem extensao'}): {caminho.name}"
+            )
+        size = caminho.stat().st_size
+        if size <= 0:
+            raise ValueError(f"Documento vazio nao pode ser carregado: {caminho.name}")
+        if size > int(max_bytes):
+            max_mb = max(1, int(max_bytes) // (1024 * 1024))
+            raise ValueError(f"Documento excede o limite de {max_mb} MB: {caminho.name}")
+        safe_name = caminho.name
+        return ext == ".pdf", caminho, None, safe_name
+
+    raise ValueError("Origem de documento invalida: informe caminho (str/Path) ou bytes.")
+
+
+def _abrir_imagem_rgb_plana(src: Path | bytes) -> Image.Image:
+    """Abre imagem via Pillow aplicando EXIF e achatando alfa sobre branco."""
+    import io
+
+    fp: Any = io.BytesIO(src) if isinstance(src, (bytes, bytearray)) else src
+    with Image.open(fp) as im:
+        w0, h0 = im.size
+        if w0 <= 0 or h0 <= 0:
+            raise ValueError("Imagem com dimensoes invalidas.")
+        if w0 * h0 > DOCUMENT_MAX_PIXELS:
+            raise ValueError("Imagem excede o limite maximo de pixels permitido.")
+        transposed = ImageOps.exif_transpose(im)
+        try:
+            if transposed.mode in ("RGBA", "LA") or (
+                transposed.mode == "P" and "transparency" in transposed.info
+            ):
+                rgba = transposed.convert("RGBA")
+                try:
+                    bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                    try:
+                        flat = Image.alpha_composite(bg, rgba).convert("RGB")
+                    finally:
+                        bg.close()
+                finally:
+                    rgba.close()
+            else:
+                flat = transposed.convert("RGB")
+            flat.load()
+            return flat
+        finally:
+            if transposed is not im:
+                transposed.close()
+
+
+def _limitar_dimensao_canonica(w: int, h: int) -> tuple[int, int]:
+    """Limita dimensao canonica a DOCUMENT_MAX_RASTER_DIM preservando proporcao."""
+    max_dim = max(w, h)
+    if max_dim <= DOCUMENT_MAX_RASTER_DIM:
+        return max(1, int(w)), max(1, int(h))
+    scale = DOCUMENT_MAX_RASTER_DIM / float(max_dim)
+    return max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+
+
+def inspecionar_documento_paginas(
+    origem: str | Path | bytes,
+    *,
+    filename: str | None = None,
+    max_bytes: int = DOCUMENT_MAX_BYTES,
+) -> dict[str, Any]:
+    """Retorna metadados de paginas e dimensoes reais de um PDF multipagina ou imagem."""
+    is_pdf, caminho, raw_bytes, safe_name = _validar_documento_origem(
+        origem, filename=filename, max_bytes=max_bytes
+    )
+
+    if is_pdf:
+        import pymupdf
+
+        open_kwargs: dict[str, Any] = (
+            {"filename": str(caminho)}
+            if caminho is not None
+            else {"stream": raw_bytes, "filetype": "pdf"}
+        )
+        try:
+            doc_ctx = pymupdf.open(**open_kwargs)
+        except Exception as exc:
+            raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
+
+        with doc_ctx as doc:
+            if getattr(doc, "needs_pass", False):
+                raise ValueError(
+                    f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
+                )
+            page_count = len(doc)
+            if page_count == 0:
+                raise ValueError(f"O arquivo PDF '{safe_name}' nao possui paginas.")
+            if page_count > DOCUMENT_MAX_PAGES:
+                raise ValueError(
+                    f"O arquivo PDF excede o limite de {DOCUMENT_MAX_PAGES} paginas ({page_count})."
+                )
+            pages: list[dict[str, Any]] = []
+            for idx in range(page_count):
+                rect = doc[idx].rect
+                w_pt = max(1.0, float(rect.width))
+                h_pt = max(1.0, float(rect.height))
+                w_300, h_300 = _limitar_dimensao_canonica(
+                    max(1, int(round(w_pt * DOCUMENT_EXPORT_DPI / 72.0))),
+                    max(1, int(round(h_pt * DOCUMENT_EXPORT_DPI / 72.0))),
+                )
+                pages.append(
+                    {
+                        "page": idx,
+                        "width_pt": w_pt,
+                        "height_pt": h_pt,
+                        "width_px_300": w_300,
+                        "height_px_300": h_300,
+                    }
+                )
+        return {
+            "is_pdf": True,
+            "name": safe_name,
+            "page_count": len(pages),
+            "pages": pages,
+        }
+
+    src_img: Path | bytes = caminho if caminho is not None else (raw_bytes or b"")
+    try:
+        img = _abrir_imagem_rgb_plana(src_img)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Arquivo de imagem invalido: {exc}") from exc
+
+    try:
+        w_300, h_300 = _limitar_dimensao_canonica(img.width, img.height)
+    finally:
+        img.close()
+
+    w_pt = w_300 * 72.0 / float(DOCUMENT_EXPORT_DPI)
+    h_pt = h_300 * 72.0 / float(DOCUMENT_EXPORT_DPI)
+    return {
+        "is_pdf": False,
+        "name": safe_name,
+        "page_count": 1,
+        "pages": [
+            {
+                "page": 0,
+                "width_pt": float(w_pt),
+                "height_pt": float(h_pt),
+                "width_px_300": w_300,
+                "height_px_300": h_300,
+            }
+        ],
+    }
+
+
+def rasterizar_pagina_documento(
+    origem: str | Path | bytes,
+    page_index: int = 0,
+    *,
+    dpi: int = DOCUMENT_EXPORT_DPI,
+    filename: str | None = None,
+    max_bytes: int = DOCUMENT_MAX_BYTES,
+) -> tuple[Image.Image, float, float]:
+    """Rasteriza uma pagina especifica de PDF ou imagem unica em RGB na resolucao desejada."""
+    if isinstance(page_index, bool) or int(page_index) < 0:
+        raise ValueError("page_index deve ser um inteiro >= 0.")
+    if isinstance(dpi, bool) or not (36 <= int(dpi) <= 600):
+        raise ValueError("dpi deve estar entre 36 e 600.")
+
+    p_idx = int(page_index)
+    target_dpi = int(dpi)
+    is_pdf, caminho, raw_bytes, safe_name = _validar_documento_origem(
+        origem, filename=filename, max_bytes=max_bytes
+    )
+
+    if is_pdf:
+        import pymupdf
+
+        open_kwargs: dict[str, Any] = (
+            {"filename": str(caminho)}
+            if caminho is not None
+            else {"stream": raw_bytes, "filetype": "pdf"}
+        )
+        try:
+            doc_ctx = pymupdf.open(**open_kwargs)
+        except Exception as exc:
+            raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
+
+        with doc_ctx as doc:
+            if getattr(doc, "needs_pass", False):
+                raise ValueError(
+                    f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
+                )
+            if len(doc) == 0:
+                raise ValueError(f"O arquivo PDF '{safe_name}' nao possui paginas.")
+            if p_idx >= len(doc):
+                raise IndexError(
+                    f"Pagina {p_idx} fora do intervalo (total: {len(doc)})."
+                )
+            page = doc[p_idx]
+            rect = page.rect
+            w_pt = max(1.0, float(rect.width))
+            h_pt = max(1.0, float(rect.height))
+            max_pt = max(w_pt, h_pt)
+            max_allowed_dpi = (DOCUMENT_MAX_RASTER_DIM * 72.0) / max_pt
+            eff_dpi = max(36, int(min(float(target_dpi), max_allowed_dpi)))
+            pix = page.get_pixmap(dpi=eff_dpi, colorspace=pymupdf.csRGB, alpha=False)
+            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            img.load()
+            return img, w_pt, h_pt
+
+    if p_idx != 0:
+        raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")
+
+    src_img: Path | bytes = caminho if caminho is not None else (raw_bytes or b"")
+    img = _abrir_imagem_rgb_plana(src_img)
+    orig_w, orig_h = img.size
+    w_300, h_300 = _limitar_dimensao_canonica(orig_w, orig_h)
+    w_pt = w_300 * 72.0 / float(DOCUMENT_EXPORT_DPI)
+    h_pt = h_300 * 72.0 / float(DOCUMENT_EXPORT_DPI)
+
+    if target_dpi == DOCUMENT_EXPORT_DPI:
+        target_w, target_h = w_300, h_300
+    else:
+        scale = target_dpi / float(DOCUMENT_EXPORT_DPI)
+        target_w = max(1, int(round(w_300 * scale)))
+        target_h = max(1, int(round(h_300 * scale)))
+        target_w, target_h = _limitar_dimensao_canonica(target_w, target_h)
+
+    if img.size != (target_w, target_h):
+        resized = img.resize((target_w, target_h), resample=Image.Resampling.LANCZOS)
+        img.close()
+        img = resized
+    return img, float(w_pt), float(h_pt)
+
+
+def detectar_pautas_regiao(
+    recorte_rgb: Image.Image,
+    *,
+    line_height_fallback: float,
+) -> list[float]:
+    """Detecta linhas horizontais impressas dentro de um recorte de regiao.
+
+    Retorna lista ordenada de coordenadas Y (em pixels locais do recorte)
+    ou [] quando a regiao for em branco/nao pautada.
+    """
+    rw, rh = recorte_rgb.size
+    if rw < 30 or rh < 24:
+        return []
+
+    lh_fb = max(12.0, float(line_height_fallback))
+    arr_rgb = np.asarray(recorte_rgb.convert("RGB"), dtype=np.uint8)
+    gray = cv2.cvtColor(arr_rgb, cv2.COLOR_RGB2GRAY)
+
+    k_blur_h = max(9, min(31, (rh // 3) | 1))
+    bg = cv2.GaussianBlur(gray, (1, k_blur_h), 0)
+    diff = np.clip(bg.astype(np.float32) - gray.astype(np.float32), 0.0, 255.0)
+
+    cx0 = int(round(rw * 0.08))
+    cx1 = max(cx0 + 1, int(round(rw * 0.92)))
+    diff_central = diff[:, cx0:cx1]
+    p75 = float(np.percentile(diff_central, 75))
+    thr_px = max(6.0, p75 * 3.0 + 3.0)
+
+    mask_full = (diff >= thr_px).astype(np.uint8)
+    k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 1))
+    k_open = cv2.getStructuringElement(
+        cv2.MORPH_RECT, (max(15, int(round(rw * 0.18))), 1)
+    )
+    horiz_lines = cv2.morphologyEx(
+        cv2.morphologyEx(mask_full, cv2.MORPH_CLOSE, k_close),
+        cv2.MORPH_OPEN,
+        k_open,
+    )
+
+    central_w = max(1.0, float(cx1 - cx0))
+    row_cov = horiz_lines[:, cx0:cx1].sum(axis=1) / central_w
+    ys = np.where(row_cov >= 0.55)[0]
+    if len(ys) == 0:
+        return []
+
+    max_band_h = max(12, int(round(rh * 0.08)))
+    y_min_valid = max(6.0, lh_fb * 0.20)
+    y_max_valid = float(rh) - 2.0
+
+    raw_centroids: list[float] = []
+    splits = np.where(np.diff(ys) > 3)[0] + 1
+    for grupo in np.split(ys, splits):
+        if int(grupo[-1] - grupo[0] + 1) > max_band_h:
+            continue
+        y_idx = grupo.astype(np.float32)
+        pesos = diff_central[grupo, :].mean(axis=1)
+        soma_p = float(pesos.sum())
+        cy = float((y_idx * pesos).sum() / soma_p) if soma_p > 0 else float(y_idx.mean())
+        if y_min_valid <= cy <= y_max_valid:
+            raw_centroids.append(cy)
+
+    if not raw_centroids:
+        return []
+    if len(raw_centroids) == 1:
+        return raw_centroids
+
+    min_step = max(12.0, lh_fb * 0.35)
+    if len(raw_centroids) == 2:
+        gap = raw_centroids[1] - raw_centroids[0]
+        if min_step <= gap <= lh_fb * 3.5:
+            return raw_centroids
+        return []
+
+    diffs = np.diff(raw_centroids)
+    step_med = float(np.median(diffs))
+    if step_med < min_step:
+        return []
+
+    runs: list[list[float]] = [[raw_centroids[0]]]
+    for y_cur in raw_centroids[1:]:
+        if abs((y_cur - runs[-1][-1]) - step_med) <= 0.30 * step_med:
+            runs[-1].append(y_cur)
+        else:
+            runs.append([y_cur])
+
+    best_lines: list[float] = []
+    for run in runs:
+        if len(run) >= 2:
+            best_lines.extend(run)
+    return best_lines

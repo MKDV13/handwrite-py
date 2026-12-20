@@ -21,9 +21,13 @@ export function createPreview({
   statusTimeEl,
   missingBadgeEl,
   onRefresh,
+  shouldIgnorePan = null,
 }) {
   let pages = [];
   let currentIndex = 0;
+  let externalTotalPages = null;
+  let externalPageIndex = 0;
+  let externalNavHandler = null;
   let zoom = 1.0;
   let fitScale = 1.0;
   let isManualZoom = false;
@@ -76,9 +80,12 @@ export function createPreview({
     updateTransform();
   }
 
-  function renderPage() {
-    const total = pages.length;
-    if (total === 0) {
+  function renderPage(options = {}) {
+    const forceFit = options?.forceFit !== undefined ? Boolean(options.forceFit) : true;
+    const total = externalNavHandler ? (externalTotalPages || 0) : pages.length;
+    const activeIdx = externalNavHandler ? externalPageIndex : currentIndex;
+
+    if (total === 0 || pages.length === 0) {
       stageEl.classList.add("is-hidden");
       emptyEl.classList.remove("is-hidden");
       pageLabelEl.textContent = t("preview.pageCounter", { current: 0, total: 0 });
@@ -88,14 +95,20 @@ export function createPreview({
       return;
     }
 
-    currentIndex = Math.max(0, Math.min(currentIndex, total - 1));
+    currentIndex = externalNavHandler
+      ? 0
+      : Math.max(0, Math.min(currentIndex, pages.length - 1));
     emptyEl.classList.add("is-hidden");
     stageEl.classList.remove("is-hidden");
 
     const src = pages[currentIndex];
     if (imgEl.src !== src) {
       imgEl.onload = () => {
-        fitToViewport({ force: true });
+        if (forceFit) {
+          fitToViewport({ force: true });
+        } else {
+          fitToViewport({ preserveManualZoom: true });
+        }
       };
       imgEl.src = src;
     } else {
@@ -103,11 +116,11 @@ export function createPreview({
     }
 
     pageLabelEl.textContent = t("preview.pageCounter", {
-      current: currentIndex + 1,
+      current: activeIdx + 1,
       total,
     });
-    prevBtn.disabled = currentIndex <= 0;
-    nextBtn.disabled = currentIndex >= total - 1;
+    prevBtn.disabled = activeIdx <= 0;
+    nextBtn.disabled = activeIdx >= total - 1;
   }
 
   function updateFooter() {
@@ -141,8 +154,36 @@ export function createPreview({
     lastElapsedMs =
       typeof result?.elapsed_ms === "number" ? result.elapsed_ms : null;
     lastMissing = Array.isArray(result?.ausentes) ? result.ausentes : [];
-    renderPage();
+    renderPage({ forceFit: true });
     updateFooter();
+  }
+
+  function setSingleImage(
+    src,
+    {
+      pageIndex = 0,
+      totalPages = 1,
+      elapsedMs = null,
+      missing = [],
+      forceFit = false,
+    } = {}
+  ) {
+    pages = src ? [src] : [];
+    currentIndex = 0;
+    externalPageIndex = Math.max(0, Number(pageIndex) || 0);
+    externalTotalPages = Math.max(0, Number(totalPages) || 0);
+    lastElapsedMs = typeof elapsedMs === "number" ? elapsedMs : null;
+    lastMissing = Array.isArray(missing) ? missing : [];
+    renderPage({ forceFit });
+    updateFooter();
+  }
+
+  function setExternalNavHandler(handler) {
+    externalNavHandler = typeof handler === "function" ? handler : null;
+    if (!externalNavHandler) {
+      externalTotalPages = null;
+      externalPageIndex = 0;
+    }
   }
 
   function clear(message = null) {
@@ -151,6 +192,10 @@ export function createPreview({
     isManualZoom = false;
     lastElapsedMs = null;
     lastMissing = [];
+    if (externalNavHandler) {
+      externalTotalPages = 0;
+      externalPageIndex = 0;
+    }
     if (message) {
       emptyEl.textContent = message;
     } else {
@@ -176,6 +221,12 @@ export function createPreview({
 
   // Controls
   prevBtn.addEventListener("click", () => {
+    if (externalNavHandler) {
+      if (externalPageIndex > 0) {
+        externalNavHandler(externalPageIndex - 1);
+      }
+      return;
+    }
     if (currentIndex > 0) {
       currentIndex -= 1;
       renderPage();
@@ -183,6 +234,13 @@ export function createPreview({
   });
 
   nextBtn.addEventListener("click", () => {
+    if (externalNavHandler) {
+      const total = externalTotalPages || 0;
+      if (externalPageIndex < total - 1) {
+        externalNavHandler(externalPageIndex + 1);
+      }
+      return;
+    }
     if (currentIndex < pages.length - 1) {
       currentIndex += 1;
       renderPage();
@@ -209,6 +267,7 @@ export function createPreview({
   // Drag to pan when zoomed
   viewportEl.addEventListener("mousedown", (e) => {
     if (e.button !== 0 || pages.length === 0) return;
+    if (typeof shouldIgnorePan === "function" && shouldIgnorePan(e)) return;
     if (!viewportEl.classList.contains("is-pannable")) return;
     isDragging = true;
     dragStartX = e.clientX;
@@ -240,15 +299,19 @@ export function createPreview({
   return {
     setLoading,
     setResult,
+    setSingleImage,
+    setExternalNavHandler,
     clear,
     fitToViewport,
     refreshLabels: () => {
       if (pages.length === 0) {
         emptyEl.textContent = t("preview.empty");
       }
+      const total = externalNavHandler ? (externalTotalPages || 0) : pages.length;
+      const activeIdx = externalNavHandler ? externalPageIndex : currentIndex;
       pageLabelEl.textContent = t("preview.pageCounter", {
-        current: pages.length > 0 ? currentIndex + 1 : 0,
-        total: pages.length,
+        current: total > 0 ? activeIdx + 1 : 0,
+        total,
       });
       updateFooter();
     },

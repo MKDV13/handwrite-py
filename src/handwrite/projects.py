@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 import math
 import re
@@ -18,6 +19,11 @@ from handwrite.markup import (
 )
 
 PROJECT_SCHEMA_VERSION = "1.0"
+PROJECT_MODES: tuple[str, ...] = ("continuous", "pdf_regions")
+MAX_PROJECT_REGIONS = 250
+PDF_DOCUMENT_EMBED_MAX_BYTES = 15 * 1024 * 1024  # 15 MiB
+_SAFE_REGION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_REGION_HEX_RE = re.compile(r"^#?(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$")
 
 DEFAULT_PROJECT_STATE: dict[str, Any] = {
     "segments": [],
@@ -37,6 +43,9 @@ DEFAULT_PROJECT_STATE: dict[str, Any] = {
     "pular_primeira_linha": False,
     "seed": None,
     "figures": [],
+    "mode": "continuous",
+    "regions": [],
+    "pdf_document": None,
 }
 
 _AI_PUNCT_LATEX_DICT = {
@@ -665,6 +674,232 @@ def _normalizar_figuras(raw_figures: Any) -> list[dict[str, Any]]:
     return normalizadas
 
 
+def validate_region_id(region_id: str) -> str:
+    """Valida um identificador seguro de regiao."""
+    cleaned = str(region_id or "").strip()
+    if (
+        not cleaned
+        or ".." in cleaned
+        or "/" in cleaned
+        or "\\" in cleaned
+        or not _SAFE_REGION_ID_RE.match(cleaned)
+    ):
+        raise ValueError(f"ID de regiao invalido: {region_id!r}")
+    return cleaned
+
+
+def _parse_finite_float_strict(value: Any, field_name: str) -> float:
+    if isinstance(value, bool) or value is None:
+        raise ValueError(f"Campo '{field_name}' deve ser um numero finito.")
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Campo '{field_name}' deve ser um numero finito.") from exc
+    if not math.isfinite(num):
+        raise ValueError(f"Campo '{field_name}' deve ser um numero finito.")
+    return num
+
+
+def _normalizar_cor_regiao(value: Any) -> str | None:
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    if not _REGION_HEX_RE.match(raw):
+        raise ValueError(f"Cor hexadecimal de regiao invalida: {value!r}")
+    s = raw.lstrip("#")
+    if len(s) == 3:
+        s = "".join(ch * 2 for ch in s)
+    return f"#{s.upper()}"
+
+
+def normalizar_regiao(
+    raw: dict[str, Any],
+    *,
+    fallback_id: str | None = None,
+) -> dict[str, Any]:
+    """Valida e normaliza uma regiao com coordenadas normalizadas em [0.0, 1.0]."""
+    if not isinstance(raw, dict):
+        raise ValueError("Cada regiao deve ser um objeto JSON.")
+
+    raw_id = raw.get("id")
+    id_str = str(raw_id).strip() if raw_id is not None else ""
+    if not id_str and fallback_id is not None:
+        id_str = str(fallback_id).strip()
+    reg_id = validate_region_id(id_str)
+
+    label_raw = raw.get("label")
+    label = str(label_raw).strip() if label_raw is not None else ""
+    if not label:
+        label = reg_id
+    label = label[:80]
+
+    page_raw = raw.get("page", 0)
+    if isinstance(page_raw, bool) or isinstance(page_raw, float):
+        raise ValueError("Campo 'page' da regiao deve ser um inteiro >= 0.")
+    try:
+        page_idx = int(page_raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Campo 'page' da regiao deve ser um inteiro >= 0.") from exc
+    if page_idx < 0:
+        raise ValueError("Campo 'page' da regiao deve ser >= 0.")
+
+    x_raw = _parse_finite_float_strict(raw.get("x", 0.0), "x")
+    y_raw = _parse_finite_float_strict(raw.get("y", 0.0), "y")
+    w_raw = _parse_finite_float_strict(raw.get("w"), "w")
+    h_raw = _parse_finite_float_strict(raw.get("h"), "h")
+
+    if w_raw <= 0.0 or h_raw <= 0.0:
+        raise ValueError("Dimensoes 'w' e 'h' da regiao devem ser maiores que zero.")
+
+    x_clamped = max(0.0, min(0.9999, x_raw))
+    y_clamped = max(0.0, min(0.9999, y_raw))
+    w_clamped = max(0.0001, min(w_raw, 1.0 - x_clamped))
+    h_clamped = max(0.0001, min(h_raw, 1.0 - y_clamped))
+
+    x_out = round(x_clamped, 6)
+    y_out = round(y_clamped, 6)
+    w_out = round(min(w_clamped, 1.0 - x_out), 6)
+    h_out = round(min(h_clamped, 1.0 - y_out), 6)
+    if w_out <= 0.0 or h_out <= 0.0:
+        raise ValueError("Regiao degenerada apos normalizacao de coordenadas.")
+
+    text_raw = raw.get("text", "")
+    text = str("" if text_raw is None else text_raw).replace("\r\n", "\n").replace("\r", "\n")
+
+    cor_hex = _normalizar_cor_regiao(raw.get("cor_hex"))
+
+    escala_raw = raw.get("escala")
+    if escala_raw is None or (isinstance(escala_raw, str) and escala_raw.strip() == ""):
+        escala_out: float | None = None
+    else:
+        esc_num = _parse_finite_float_strict(escala_raw, "escala")
+        if esc_num <= 0.0:
+            raise ValueError("Campo 'escala' da regiao deve ser maior que zero.")
+        escala_out = round(max(0.15, min(2.5, esc_num)), 4)
+
+    esp_raw = raw.get("espacamento_linha_mm")
+    if esp_raw is None or (isinstance(esp_raw, str) and esp_raw.strip() == ""):
+        esp_out: float | None = None
+    else:
+        esp_num = _parse_finite_float_strict(esp_raw, "espacamento_linha_mm")
+        if esp_num <= 0.0:
+            raise ValueError(
+                "Campo 'espacamento_linha_mm' da regiao deve ser maior que zero."
+            )
+        esp_out = round(max(2.0, min(60.0, esp_num)), 3)
+
+    return {
+        "id": reg_id,
+        "label": label,
+        "page": page_idx,
+        "x": x_out,
+        "y": y_out,
+        "w": w_out,
+        "h": h_out,
+        "text": text,
+        "cor_hex": cor_hex,
+        "escala": escala_out,
+        "espacamento_linha_mm": esp_out,
+    }
+
+
+def normalizar_regioes(raw_regions: Any) -> list[dict[str, Any]]:
+    """Valida e normaliza a lista de regioes do projeto."""
+    if raw_regions is None:
+        return []
+    if not isinstance(raw_regions, (list, tuple)):
+        raise ValueError("'regions' deve ser uma lista de regioes.")
+    if len(raw_regions) > MAX_PROJECT_REGIONS:
+        raise ValueError(
+            f"Quantidade de regioes excede o limite de {MAX_PROJECT_REGIONS}."
+        )
+    normalizadas: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, entry in enumerate(raw_regions, start=1):
+        reg = normalizar_regiao(entry, fallback_id=f"r_{idx}")
+        if reg["id"] in seen_ids:
+            raise ValueError(f"ID de regiao duplicado: {reg['id']!r}")
+        seen_ids.add(reg["id"])
+        normalizadas.append(reg)
+    return normalizadas
+
+
+def _normalizar_pdf_document(raw_doc: Any) -> dict[str, Any] | None:
+    """Valida e normaliza metadados opcionais (e base64 limitado) do documento PDF/imagem de fundo."""
+    if raw_doc is None:
+        return None
+    if isinstance(raw_doc, (str, Path)):
+        raw_str = str(raw_doc).strip()
+        if not raw_str:
+            return None
+        doc_dict: dict[str, Any] = {
+            "name": Path(raw_str.replace("\\", "/")).name or "documento.pdf",
+            "path": raw_str,
+        }
+    elif isinstance(raw_doc, dict):
+        doc_dict = raw_doc
+    else:
+        raise ValueError("'pdf_document' deve ser um objeto JSON ou null.")
+
+    raw_path = doc_dict.get("path")
+    doc_path = str(raw_path).strip() if raw_path is not None and str(raw_path).strip() else None
+
+    raw_name = str(doc_dict.get("name") or (doc_path or "documento.pdf")).replace("\\", "/")
+    safe_name = Path(raw_name).name.strip() or "documento.pdf"
+
+    is_pdf = bool(
+        doc_dict.get("is_pdf", safe_name.lower().endswith(".pdf"))
+    )
+
+    page_count_raw = doc_dict.get("page_count")
+    page_count: int | None = None
+    if page_count_raw is not None and str(page_count_raw).strip() != "":
+        if isinstance(page_count_raw, bool):
+            raise ValueError("'pdf_document.page_count' invalido.")
+        pc = int(page_count_raw)
+        if pc < 1:
+            raise ValueError("'pdf_document.page_count' deve ser >= 1.")
+        page_count = pc
+
+    clean_b64: str | None = None
+    b64_raw = doc_dict.get("data_b64")
+    if b64_raw is not None and str(b64_raw).strip() != "":
+        b64_str = str(b64_raw).strip()
+        if b64_str[:5].lower() == "data:" and "," in b64_str:
+            b64_str = b64_str.split(",", 1)[1]
+        b64_str = re.sub(r"\s+", "", b64_str)
+        max_b64_len = PDF_DOCUMENT_EMBED_MAX_BYTES * 4 // 3 + 16
+        if len(b64_str) > max_b64_len:
+            max_mb = max(1, PDF_DOCUMENT_EMBED_MAX_BYTES // (1024 * 1024))
+            raise ValueError(
+                f"Documento embutido no projeto excede o limite de {max_mb} MB."
+            )
+        try:
+            decoded = base64.b64decode(b64_str, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise ValueError("Conteudo base64 de 'pdf_document' invalido.") from exc
+        if len(decoded) == 0:
+            raise ValueError("Conteudo de 'pdf_document' vazio.")
+        if len(decoded) > PDF_DOCUMENT_EMBED_MAX_BYTES:
+            max_mb = max(1, PDF_DOCUMENT_EMBED_MAX_BYTES // (1024 * 1024))
+            raise ValueError(
+                f"Documento embutido no projeto excede o limite de {max_mb} MB."
+            )
+        clean_b64 = base64.b64encode(decoded).decode("ascii")
+
+    out: dict[str, Any] = {
+        "name": safe_name,
+        "path": doc_path,
+        "is_pdf": is_pdf,
+        "page_count": page_count,
+    }
+    if clean_b64 is not None:
+        out["data_b64"] = clean_b64
+    return out
+
+
 def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
     """Valida e normaliza um dicionario de estado de projeto .hwpy."""
     if not isinstance(state, dict):
@@ -698,6 +933,13 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
     profile = str(profile_raw).strip() if profile_raw is not None else ""
     if profile and Path(profile.replace("\\", "/")).name.lower() == "demo_profile":
         profile = "demo"
+
+    mode_raw = state.get("mode", DEFAULT_PROJECT_STATE["mode"])
+    mode = str(mode_raw or "continuous").strip().lower()
+    if mode not in PROJECT_MODES:
+        raise ValueError(
+            f"Modo de projeto invalido: {mode_raw!r}. Use: {', '.join(PROJECT_MODES)}."
+        )
 
     return {
         "schema_version": PROJECT_SCHEMA_VERSION,
@@ -738,6 +980,9 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
         ),
         "seed": seed,
         "figures": _normalizar_figuras(state.get("figures")),
+        "mode": mode,
+        "regions": normalizar_regioes(state.get("regions")),
+        "pdf_document": _normalizar_pdf_document(state.get("pdf_document")),
     }
 
 

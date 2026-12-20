@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
 import json
 import math
 import random
@@ -16,6 +18,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 from reportlab.lib.pagesizes import A4
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen.canvas import Canvas
 
 from handwrite.latex import (
@@ -54,6 +57,7 @@ from handwrite.markup import (
     validate_figure_id,
 )
 from handwrite.paper import (
+    DOCUMENT_EXPORT_DPI,
     ESCALA_PAUTA_REF,
     MARGIN_BOTTOM_PX,
     MARGIN_LEFT_PX,
@@ -63,7 +67,11 @@ from handwrite.paper import (
     PAGE_W_PX,
     _carregar_fundo_personalizado,
     _criar_pagina_a4,
+    detectar_pautas_regiao,
+    inspecionar_documento_paginas,
+    rasterizar_pagina_documento,
 )
+from handwrite.projects import normalizar_regioes
 from handwrite.scanner import _finalizar_pagina_escaneada
 
 ALPHA_GAIN_LUT = [
@@ -2208,6 +2216,66 @@ def _resolver_caminhos_saida(
     return pdf_path, pngs
 
 
+def _derivar_subseed(seed: int, *parts: Any) -> int:
+    """Deriva sub-seed deterministica estavel entre processos e plataformas."""
+    hasher = hashlib.blake2b(digest_size=8)
+    hasher.update(str(int(seed)).encode("utf-8"))
+    for part in parts:
+        hasher.update(b"|")
+        hasher.update(str(part).encode("utf-8"))
+    return int.from_bytes(hasher.digest(), byteorder="big", signed=False)
+
+
+def _compor_regiao_rgba_em_pagina(
+    destino: Image.Image,
+    regiao_rgba: Image.Image,
+    x0: int,
+    y0: int,
+    *,
+    modo_escaneado: bool = False,
+) -> None:
+    """Compoe camada RGBA de regiao estritamente dentro de [x0:x1, y0:y1]."""
+    dw, dh = destino.size
+    rw, rh = regiao_rgba.size
+    if x0 >= dw or y0 >= dh or rw <= 0 or rh <= 0:
+        return
+    x1 = min(dw, x0 + rw)
+    y1 = min(dh, y0 + rh)
+    if x1 <= x0 or y1 <= y0:
+        return
+
+    src_crop = regiao_rgba.crop((0, 0, x1 - x0, y1 - y0))
+    src_arr = np.asarray(src_crop, dtype=np.float32) / 255.0
+    if src_crop is not regiao_rgba:
+        src_crop.close()
+    src_rgb = src_arr[:, :, :3]
+    src_a = src_arr[:, :, 3:4]
+
+    bg_crop = destino.crop((x0, y0, x1, y1))
+    if modo_escaneado:
+        bg_arr = np.asarray(bg_crop.convert("RGBA"), dtype=np.float32) / 255.0
+        bg_rgb = bg_arr[:, :, :3]
+        bg_a = bg_arr[:, :, 3:4]
+        abs_bg = bg_a * (1.0 - bg_rgb)
+        abs_src = src_a * (1.0 - src_rgb)
+        transmittance = (1.0 - abs_bg) * (1.0 - abs_src)
+        abs_out = np.clip(1.0 - transmittance, 0.0, 1.0)
+        out_a = abs_out.max(axis=2, keepdims=True)
+        safe_a = np.where(out_a > 1e-6, out_a, 1.0)
+        out_rgb = np.where(out_a > 1e-6, 1.0 - (abs_out / safe_a), 1.0)
+        out_rgba = np.concatenate(
+            [np.clip(out_rgb, 0.0, 1.0), np.clip(out_a, 0.0, 1.0)], axis=2
+        )
+        out_u8 = np.clip(np.rint(out_rgba * 255.0), 0, 255).astype(np.uint8)
+        destino.paste(Image.fromarray(out_u8, mode="RGBA"), (x0, y0))
+    else:
+        bg_rgb = np.asarray(bg_crop.convert("RGB"), dtype=np.float32) / 255.0
+        out_rgb = bg_rgb * (1.0 - src_a * (1.0 - src_rgb))
+        out_u8 = np.clip(np.rint(out_rgb * 255.0), 0, 255).astype(np.uint8)
+        destino.paste(Image.fromarray(out_u8, mode="RGB"), (x0, y0))
+    bg_crop.close()
+
+
 def renderizar_paginas(
     texto: str | list[tuple[str, str]] = "",
     glifos_dir: str | Path = "glifos",
@@ -2231,6 +2299,62 @@ def renderizar_paginas(
     pasta_imagens: str | Path | None = None,
 ) -> tuple[list[Image.Image], list[str]]:
     """Renderiza texto em memoria para uma lista de paginas PIL RGBA."""
+    return _renderizar_paginas_core(
+        texto=texto,
+        glifos_dir=glifos_dir,
+        pauta=pauta,
+        cor=cor,
+        escala=escala,
+        espacamento=espacamento,
+        seed=seed,
+        max_paginas=max_paginas,
+        segmentos=segmentos,
+        latex=latex,
+        ritmo_humano=ritmo_humano,
+        modo_escaneado=modo_escaneado,
+        centralizar_equacoes=centralizar_equacoes,
+        pauta_mm=pauta_mm,
+        fundo_personalizado=fundo_personalizado,
+        pular_primeira_linha=pular_primeira_linha,
+        info_out=info_out,
+        micro_variacao=micro_variacao,
+        figuras=figuras,
+        pasta_imagens=pasta_imagens,
+    )
+
+
+def _renderizar_paginas_core(
+    texto: str | list[tuple[str, str]] = "",
+    glifos_dir: str | Path = "glifos",
+    pauta: bool = False,
+    cor: str = "#1A1A1A",
+    escala: float = 0.5,
+    espacamento: float = 1.0,
+    seed: int | None = None,
+    max_paginas: int | None = None,
+    segmentos: list[tuple[str, str]] | None = None,
+    latex: bool = True,
+    ritmo_humano: bool = True,
+    modo_escaneado: bool = False,
+    centralizar_equacoes: bool = True,
+    pauta_mm: float | None = None,
+    fundo_personalizado: str | Path | None = None,
+    pular_primeira_linha: bool = False,
+    info_out: dict[str, Any] | None = None,
+    micro_variacao: float = MICRO_VARIACAO_DEFAULT,
+    figuras: dict[str, Any] | list[dict[str, Any]] | None = None,
+    pasta_imagens: str | Path | None = None,
+    *,
+    _box_size: tuple[int, int] | None = None,
+    _box_baselines: list[float] | None = None,
+    _preloaded_glyphs: tuple[
+        dict[str, Any], dict[str, list[tuple[dict[str, Any], Image.Image]]]
+    ]
+    | None = None,
+    _transparent_canvas: bool = False,
+    _box_meta_out: dict[str, Any] | None = None,
+) -> tuple[list[Image.Image], list[str]]:
+    """Nucleo de renderizacao compartilhado entre modo continuo e caixas de regiao."""
     if escala <= 0:
         raise ValueError("A escala deve ser maior que zero.")
     if espacamento <= 0:
@@ -2240,50 +2364,93 @@ def renderizar_paginas(
     micro_eff = micro_variacao_norm if ritmo_humano else 0.0
 
     default_rgb = parse_hex_color(cor)
-    meta, cache = _carregar_glifos(Path(glifos_dir))
-
-    can_w, can_h = [int(v) for v in meta.get("canonical_size_px", [PAGE_W_PX, PAGE_H_PX])]
-    cell_height_px = float(meta.get("cell_height_px", 195.0))
-    if pauta_mm is not None:
-        if float(pauta_mm) <= 0:
-            raise ValueError("pauta_mm deve ser maior que zero.")
-        line_height_px = max(24.0, float(pauta_mm) * (can_h / 297.0))
+    if _preloaded_glyphs is not None:
+        meta, cache = _preloaded_glyphs
     else:
-        line_height_px = max(24.0, cell_height_px * 0.92 * ESCALA_PAUTA_REF)
+        meta, cache = _carregar_glifos(Path(glifos_dir))
+
+    box_mode = _box_size is not None
+    blend_transparent = bool(modo_escaneado or _transparent_canvas)
+
+    meta_can_w, meta_can_h = [
+        int(v) for v in meta.get("canonical_size_px", [PAGE_W_PX, PAGE_H_PX])
+    ]
+    cell_height_px = float(meta.get("cell_height_px", 195.0))
     glyph_line_ref_px = max(24.0, cell_height_px * 0.92 * escala)
 
     fundo_base_img: Image.Image | None = None
     baselines_custom: list[float] | None = None
-    if fundo_personalizado is not None:
-        fundo_base_img, baselines_custom, x_esq, x_dir = _carregar_fundo_personalizado(
-            Path(fundo_personalizado),
-            can_w,
-            can_h,
-            line_height_fallback=line_height_px,
-        )
-        can_w, can_h = fundo_base_img.size
-        if len(baselines_custom) >= 2:
-            step_med_custom = float(
-                statistics.median(
-                    baselines_custom[i + 1] - baselines_custom[i]
-                    for i in range(len(baselines_custom) - 1)
-                )
-            )
-            if step_med_custom >= 24.0:
-                line_height_px = step_med_custom
-        sx = can_w / float(PAGE_W_PX)
-        sy = can_h / float(PAGE_H_PX)
-        margin_left_x = float(x_esq)
-        usable_w = max(100.0, float(x_dir) - float(x_esq))
-    else:
-        sx = can_w / float(PAGE_W_PX)
-        sy = can_h / float(PAGE_H_PX)
-        margin_left_x = float(MARGIN_LEFT_PX) * sx
-        usable_w = max(100.0, float(can_w) - margin_left_x - float(MARGIN_RIGHT_PX) * sx)
 
-    dpi_scale = sx
-    margin_top_px = float(MARGIN_TOP_PX) * sy
-    margin_bottom_px = float(MARGIN_BOTTOM_PX) * sy
+    if box_mode:
+        assert _box_size is not None
+        can_w = max(1, int(_box_size[0]))
+        can_h = max(1, int(_box_size[1]))
+        if pauta_mm is not None:
+            if float(pauta_mm) <= 0:
+                raise ValueError("pauta_mm deve ser maior que zero.")
+            line_height_px = max(18.0, float(pauta_mm) * (PAGE_H_PX / 297.0))
+        else:
+            line_height_px = max(20.0, cell_height_px * 0.92 * escala)
+
+        if _box_baselines:
+            baselines_custom = [float(y) for y in _box_baselines]
+            if len(baselines_custom) >= 2:
+                step_med_box = float(
+                    statistics.median(
+                        baselines_custom[i + 1] - baselines_custom[i]
+                        for i in range(len(baselines_custom) - 1)
+                    )
+                )
+                if step_med_box >= 16.0:
+                    line_height_px = step_med_box
+
+        pad_x = min(14.0, can_w * 0.04)
+        pad_top = min(8.0, can_h * 0.04)
+        pad_bottom = min(6.0, can_h * 0.03)
+        margin_left_x = pad_x
+        usable_w = max(24.0, float(can_w) - 2.0 * pad_x)
+        margin_top_px = pad_top
+        margin_bottom_px = pad_bottom
+        dpi_scale = 1.0
+    else:
+        can_w, can_h = meta_can_w, meta_can_h
+        if pauta_mm is not None:
+            if float(pauta_mm) <= 0:
+                raise ValueError("pauta_mm deve ser maior que zero.")
+            line_height_px = max(24.0, float(pauta_mm) * (can_h / 297.0))
+        else:
+            line_height_px = max(24.0, cell_height_px * 0.92 * ESCALA_PAUTA_REF)
+
+        if fundo_personalizado is not None:
+            fundo_base_img, baselines_custom, x_esq, x_dir = _carregar_fundo_personalizado(
+                Path(fundo_personalizado),
+                can_w,
+                can_h,
+                line_height_fallback=line_height_px,
+            )
+            can_w, can_h = fundo_base_img.size
+            if len(baselines_custom) >= 2:
+                step_med_custom = float(
+                    statistics.median(
+                        baselines_custom[i + 1] - baselines_custom[i]
+                        for i in range(len(baselines_custom) - 1)
+                    )
+                )
+                if step_med_custom >= 24.0:
+                    line_height_px = step_med_custom
+            sx = can_w / float(PAGE_W_PX)
+            sy = can_h / float(PAGE_H_PX)
+            margin_left_x = float(x_esq)
+            usable_w = max(100.0, float(x_dir) - float(x_esq))
+        else:
+            sx = can_w / float(PAGE_W_PX)
+            sy = can_h / float(PAGE_H_PX)
+            margin_left_x = float(MARGIN_LEFT_PX) * sx
+            usable_w = max(100.0, float(can_w) - margin_left_x - float(MARGIN_RIGHT_PX) * sx)
+
+        dpi_scale = sx
+        margin_top_px = float(MARGIN_TOP_PX) * sy
+        margin_bottom_px = float(MARGIN_BOTTOM_PX) * sy
 
     larguras_todas = [
         item["largura"]
@@ -2304,12 +2471,13 @@ def renderizar_paginas(
     first_baseline_y = (
         baselines_custom[0]
         if baselines_custom
-        else margin_top_px + line_height_px * 0.72
+        else margin_top_px + line_height_px * (0.78 if box_mode else 0.72)
     )
     start_linha_idx = (
         1
         if (
-            pular_primeira_linha
+            not box_mode
+            and pular_primeira_linha
             and baselines_custom is not None
             and len(baselines_custom) > 1
         )
@@ -2318,7 +2486,8 @@ def renderizar_paginas(
     start_baseline_y = (
         first_baseline_y + line_height_px
         if (
-            pular_primeira_linha
+            not box_mode
+            and pular_primeira_linha
             and (first_baseline_y + line_height_px) <= (can_h - margin_bottom_px)
         )
         else first_baseline_y
@@ -3179,7 +3348,7 @@ def renderizar_paginas(
             )
 
     def _nova_pagina() -> Image.Image:
-        if modo_escaneado:
+        if blend_transparent:
             return Image.new("RGBA", (can_w, can_h), (0, 0, 0, 0))
         if fundo_base_img is not None:
             return fundo_base_img.convert("RGBA")
@@ -3189,6 +3358,44 @@ def renderizar_paginas(
     baseline_y = start_baseline_y
     linha_idx = start_linha_idx
     margem_drift = rng.uniform(-3.0, 3.0) * dpi_scale if ritmo_humano else 0.0
+    box_overflow = False
+    box_max_y_ink = 0.0
+    box_max_x_ink = 0.0
+
+    def _baseline_em_idx(idx_b: int) -> float:
+        assert baselines_custom is not None
+        if idx_b < len(baselines_custom):
+            return baselines_custom[idx_b]
+        extra = idx_b - (len(baselines_custom) - 1)
+        return baselines_custom[-1] + extra * line_height_px
+
+    def _registrar_extents_linha(
+        linha_meta_ext: list[
+            tuple[RenderItem, float, float, list[tuple[Image.Image, float, float]]]
+        ],
+        ref_y_ext: float,
+        line_max_y_ext: float,
+        *,
+        is_non_empty: bool,
+    ) -> None:
+        nonlocal box_overflow, box_max_y_ink, box_max_x_ink
+        if not box_mode or not is_non_empty:
+            return
+        max_x_line = 0.0
+        max_y_line = ref_y_ext + line_max_y_ext
+        for _, gx_e, adv_e, i_ops_e in linha_meta_ext:
+            max_x_line = max(max_x_line, gx_e + adv_e)
+            for im_op_e, rx_e, ry_e in i_ops_e:
+                max_x_line = max(max_x_line, gx_e + rx_e + im_op_e.width)
+                max_y_line = max(max_y_line, ref_y_ext + ry_e + im_op_e.height)
+        box_max_y_ink = max(box_max_y_ink, max_y_line)
+        box_max_x_ink = max(box_max_x_ink, max_x_line)
+        if (
+            ref_y_ext > float(can_h)
+            or max_y_line > float(can_h) + 1.0
+            or max_x_line > float(can_w) + 16.0
+        ):
+            box_overflow = True
 
     def _iniciar_nova_pagina() -> bool:
         nonlocal baseline_y, linha_idx, margem_drift
@@ -3357,7 +3564,7 @@ def renderizar_paginas(
                 alpha_u8,
                 int(round(hx0 + h_ox)),
                 int(round(ref_origin_y_val + onda_mid + band_top + h_oy)),
-                modo_escaneado=modo_escaneado,
+                modo_escaneado=blend_transparent,
             )
 
         # Camada 2: Glifos manuscritos
@@ -3502,9 +3709,13 @@ def renderizar_paginas(
                 if baselines_custom is not None:
                     at_top = linha_idx <= start_linha_idx
                     cur_base = (
-                        baselines_custom[min(linha_idx, len(baselines_custom) - 1)]
-                        if baselines_custom
-                        else start_baseline_y
+                        _baseline_em_idx(linha_idx)
+                        if (box_mode and baselines_custom)
+                        else (
+                            baselines_custom[min(linha_idx, len(baselines_custom) - 1)]
+                            if baselines_custom
+                            else start_baseline_y
+                        )
                     )
                 else:
                     at_top = baseline_y <= start_baseline_y + 1e-3
@@ -3512,7 +3723,7 @@ def renderizar_paginas(
 
                 fig_top = cur_base - line_height_px * 0.75
                 available_h = page_bottom_limit - fig_top - caption_reserve
-                if not at_top and fig_h > available_h:
+                if not box_mode and not at_top and fig_h > available_h:
                     if not _iniciar_nova_pagina():
                         break
                     cur_base = (
@@ -3538,8 +3749,13 @@ def renderizar_paginas(
                         255,
                         dest_x,
                         dest_y,
-                        modo_escaneado=modo_escaneado,
+                        modo_escaneado=blend_transparent,
                     )
+                    if box_mode:
+                        box_max_y_ink = max(box_max_y_ink, float(dest_y + fig_h))
+                        box_max_x_ink = max(box_max_x_ink, float(dest_x + fig_w))
+                        if float(dest_y + fig_h) > float(can_h) + 1.0:
+                            box_overflow = True
                 finally:
                     if fig_resized is not prep_fig:
                         fig_resized.close()
@@ -3591,7 +3807,9 @@ def renderizar_paginas(
 
         eh_bloco = tipo_linha == "equation"
         linha = conteudo_linha
-        if baselines_custom is not None:
+        if box_mode:
+            precisa_quebra = False
+        elif baselines_custom is not None:
             precisa_quebra = (
                 linha_idx > start_linha_idx
                 and (
@@ -3614,25 +3832,70 @@ def renderizar_paginas(
         if not _contem_latex_nivel3(linha):
             pagina_atual = paginas[-1]
             if baselines_custom is not None:
-                idx_base = min(linha_idx, len(baselines_custom) - 1)
-                base_atual = baselines_custom[idx_base]
-                if eh_bloco:
+                if box_mode:
+                    base_atual = _baseline_em_idx(linha_idx)
                     gap_bloco = (
-                        baselines_custom[idx_base + 1] - base_atual
-                        if (idx_base + 1 < len(baselines_custom))
+                        (baselines_custom[linha_idx + 1] - base_atual)
+                        if (eh_bloco and (linha_idx + 1 < len(baselines_custom)))
                         else line_height_px
                     )
-                    ref_origin_y = base_atual + 0.54 * gap_bloco
+                    ref_origin_y = (
+                        base_atual + 0.54 * gap_bloco if eh_bloco else base_atual
+                    )
                 else:
-                    ref_origin_y = base_atual
+                    idx_base = min(linha_idx, len(baselines_custom) - 1)
+                    base_atual = baselines_custom[idx_base]
+                    if eh_bloco:
+                        gap_bloco = (
+                            baselines_custom[idx_base + 1] - base_atual
+                            if (idx_base + 1 < len(baselines_custom))
+                            else line_height_px
+                        )
+                        ref_origin_y = base_atual + 0.54 * gap_bloco
+                    else:
+                        ref_origin_y = base_atual
             else:
                 ref_origin_y = (
                     baseline_y + 0.54 * line_height_px if eh_bloco else baseline_y
                 )
 
-            _desenhar_linha_com_estilos(
-                pagina_atual, linha, eh_bloco, ref_origin_y, escala
-            )
+            if box_mode:
+                (
+                    linha_meta_box,
+                    wave_amp_box,
+                    wave_phase_box,
+                    wave_freq_box,
+                    l_min_y_box,
+                    l_max_y_box,
+                    _,
+                ) = _preparar_linha_com_estilos(linha, eh_bloco, escala)
+                has_content_box = any(not _item_is_blank_space(t) for t, _, _, _ in linha_meta_box)
+                if (
+                    has_content_box
+                    and baselines_custom is None
+                    and baseline_y <= start_baseline_y + 1e-3
+                    and (ref_origin_y + l_min_y_box) < margin_top_px
+                ):
+                    ref_origin_y = max(ref_origin_y, margin_top_px - l_min_y_box)
+                _compor_linha_preparada(
+                    pagina_atual,
+                    linha_meta_box,
+                    wave_amp_box,
+                    wave_phase_box,
+                    wave_freq_box,
+                    ref_origin_y,
+                    escala,
+                )
+                _registrar_extents_linha(
+                    linha_meta_box,
+                    ref_origin_y,
+                    l_max_y_box,
+                    is_non_empty=has_content_box,
+                )
+            else:
+                _desenhar_linha_com_estilos(
+                    pagina_atual, linha, eh_bloco, ref_origin_y, escala
+                )
 
             if baselines_custom is not None:
                 linha_idx += 2 if eh_bloco else 1
@@ -3659,14 +3922,22 @@ def renderizar_paginas(
         ) -> tuple[float, float, bool]:
             if baselines_custom is not None:
                 at_top_l = cur_linha_idx <= start_linha_idx
-                idx_b = min(cur_linha_idx, len(baselines_custom) - 1)
-                cur_b = baselines_custom[idx_b] if baselines_custom else start_baseline_y
-                if is_bloco:
+                if box_mode:
+                    cur_b = _baseline_em_idx(cur_linha_idx) if baselines_custom else start_baseline_y
+                    gap_b = (
+                        (baselines_custom[cur_linha_idx + 1] - cur_b)
+                        if (cur_linha_idx + 1 < len(baselines_custom))
+                        else line_height_px
+                    )
+                else:
+                    idx_b = min(cur_linha_idx, len(baselines_custom) - 1)
+                    cur_b = baselines_custom[idx_b] if baselines_custom else start_baseline_y
                     gap_b = (
                         baselines_custom[idx_b + 1] - cur_b
                         if (idx_b + 1 < len(baselines_custom))
                         else line_height_px
                     )
+                if is_bloco:
                     def_ref = cur_b + 0.54 * gap_b
                 else:
                     def_ref = cur_b
@@ -3674,7 +3945,7 @@ def renderizar_paginas(
                 at_top_l = cur_baseline_y <= start_baseline_y + 1e-3
                 cur_b = cur_baseline_y
                 def_ref = (cur_baseline_y + 0.54 * line_height_px) if is_bloco else cur_baseline_y
-            cur_top_limit = cur_b - 0.72 * line_height_px
+            cur_top_limit = margin_top_px if (box_mode and at_top_l) else (cur_b - 0.72 * line_height_px)
             ref_y_l = max(def_ref, cur_top_limit - min_y_val)
             return ref_y_l, cur_b, at_top_l
 
@@ -3682,7 +3953,7 @@ def renderizar_paginas(
         ref_origin_y, _cur_b_l3, at_top_l3 = _calc_ref_y_l3()
         block_bottom_y = ref_origin_y + l3_max_y
 
-        if not at_top_l3 and block_bottom_y > page_bottom_l3:
+        if not box_mode and not at_top_l3 and block_bottom_y > page_bottom_l3:
             if not _iniciar_nova_pagina():
                 break
             ref_origin_y, _cur_b_l3, _ = _calc_ref_y_l3(linha_idx, baseline_y)
@@ -3697,18 +3968,34 @@ def renderizar_paginas(
             ref_origin_y,
             escala,
         )
+        if box_mode:
+            has_content_l3 = any(not _item_is_blank_space(t) for t, _, _, _ in linha_meta_l3)
+            _registrar_extents_linha(
+                linha_meta_l3,
+                ref_origin_y,
+                l3_max_y,
+                is_non_empty=has_content_l3,
+            )
 
         pad_after_l3 = max(6.0 * dpi_scale, line_height_px * 0.25)
         target_next_y_l3 = block_bottom_y + pad_after_l3
         min_step_l3 = 2 if eh_bloco else 1
         if baselines_custom is not None:
             linha_idx += min_step_l3
-            while (
-                linha_idx < len(baselines_custom)
-                and baselines_custom[linha_idx] - 0.72 * line_height_px
-                < target_next_y_l3
-            ):
-                linha_idx += 1
+            if box_mode:
+                while (
+                    linha_idx < len(baselines_custom)
+                    and baselines_custom[linha_idx] - 0.72 * line_height_px
+                    < target_next_y_l3
+                ):
+                    linha_idx += 1
+            else:
+                while (
+                    linha_idx < len(baselines_custom)
+                    and baselines_custom[linha_idx] - 0.72 * line_height_px
+                    < target_next_y_l3
+                ):
+                    linha_idx += 1
         else:
             baseline_y += min_step_l3 * line_height_px
             while baseline_y - 0.72 * line_height_px < target_next_y_l3:
@@ -3717,7 +4004,12 @@ def renderizar_paginas(
     if info_out is not None:
         info_out.setdefault("truncated", False)
 
-    if modo_escaneado:
+    if _box_meta_out is not None:
+        _box_meta_out["overflow"] = bool(box_overflow)
+        _box_meta_out["max_y_px"] = float(box_max_y_ink)
+        _box_meta_out["max_x_px"] = float(box_max_x_ink)
+
+    if modo_escaneado and not box_mode:
         for i in range(len(paginas)):
             camada_tinta = paginas[i]
             paginas[i] = _finalizar_pagina_escaneada(
@@ -3733,6 +4025,261 @@ def renderizar_paginas(
             camada_tinta.close()
 
     return paginas, sorted(ausentes)
+
+
+def renderizar_lista_pdf_regioes(
+    documento: str | Path | bytes,
+    regioes: list[dict[str, Any]],
+    dir_glifos: str | Path = "glifos",
+    *,
+    cor_hex: str = "#141414",
+    escala: float = 0.68,
+    espacamento: float = 0.85,
+    ritmo_humano: bool = True,
+    micro_variacao: float = MICRO_VARIACAO_DEFAULT,
+    usar_latex: bool = True,
+    modo_escaneado: bool = False,
+    centralizar_equacoes: bool = True,
+    seed: int | None = None,
+    figuras: dict[str, Any] | list[dict[str, Any]] | None = None,
+    pasta_imagens: str | Path | None = None,
+    dpi: int = DOCUMENT_EXPORT_DPI,
+    page_index: int | None = None,
+    saida_pdf: str | Path | None = None,
+    filename: str | None = None,
+) -> dict[str, Any]:
+    """Renderiza regioes manuscritas sobre todas (ou uma) pagina de um PDF ou imagem."""
+    if escala <= 0:
+        raise ValueError("A escala deve ser maior que zero.")
+    if espacamento <= 0:
+        raise ValueError("O espacamento deve ser maior que zero.")
+    parse_hex_color(cor_hex)
+    micro_norm = _normalizar_micro_variacao(micro_variacao)
+    regioes_norm = normalizar_regioes(regioes)
+
+    doc_info = inspecionar_documento_paginas(documento, filename=filename)
+    page_count = int(doc_info["page_count"])
+    pages_info = doc_info["pages"]
+
+    if page_index is not None:
+        if isinstance(page_index, bool) or int(page_index) < 0 or int(page_index) >= page_count:
+            raise IndexError(
+                f"page_index {page_index} fora do intervalo (total: {page_count})."
+            )
+        target_pages = [int(page_index)]
+    else:
+        target_pages = list(range(page_count))
+
+    preloaded_glyphs = _carregar_glifos(Path(dir_glifos))
+    meta_glyphs = preloaded_glyphs[0]
+    cell_height_px = float(meta_glyphs.get("cell_height_px", 195.0))
+
+    regioes_por_pagina: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    for r_idx, reg in enumerate(regioes_norm):
+        regioes_por_pagina.setdefault(int(reg["page"]), []).append((r_idx, reg))
+
+    rendered_pages: list[Image.Image] = []
+    page_sizes_pt: list[tuple[float, float]] = []
+    regions_meta: list[dict[str, Any]] = []
+    overflow_ids: list[str] = []
+    ausentes_total: set[str] = set()
+
+    for p_idx in target_pages:
+        page_rgb, w_pt, h_pt = rasterizar_pagina_documento(
+            documento,
+            page_index=p_idx,
+            dpi=dpi,
+            filename=filename,
+        )
+        page_w, page_h = page_rgb.size
+        p_meta = pages_info[p_idx]
+        page_w_300 = max(1, int(p_meta["width_px_300"]))
+        page_h_300 = max(1, int(p_meta["height_px_300"]))
+
+        camada_tinta_page = (
+            Image.new("RGBA", (page_w, page_h), (0, 0, 0, 0))
+            if modo_escaneado
+            else None
+        )
+
+        page_regions = regioes_por_pagina.get(p_idx, [])
+        for r_idx, reg in page_regions:
+            x0 = max(0, min(page_w - 1, int(round(reg["x"] * page_w))))
+            y0 = max(0, min(page_h - 1, int(round(reg["y"] * page_h))))
+            x1 = max(x0 + 1, min(page_w, int(round((reg["x"] + reg["w"]) * page_w))))
+            y1 = max(y0 + 1, min(page_h, int(round((reg["y"] + reg["h"]) * page_h))))
+            box_w = x1 - x0
+            box_h = y1 - y0
+
+            box_w_300 = max(1, int(round(reg["w"] * page_w_300)))
+            box_h_300 = max(1, int(round(reg["h"] * page_h_300)))
+
+            reg_cor = reg["cor_hex"] or cor_hex
+            reg_escala = float(reg["escala"]) if reg["escala"] is not None else float(escala)
+            reg_pauta_mm = reg["espacamento_linha_mm"]
+
+            if not reg["text"].strip():
+                regions_meta.append(
+                    {
+                        "id": reg["id"],
+                        "label": reg["label"],
+                        "page": p_idx,
+                        "overflow": False,
+                        "detected_lines": 0,
+                        "ausentes": [],
+                        "bbox_px": [x0, y0, x1, y1],
+                    }
+                )
+                continue
+
+            baselines_300: list[float] | None = None
+            detected_lines = 0
+            if reg_pauta_mm is None:
+                crop_rgb = page_rgb.crop((x0, y0, x1, y1))
+                try:
+                    lh_fb_local = max(
+                        12.0,
+                        cell_height_px * 0.92 * reg_escala * (box_h / float(box_h_300)),
+                    )
+                    linhas_locais = detectar_pautas_regiao(
+                        crop_rgb, line_height_fallback=lh_fb_local
+                    )
+                finally:
+                    crop_rgb.close()
+                if linhas_locais:
+                    scale_y_300 = box_h_300 / float(max(1, box_h))
+                    baselines_300 = [float(ly) * scale_y_300 for ly in linhas_locais]
+                    detected_lines = len(baselines_300)
+
+            reg_seed = (
+                _derivar_subseed(seed, "region", p_idx, r_idx, reg["id"])
+                if seed is not None
+                else None
+            )
+            box_meta: dict[str, Any] = {}
+            reg_pages, reg_ausentes = _renderizar_paginas_core(
+                texto=reg["text"],
+                glifos_dir=dir_glifos,
+                pauta=False,
+                cor=reg_cor,
+                escala=reg_escala,
+                espacamento=espacamento,
+                seed=reg_seed,
+                latex=usar_latex,
+                ritmo_humano=ritmo_humano,
+                modo_escaneado=False,
+                centralizar_equacoes=centralizar_equacoes,
+                pauta_mm=reg_pauta_mm,
+                micro_variacao=micro_norm,
+                figuras=figuras,
+                pasta_imagens=pasta_imagens,
+                _box_size=(box_w_300, box_h_300),
+                _box_baselines=baselines_300,
+                _preloaded_glyphs=preloaded_glyphs,
+                _transparent_canvas=True,
+                _box_meta_out=box_meta,
+            )
+
+            region_rgba = reg_pages[0]
+            try:
+                if region_rgba.size != (box_w, box_h):
+                    resized_rgba = region_rgba.resize(
+                        (box_w, box_h), resample=Image.Resampling.LANCZOS
+                    )
+                else:
+                    resized_rgba = region_rgba
+                try:
+                    if camada_tinta_page is not None:
+                        _compor_regiao_rgba_em_pagina(
+                            camada_tinta_page,
+                            resized_rgba,
+                            x0,
+                            y0,
+                            modo_escaneado=True,
+                        )
+                    else:
+                        _compor_regiao_rgba_em_pagina(
+                            page_rgb,
+                            resized_rgba,
+                            x0,
+                            y0,
+                            modo_escaneado=False,
+                        )
+                finally:
+                    if resized_rgba is not region_rgba:
+                        resized_rgba.close()
+            finally:
+                region_rgba.close()
+
+            is_overflow = bool(box_meta.get("overflow", False))
+            if is_overflow:
+                overflow_ids.append(reg["id"])
+            ausentes_total.update(reg_ausentes)
+            regions_meta.append(
+                {
+                    "id": reg["id"],
+                    "label": reg["label"],
+                    "page": p_idx,
+                    "overflow": is_overflow,
+                    "detected_lines": detected_lines,
+                    "ausentes": list(reg_ausentes),
+                    "bbox_px": [x0, y0, x1, y1],
+                }
+            )
+
+        if camada_tinta_page is not None:
+            scan_seed = (
+                _derivar_subseed(seed, "scan_page", p_idx)
+                if seed is not None
+                else None
+            )
+            scanned_rgba = _finalizar_pagina_escaneada(
+                camada_tinta_page,
+                False,
+                0.0,
+                80.0,
+                page_w,
+                page_h,
+                random.Random(scan_seed),
+                fundo_base=page_rgb,
+            )
+            camada_tinta_page.close()
+            page_rgb.close()
+            final_rgb = scanned_rgba.convert("RGB")
+            scanned_rgba.close()
+            rendered_pages.append(final_rgb)
+        else:
+            rendered_pages.append(page_rgb)
+        page_sizes_pt.append((float(w_pt), float(h_pt)))
+
+    pdf_out_str: str | None = None
+    if saida_pdf is not None:
+        pdf_out = Path(saida_pdf)
+        if pdf_out.suffix.lower() != ".pdf":
+            pdf_out = pdf_out.with_name(f"{pdf_out.name}.pdf")
+        pdf_out.parent.mkdir(parents=True, exist_ok=True)
+        pdf = Canvas(str(pdf_out), pagesize=page_sizes_pt[0] if page_sizes_pt else A4)
+        pdf.setTitle("handwrite-py - Lista preenchida por regioes")
+        for pg_img, (pg_w_pt, pg_h_pt) in zip(rendered_pages, page_sizes_pt, strict=True):
+            buf = io.BytesIO()
+            pg_img.save(buf, format="PNG")
+            buf.seek(0)
+            pdf.setPageSize((pg_w_pt, pg_h_pt))
+            pdf.drawImage(ImageReader(buf), 0, 0, width=pg_w_pt, height=pg_h_pt)
+            pdf.showPage()
+        pdf.save()
+        pdf_out_str = str(pdf_out)
+
+    return {
+        "pages": rendered_pages,
+        "page_indices": target_pages,
+        "page_count": page_count,
+        "page_sizes_pt": page_sizes_pt,
+        "regions_meta": regions_meta,
+        "overflow_ids": overflow_ids,
+        "caracteres_ausentes": sorted(ausentes_total),
+        "pdf": pdf_out_str,
+    }
 
 
 def renderizar_texto(

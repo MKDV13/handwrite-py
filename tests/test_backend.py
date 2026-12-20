@@ -469,6 +469,9 @@ def test_criar_atalho_desktop_e_icone(
 
     with Image.open(icon_png) as im_png:
         assert im_png.format == "PNG"
+        assert im_png.size == (256, 256)
+        assert im_png.mode == "RGBA"
+    assert icon_png.stat().st_size < 100_000
     with Image.open(icon_ico) as im_ico:
         assert im_ico.format == "ICO"
         assert {(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)}.issubset(

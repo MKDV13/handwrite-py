@@ -154,6 +154,46 @@ _AI_LATIN_FLATTEN_ES_DICT = {
 _AI_FLATTEN_RU_DICT = {
     "№": "#",
 }
+_AI_PUNCT_FR_DICT = {
+    "“": '"',
+    "”": '"',
+    "„": '"',
+    "‘": "'",
+    "‚": "'",
+    "–": "-",
+    "—": "-",
+    "−": "-",
+    "…": "...",
+    "\u00a0": " ",
+    "\u202f": " ",
+}
+_AI_LATIN_FLATTEN_FR_DICT = {
+    "á": "a",
+    "ã": "a",
+    "ä": "a",
+    "Á": "A",
+    "Ã": "A",
+    "Ä": "A",
+    "í": "i",
+    "ì": "i",
+    "Í": "I",
+    "Ì": "I",
+    "ó": "o",
+    "ò": "o",
+    "õ": "o",
+    "ö": "o",
+    "Ó": "O",
+    "Ò": "O",
+    "Õ": "O",
+    "Ö": "O",
+    "ú": "u",
+    "Ú": "U",
+    "ñ": "n",
+    "Ñ": "N",
+    "ª": "a",
+    "º": "o",
+    "№": "No.",
+}
 
 _AI_CHAR_MAP_LATEX_DICT = {
     **_AI_PUNCT_LATEX_DICT,
@@ -183,6 +223,10 @@ _AI_CHAR_MAPS_BY_LANG: dict[tuple[str, bool], dict[int, str]] = {
     ("ru", False): str.maketrans(
         {**_AI_PUNCT_LATEX_DICT, **_AI_FLATTEN_RU_DICT, "×": "x", "·": "."}
     ),
+    ("fr", True): str.maketrans({**_AI_PUNCT_FR_DICT, **_AI_LATIN_FLATTEN_FR_DICT}),
+    ("fr", False): str.maketrans(
+        {**_AI_PUNCT_FR_DICT, **_AI_LATIN_FLATTEN_FR_DICT, "×": "x", "·": "."}
+    ),
 }
 
 
@@ -193,6 +237,8 @@ def _normalizar_idioma_limpeza(idioma: str | None) -> str:
         return "es"
     if low.startswith("ru"):
         return "ru"
+    if low.startswith("fr"):
+        return "fr"
     if low.startswith("en"):
         return "en"
     return "pt"

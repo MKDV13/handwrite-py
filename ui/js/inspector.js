@@ -84,6 +84,7 @@ export function createInspector({
     setCoverageCard(elements.covEnStats, elements.covEnBar, cob.en);
     setCoverageCard(elements.covEsStats, elements.covEsBar, cob.es);
     setCoverageCard(elements.covRuStats, elements.covRuBar, cob.ru);
+    setCoverageCard(elements.covFrStats, elements.covFrBar, cob.fr);
     setCoverageCard(elements.covMathStats, elements.covMathBar, cob.math || cob.matematica);
 
     elements.readonlyBadge.classList.toggle("is-hidden", !currentData?.readonly);
@@ -110,6 +111,7 @@ export function createInspector({
       ...(ausentes.en || []),
       ...(ausentes.es || []),
       ...(ausentes.ru || []),
+      ...(ausentes.fr || []),
       ...(ausentes.math || ausentes.matematica || []),
     ];
     const seen = new Set();

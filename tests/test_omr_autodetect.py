@@ -147,7 +147,7 @@ def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
     assert match is not None
     raw_obj = match.group(1)
     normalized = re.sub(
-        r'^(\s*)(en|es|ru)\s*:\s*\{',
+        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
         r'\1"\2": {',
         raw_obj,
         flags=re.MULTILINE,
@@ -417,7 +417,7 @@ def test_import_scan_automatico_erros_sem_corromper_perfil(tmp_path: Path) -> No
 
 def test_i18n_omr_autodetect_paridade_e_ui_html() -> None:
     dicts = _extract_i18n_dictionaries(ROOT_DIR / "ui" / "js" / "i18n.js")
-    langs = ("pt-BR", "en", "es", "ru")
+    langs = ("pt-BR", "en", "es", "ru", "fr")
     assert set(dicts.keys()) == set(langs)
 
     new_keys = (

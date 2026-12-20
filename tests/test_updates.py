@@ -59,7 +59,7 @@ def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
 
     # Normaliza chaves sem aspas (en:, es:, ru:) e virgulas finais para JSON valido
     normalized = re.sub(
-        r'^(\s*)(en|es|ru)\s*:\s*\{',
+        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
         r'\1"\2": {',
         raw_obj,
         flags=re.MULTILINE,
@@ -236,7 +236,7 @@ def test_open_release_page_validates_url(tmp_path: Path) -> None:
 
 def test_i18n_update_keys_parity() -> None:
     dicts = _extract_i18n_dictionaries(ROOT_DIR / "ui" / "js" / "i18n.js")
-    expected_langs = ("pt-BR", "en", "es", "ru")
+    expected_langs = ("pt-BR", "en", "es", "ru", "fr")
     assert set(dicts.keys()) == set(expected_langs)
 
     update_keys = (

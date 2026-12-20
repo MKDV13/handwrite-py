@@ -219,7 +219,7 @@ export function createSheets({
   // Bloco 1: Gerar Folha-Guia
   elements.guideTypeSelect.addEventListener("change", () => {
     const tipo = elements.guideTypeSelect.value || "pt";
-    if (["pt", "en", "es", "ru"].includes(tipo)) {
+    if (["pt", "en", "es", "ru", "fr"].includes(tipo)) {
       onGuideLanguageChange?.(tipo);
     }
   });

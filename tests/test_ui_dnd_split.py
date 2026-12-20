@@ -41,7 +41,7 @@ def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
     raw_obj = match.group(1)
 
     normalized = re.sub(
-        r'^(\s*)(en|es|ru)\s*:\s*\{',
+        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
         r'\1"\2": {',
         raw_obj,
         flags=re.MULTILINE,
@@ -290,7 +290,7 @@ def test_validate_dropped_paths_and_native_event(tmp_path: Path) -> None:
 
 def test_i18n_split_and_dnd_keys_parity_and_html_elements() -> None:
     dicts = _extract_i18n_dictionaries(ROOT_DIR / "ui" / "js" / "i18n.js")
-    expected_langs = ("pt-BR", "en", "es", "ru")
+    expected_langs = ("pt-BR", "en", "es", "ru", "fr")
     assert set(dicts.keys()) == set(expected_langs)
 
     required_new_keys = (

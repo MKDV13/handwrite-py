@@ -94,7 +94,7 @@ def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
     assert match is not None
     raw_obj = match.group(1)
     normalized = re.sub(
-        r'^(\s*)(en|es|ru)\s*:\s*\{',
+        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
         r'\1"\2": {',
         raw_obj,
         flags=re.MULTILINE,
@@ -531,7 +531,7 @@ def test_paridade_i18n_e_contratos_ui_nivel3() -> None:
         "write.latexAligned",
         "write.latexBoxed",
     )
-    for lang in ("pt-BR", "en", "es", "ru"):
+    for lang in ("pt-BR", "en", "es", "ru", "fr"):
         assert set(dicts[lang].keys()) == base_keys
         for k in required:
             val = dicts[lang].get(k)

@@ -32,6 +32,7 @@ from handwrite.sheets import (  # noqa: E402
     BASELINE_RATIO_CENTRO,
     CARACTERES_EN,
     CARACTERES_ES,
+    CARACTERES_FR,
     CARACTERES_MATEMATICA,
     CARACTERES_PTBR,
     CARACTERES_RU,
@@ -101,7 +102,7 @@ def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
     assert match is not None, "DICTIONARIES nao encontrado em ui/js/i18n.js"
     raw_obj = match.group(1)
     normalized = re.sub(
-        r'^(\s*)(en|es|ru)\s*:\s*\{',
+        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
         r'\1"\2": {',
         raw_obj,
         flags=re.MULTILINE,
@@ -275,6 +276,7 @@ def test_renderizacao_e2e_perfil_100_digital_e_charset_queue(tmp_path: Path) -> 
         "en": len(dict.fromkeys(CARACTERES_EN)),
         "es": len(dict.fromkeys(CARACTERES_ES)),
         "ru": len(dict.fromkeys(CARACTERES_RU)),
+        "fr": len(dict.fromkeys(CARACTERES_FR)),
         "matematica": len(dict.fromkeys(CARACTERES_MATEMATICA)),
     }
     for charset_key, expected_total in expected_totals.items():
@@ -340,7 +342,7 @@ def test_renderizacao_e2e_perfil_100_digital_e_charset_queue(tmp_path: Path) -> 
 
 def test_i18n_digital_pad_parity_e_contratos_ui() -> None:
     dicts = _extract_i18n_dictionaries(ROOT_DIR / "ui" / "js" / "i18n.js")
-    langs = ("pt-BR", "en", "es", "ru")
+    langs = ("pt-BR", "en", "es", "ru", "fr")
     assert set(dicts.keys()) == set(langs)
 
     base_keys = set(dicts["pt-BR"].keys())

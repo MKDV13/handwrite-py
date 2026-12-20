@@ -22,6 +22,7 @@ from handwrite.sheets import (  # noqa: E402, F401
     CARACTERES_ALL,
     CARACTERES_EN,
     CARACTERES_ES,
+    CARACTERES_FR,
     CARACTERES_MATEMATICA,
     CARACTERES_PT,
     CARACTERES_PTBR,

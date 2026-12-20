@@ -40,9 +40,17 @@ const EXACT_HINT_KEYS = {
   "·": "digital.hint.cdot",
   "×": "digital.hint.times",
   "\u20d7": "digital.hint.vecArrow",
+  "œ": "digital.hint.ligatureLower",
+  "æ": "digital.hint.ligatureLower",
+  "Œ": "digital.hint.ligatureUpper",
+  "Æ": "digital.hint.ligatureUpper",
+  "«": "digital.hint.guillemet",
+  "»": "digital.hint.guillemet",
+  "€": "digital.hint.euro",
+  "’": "digital.hint.apostrophe",
 };
 
-const DESCENDERS = new Set([..."gjpqyçдруфцщ"]);
+const DESCENDERS = new Set([..."gjpqyÿçдруфцщ"]);
 const DELIMITERS_2L = new Set([
   "\uE001",
   "\uE002",

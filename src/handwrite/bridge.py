@@ -77,7 +77,7 @@ PREVIEW_MAX_WIDTH_PX = 1100
 PREVIEW_JPEG_QUALITY = 88
 PREVIEW_DEFAULT_MAX_PAGES = 10
 
-SUPPORTED_UI_LANGUAGES: tuple[str, ...] = ("pt-BR", "en", "es", "ru")
+SUPPORTED_UI_LANGUAGES: tuple[str, ...] = ("pt-BR", "en", "es", "ru", "fr")
 SUPPORTED_UI_THEMES: tuple[str, ...] = ("system", "light", "dark")
 
 EDITOR_SPLIT_RATIO_DEFAULT = 0.5
@@ -201,10 +201,12 @@ def _normalize_ui_language(lang: str | None, *, strict: bool = False) -> str:
         return "es"
     if raw == "ru" or raw.startswith("ru-"):
         return "ru"
+    if raw == "fr" or raw.startswith("fr-"):
+        return "fr"
     if strict:
         raise ValueError(
             f"Idioma de interface nao suportado: {lang!r}. "
-            "Use: pt, pt-BR, en, es ou ru."
+            "Use: pt, pt-BR, en, es, ru ou fr."
         )
     return "pt-BR"
 
@@ -1043,7 +1045,7 @@ class HandwriteBridge:
             return prefs
 
     def set_language(self, language: str) -> dict[str, Any]:
-        """Persiste a preferencia de idioma da interface (pt-BR, en, es ou ru)."""
+        """Persiste a preferencia de idioma da interface (pt-BR, en, es, ru ou fr)."""
         try:
             norm = _normalize_ui_language(language, strict=True)
             self._save_ui_preferences({"language": norm})
@@ -1100,6 +1102,7 @@ class HandwriteBridge:
                         "base_dir": str(self._base_dir),
                     },
                     "language": language,
+                    "language_configured": bool(prefs.get("language")),
                     "languages": list(SUPPORTED_UI_LANGUAGES),
                     "theme": theme,
                     "seed": seed,
@@ -1482,10 +1485,12 @@ class HandwriteBridge:
             tipo_norm = str(tipo or "texto").strip().lower()
             if tipo_norm in ("pt-br", "pt_br"):
                 tipo_norm = "pt"
+            elif tipo_norm.startswith(("fr-", "fr_")):
+                tipo_norm = "fr"
 
             if tipo_norm in ("matematica", "math"):
                 pdf_nome, layout_nome = "folha_guia_matematica.pdf", "layout_matematica.json"
-            elif tipo_norm in ("pt", "en", "es", "ru", "all"):
+            elif tipo_norm in ("pt", "en", "es", "ru", "fr", "all"):
                 pdf_nome, layout_nome = f"folha_guia_{tipo_norm}.pdf", f"layout_{tipo_norm}.json"
             else:
                 pdf_nome, layout_nome = "folha_guia_texto.pdf", "layout_texto.json"

@@ -1,4 +1,4 @@
-"""Gerador de folha-guia A4 para coleta de caligrafia (PT-BR, EN, ES, RU e Matematica)."""
+"""Gerador de folha-guia A4 para coleta de caligrafia (PT-BR, EN, ES, RU, FR e Matematica)."""
 
 from __future__ import annotations
 
@@ -49,6 +49,16 @@ CARACTERES_RU = (
     "&#*@"
 )
 
+CARACTERES_FR = (
+    "abcdefghijklmnopqrstuvwxyz"
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "0123456789"
+    "àâæçéèêëîïôœùûüÿ"
+    "ÀÂÆÇÉÈÊËÎÏÔŒÙÛÜŸ"
+    ".,;:!?()-/\"'"
+    "«»€’&#*@"
+)
+
 DELIMITADORES_2L = "\uE001\uE002\uE003\uE004\uE005\uE006\uE007"
 OPERADORES_ALTOS = frozenset({"∫", "∬", "∭", "∮", "∑", "∏"})
 SIMBOLOS_ALINHAMENTO_CENTRO = OPERADORES_ALTOS | frozenset(DELIMITADORES_2L)
@@ -79,6 +89,7 @@ CARACTERES_ALL = "".join(
         + CARACTERES_EN
         + CARACTERES_ES
         + CARACTERES_RU
+        + CARACTERES_FR
         + CARACTERES_MATEMATICA
     )
 )
@@ -89,6 +100,7 @@ TIPOS_FOLHA: dict[str, str] = {
     "en": CARACTERES_EN,
     "es": CARACTERES_ES,
     "ru": CARACTERES_RU,
+    "fr": CARACTERES_FR,
     "matematica": CARACTERES_MATEMATICA,
     "math": CARACTERES_MATEMATICA,
     "all": CARACTERES_ALL,
@@ -100,9 +112,10 @@ _TITULOS_TIPO_FOLHA: dict[str, str] = {
     "en": "EN",
     "es": "ES",
     "ru": "RU",
+    "fr": "FR",
     "matematica": "Matematica/Fisica",
     "math": "Matematica/Fisica",
-    "all": "Completo (PT/EN/ES/RU + Mat)",
+    "all": "Completo (PT/EN/ES/RU/FR + Mat)",
 }
 
 _FONTES_UNICODE_CANDIDATAS = (
@@ -203,6 +216,7 @@ OMR_SHEET_TYPES: dict[int, str] = {
     4: "ru",
     5: "matematica",
     6: "all",
+    7: "fr",
 }
 _OMR_TYPE_TO_CODE: dict[str, int] = {
     "pt": 1,
@@ -215,6 +229,9 @@ _OMR_TYPE_TO_CODE: dict[str, int] = {
     "matematica": 5,
     "math": 5,
     "all": 6,
+    "fr": 7,
+    "fr-fr": 7,
+    "fr_fr": 7,
 }
 
 OMR_DATA_BITS = 12
@@ -347,6 +364,8 @@ def compute_omr_checksum(sheet_code: int, page_index: int) -> int:
 def sheet_type_to_omr_code(sheet_type: str) -> int:
     """Converte nome/alias de tipo de folha para o codigo OMR de 4 bits."""
     norm = str(sheet_type or "").strip().lower()
+    if norm.startswith(("fr-", "fr_")):
+        norm = "fr"
     if norm not in _OMR_TYPE_TO_CODE:
         raise ValueError(f"Tipo de folha sem codigo OMR suportado: {sheet_type!r}")
     return _OMR_TYPE_TO_CODE[norm]
@@ -571,6 +590,8 @@ def _normalizar_tipo_folha(tipo: str) -> str:
     norm = tipo.strip().lower()
     if norm in ("pt-br", "pt_br"):
         return "pt"
+    if norm.startswith(("fr-", "fr_")):
+        return "fr"
     return norm
 
 
@@ -731,7 +752,7 @@ def gerar_folha(
 
     usa_unicode = (
         eh_matematica
-        or tipo_norm in ("ru", "all")
+        or tipo_norm in ("ru", "fr", "all")
         or any(ord(c) > 255 or c == "\u20d7" for c in chars_unicos)
     )
     fallback_font: str | None = None
@@ -804,7 +825,7 @@ def main(argv: list[str] | None = None) -> int:
         "--tipo",
         choices=list(TIPOS_FOLHA.keys()),
         default="texto",
-        help="Conjunto de caracteres da folha: texto/pt (padrao), en, es, ru, matematica/math ou all.",
+        help="Conjunto de caracteres da folha: texto/pt (padrao), en, es, ru, fr, matematica/math ou all.",
     )
     parser.add_argument(
         "--pdf",

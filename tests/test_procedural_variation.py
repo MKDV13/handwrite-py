@@ -98,7 +98,7 @@ def _extract_i18n_dictionaries(i18n_path: Path) -> dict[str, dict[str, str]]:
     assert match is not None, "DICTIONARIES nao encontrado em ui/js/i18n.js"
     raw_obj = match.group(1)
     normalized = re.sub(
-        r'^(\s*)(en|es|ru)\s*:\s*\{',
+        r'^(\s*)(en|es|ru|fr)\s*:\s*\{',
         r'\1"\2": {',
         raw_obj,
         flags=re.MULTILINE,
@@ -475,7 +475,7 @@ def test_retrocompatibilidade_hwpy_bridge_cli_latex_e_i18n(tmp_path: Path) -> No
 
     # 5. Paridade i18n e elementos da UI
     dicts = _extract_i18n_dictionaries(ROOT_DIR / "ui" / "js" / "i18n.js")
-    langs = ("pt-BR", "en", "es", "ru")
+    langs = ("pt-BR", "en", "es", "ru", "fr")
     assert set(dicts.keys()) == set(langs)
     base_keys = set(dicts["pt-BR"].keys())
     for lang in langs:

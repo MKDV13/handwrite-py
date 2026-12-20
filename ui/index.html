@@ -46,6 +46,7 @@
           <button id="btn-lang-en" class="segmented-btn" type="button" data-lang="en">EN</button>
           <button id="btn-lang-es" class="segmented-btn" type="button" data-lang="es">ES</button>
           <button id="btn-lang-ru" class="segmented-btn" type="button" data-lang="ru">RU</button>
+          <button id="btn-lang-fr" class="segmented-btn" type="button" data-lang="fr">FR</button>
         </div>
 
         <select id="topbar-theme-select" class="select" aria-label="Tema" data-i18n-aria-label="topbar.themeAria">
@@ -112,6 +113,7 @@
                     <option value="en">EN</option>
                     <option value="es">ES</option>
                     <option value="ru">RU</option>
+                    <option value="fr">FR</option>
                   </select>
                   <button id="btn-clean-ai" class="btn btn-sm" type="button" data-i18n="write.cleanAi">Limpar texto de IA</button>
                 </div>
@@ -401,6 +403,16 @@
 
               <div class="coverage-card">
                 <div class="coverage-top">
+                  <span class="coverage-title" data-i18n="profiles.covFr">Francês (FR)</span>
+                  <span id="cov-fr-stats" class="coverage-stats">0 / 0 (0%)</span>
+                </div>
+                <div class="progress-track">
+                  <div id="cov-fr-bar" class="progress-fill" style="width: 0%;"></div>
+                </div>
+              </div>
+
+              <div class="coverage-card">
+                <div class="coverage-top">
                   <span class="coverage-title" data-i18n="profiles.covMath">Matemática</span>
                   <span id="cov-math-stats" class="coverage-stats">0 / 0 (0%)</span>
                 </div>
@@ -464,6 +476,7 @@
                       <option value="en" data-i18n="sheets.typeEn">Inglês (EN)</option>
                       <option value="es" data-i18n="sheets.typeEs">Espanhol (ES)</option>
                       <option value="ru" data-i18n="sheets.typeRu">Russo (RU)</option>
+                      <option value="fr" data-i18n="sheets.typeFr">Francês (FR)</option>
                       <option value="matematica" data-i18n="sheets.typeMath">Matemática e Física</option>
                     </select>
                   </div>
@@ -548,6 +561,7 @@
                       <option value="en" data-i18n="sheets.typeEn">Inglês (EN)</option>
                       <option value="es" data-i18n="sheets.typeEs">Espanhol (ES)</option>
                       <option value="ru" data-i18n="sheets.typeRu">Russo (RU)</option>
+                      <option value="fr" data-i18n="sheets.typeFr">Francês (FR)</option>
                       <option value="matematica" data-i18n="sheets.typeMath">Matemática e Física</option>
                     </select>
                   </div>
@@ -639,6 +653,7 @@
                       <option value="en">English (EN)</option>
                       <option value="es">Español (ES)</option>
                       <option value="ru">Русский (RU)</option>
+                      <option value="fr">Français (FR)</option>
                     </select>
                   </div>
 

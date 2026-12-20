@@ -1,6 +1,7 @@
 import { createDigitalCapture } from "./digital_pad.js";
 import { createEditor } from "./editor.js";
 import {
+  detectBrowserLanguage,
   getLanguage,
   normalizeLanguage,
   setLanguage,
@@ -276,7 +277,7 @@ async function initApp() {
   }
 
   function setContentLanguage(lang, explicit = true) {
-    const valid = ["pt", "en", "es", "ru"].includes(lang) ? lang : "pt";
+    const valid = ["pt", "en", "es", "ru", "fr"].includes(lang) ? lang : "pt";
     state.contentLanguage = valid;
     if (explicit) {
       state.contentLanguageExplicit = true;
@@ -287,7 +288,9 @@ async function initApp() {
   }
 
   function uiLangToContentLang(uiLang) {
-    if (uiLang === "en" || uiLang === "es" || uiLang === "ru") return uiLang;
+    if (uiLang === "en" || uiLang === "es" || uiLang === "ru" || uiLang === "fr") {
+      return uiLang;
+    }
     return "pt";
   }
 
@@ -515,6 +518,8 @@ async function initApp() {
       covEsBar: document.getElementById("cov-es-bar"),
       covRuStats: document.getElementById("cov-ru-stats"),
       covRuBar: document.getElementById("cov-ru-bar"),
+      covFrStats: document.getElementById("cov-fr-stats"),
+      covFrBar: document.getElementById("cov-fr-bar"),
       covMathStats: document.getElementById("cov-math-stats"),
       covMathBar: document.getElementById("cov-math-bar"),
       searchInput: document.getElementById("inspector-search"),
@@ -1966,8 +1971,13 @@ async function initApp() {
     localStorage.setItem(STORAGE_SEED_KEY, String(parsedSeed));
   }
 
+  const backendLang = initRes.language_configured ? initRes.language : null;
   const savedLang = normalizeLanguage(
-    initRes.language || localStorage.getItem(STORAGE_LANG_KEY) || getLanguage()
+    backendLang ||
+      localStorage.getItem(STORAGE_LANG_KEY) ||
+      detectBrowserLanguage() ||
+      initRes.language ||
+      getLanguage()
   );
   applyLanguage(savedLang, false);
   updateProjectBadge();

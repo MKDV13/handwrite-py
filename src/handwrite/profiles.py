@@ -24,6 +24,7 @@ from handwrite.sheets import (
     BASELINE_RATIO_CENTRO,
     CARACTERES_EN,
     CARACTERES_ES,
+    CARACTERES_FR,
     CARACTERES_MATEMATICA,
     CARACTERES_PTBR,
     CARACTERES_RU,
@@ -517,6 +518,7 @@ def list_glyphs(profile_dir: str | Path) -> dict[str, Any]:
         "en": list(dict.fromkeys(CARACTERES_EN)),
         "es": list(dict.fromkeys(CARACTERES_ES)),
         "ru": list(dict.fromkeys(CARACTERES_RU)),
+        "fr": list(dict.fromkeys(CARACTERES_FR)),
         "math": list(dict.fromkeys(CARACTERES_MATEMATICA)),
     }
     conjuntos_sets: dict[str, set[str]] = {
@@ -527,6 +529,7 @@ def list_glyphs(profile_dir: str | Path) -> dict[str, Any]:
         | conjuntos_sets["en"]
         | conjuntos_sets["es"]
         | conjuntos_sets["ru"]
+        | conjuntos_sets["fr"]
     )
     math_set = conjuntos_sets["math"]
 
@@ -557,6 +560,7 @@ def list_glyphs(profile_dir: str | Path) -> dict[str, Any]:
         *conjuntos_chars["en"],
         *conjuntos_chars["es"],
         *conjuntos_chars["ru"],
+        *conjuntos_chars["fr"],
         *conjuntos_chars["math"],
         *glifos_raw.keys(),
     ]:
@@ -754,9 +758,17 @@ _DIGITAL_HINT_EXACT: dict[str, str] = {
     "·": "digital.hint.cdot",
     "×": "digital.hint.times",
     "\u20d7": "digital.hint.vecArrow",
+    "œ": "digital.hint.ligatureLower",
+    "æ": "digital.hint.ligatureLower",
+    "Œ": "digital.hint.ligatureUpper",
+    "Æ": "digital.hint.ligatureUpper",
+    "«": "digital.hint.guillemet",
+    "»": "digital.hint.guillemet",
+    "€": "digital.hint.euro",
+    "’": "digital.hint.apostrophe",
 }
 
-_DIGITAL_DESCENDERS = frozenset("gjpqyçдруфцщ")
+_DIGITAL_DESCENDERS = frozenset("gjpqyÿçдруфцщ")
 _DIGITAL_MATH_SET = frozenset(CARACTERES_MATEMATICA)
 
 

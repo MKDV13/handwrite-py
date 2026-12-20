@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import hmac
+import ntpath
 import os
 import posixpath
 import re
@@ -1505,12 +1506,30 @@ function Move-FileWithRetry {
     }
 }
 
+function Clear-RelaunchEnvironment {
+    $envVars = [System.Environment]::GetEnvironmentVariables([System.EnvironmentVariableTarget]::Process)
+    $keysToRemove = New-Object System.Collections.Generic.List[string]
+    foreach ($keyObj in $envVars.Keys) {
+        $keyName = [string]$keyObj
+        if ($keyName.StartsWith('_PYI_', [System.StringComparison]::OrdinalIgnoreCase) -or
+            $keyName.Equals('_MEIPASS2', [System.StringComparison]::OrdinalIgnoreCase) -or
+            $keyName.StartsWith('HW_UPDATE_', [System.StringComparison]::OrdinalIgnoreCase)) {
+            [void]$keysToRemove.Add($keyName)
+        }
+    }
+    foreach ($keyName in $keysToRemove) {
+        [System.Environment]::SetEnvironmentVariable($keyName, $null, [System.EnvironmentVariableTarget]::Process)
+    }
+    $env:PYINSTALLER_RESET_ENVIRONMENT = '1'
+}
+
 function Start-RelaunchTarget {
     param([string]$ExePath)
     if ($relaunchFlag -eq '0') {
         return
     }
     try {
+        Clear-RelaunchEnvironment
         $workDir = [System.IO.Path]::GetDirectoryName($ExePath)
         Start-Process -FilePath $ExePath -WorkingDirectory $workDir | Out-Null
         Write-UpdateLog -Level 'INFO' -Message "Relaunched executable: $ExePath"
@@ -1680,6 +1699,69 @@ def create_apply_update_script(
     return script_path
 
 
+_PYI_ENV_PREFIX = "_PYI_"
+_PYI_MEIPASS2_VAR = "_MEIPASS2"
+_PYI_RESET_ENV_VAR = "PYINSTALLER_RESET_ENVIRONMENT"
+
+
+def _normalize_env_path_entry(raw_entry: str) -> str:
+    """Normaliza uma entrada de PATH para comparacao com sys._MEIPASS."""
+    cleaned = raw_entry.strip().strip('"').strip()
+    if not cleaned:
+        return ""
+    try:
+        if sys.platform == "win32":
+            return ntpath.normcase(ntpath.normpath(cleaned))
+        return os.path.normcase(os.path.normpath(cleaned))
+    except (TypeError, ValueError):
+        return cleaned
+
+
+def _sanitize_pyinstaller_env(source_env: dict[str, str]) -> dict[str, str]:
+    """Remove variaveis PyInstaller (_PYI_*, _MEIPASS2) e sys._MEIPASS do PATH."""
+    cleaned: dict[str, str] = {}
+    for key, val in source_env.items():
+        key_upper = key.upper()
+        if (
+            key_upper.startswith(_PYI_ENV_PREFIX)
+            or key_upper == _PYI_MEIPASS2_VAR
+            or key_upper == _PYI_RESET_ENV_VAR
+        ):
+            continue
+        cleaned[key] = val
+
+    raw_meipass = getattr(sys, "_MEIPASS", None)
+    if raw_meipass:
+        meipass_str = str(raw_meipass).strip()
+        if meipass_str:
+            targets = {_normalize_env_path_entry(meipass_str)}
+            try:
+                targets.add(_normalize_env_path_entry(str(Path(meipass_str).resolve())))
+            except OSError:
+                pass
+            targets.discard("")
+
+            if targets:
+                sep = ";" if sys.platform == "win32" else os.pathsep
+                for key in list(cleaned.keys()):
+                    if key.upper() != "PATH":
+                        continue
+                    path_val = cleaned[key]
+                    if not path_val:
+                        continue
+                    entries = path_val.split(sep)
+                    kept = [
+                        entry
+                        for entry in entries
+                        if not entry.strip()
+                        or _normalize_env_path_entry(entry) not in targets
+                    ]
+                    cleaned[key] = sep.join(kept)
+
+    cleaned[_PYI_RESET_ENV_VAR] = "1"
+    return cleaned
+
+
 def build_apply_update_env(
     *,
     target_exe: str | Path,
@@ -1705,7 +1787,8 @@ def build_apply_update_env(
         if not _SHA256_HEX_RE.match(str(expected_sha256).strip()):
             raise UpdateApplyError("invalid_sha256", "Hash SHA-256 esperado invalido.")
 
-    env = dict(os.environ if base_env is None else base_env)
+    raw_env = dict(os.environ if base_env is None else base_env)
+    env = _sanitize_pyinstaller_env(raw_env)
     updates_env = {
         "HW_UPDATE_TARGET_EXE": str(Path(target_exe).resolve()),
         "HW_UPDATE_STAGED_EXE": str(Path(staged_exe).resolve()),

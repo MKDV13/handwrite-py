@@ -1106,12 +1106,14 @@ def test_apply_update_env_script_and_detached_popen(
     assert "-File" in cmd and str(script_path) in cmd
     assert str(target_exe) not in " ".join(cmd)
 
-    expected_flags = (
-        getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-        | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-    )
+    detached_flag = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+    new_group_flag = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    no_window_flag = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    expected_flags = new_group_flag | no_window_flag
     assert kwargs["creationflags"] == expected_flags
+    assert (kwargs["creationflags"] & new_group_flag) == new_group_flag
+    assert (kwargs["creationflags"] & no_window_flag) == no_window_flag
+    assert (kwargs["creationflags"] & detached_flag) == 0
     assert kwargs["close_fds"] is True
     assert kwargs["stdin"] is subprocess.DEVNULL
     assert kwargs["stdout"] is subprocess.DEVNULL
@@ -1648,3 +1650,64 @@ def test_apply_helper_script_relaunch_strips_pyi_and_hw_update_env(
     assert not staged_exe.exists()
     assert not script_path.exists()
     assert "Relaunched executable:" in log_path.read_text(encoding="utf-8")
+
+
+def test_get_detached_creationflags_excludes_detached_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert updater.get_detached_creationflags() == 0
+
+    detached_flag = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+    new_group_flag = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    no_window_flag = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    flags = updater.get_detached_creationflags()
+    assert flags == (new_group_flag | no_window_flag)
+    assert (flags & new_group_flag) == new_group_flag
+    assert (flags & no_window_flag) == no_window_flag
+    assert (flags & detached_flag) == 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Helper PowerShell especifico do Windows")
+def test_powershell_executes_script_with_detached_creationflags_and_devnull(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+
+    script_file = tmp_path / "probe.ps1"
+    output_file = tmp_path / "probe_output.txt"
+    script_file.write_text(
+        "[System.IO.File]::WriteAllText($env:HW_TEST_PS_OUT, 'executed-ok', (New-Object System.Text.UTF8Encoding($false)))\n",
+        encoding="ascii",
+    )
+
+    ps_exe = updater.resolve_powershell_executable()
+    env = dict(os.environ)
+    env["HW_TEST_PS_OUT"] = str(output_file)
+
+    proc = subprocess.Popen(
+        [
+            ps_exe,
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(script_file),
+        ],
+        env=env,
+        creationflags=updater.get_detached_creationflags(),
+        close_fds=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    exit_code = proc.wait(timeout=30)
+
+    assert exit_code == 0
+    assert output_file.is_file()
+    assert output_file.read_text(encoding="utf-8") == "executed-ok"

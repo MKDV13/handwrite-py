@@ -46,6 +46,7 @@ from handwrite.profiles import (
     _is_readonly_profile,
     _resolve_package_root,
     atomic_write_json,
+    build_digital_capture_queue,
     clone_profile,
     create_profile,
     delete_glyph_variation,
@@ -53,6 +54,7 @@ from handwrite.profiles import (
     list_glyphs,
     list_profiles,
     resolve_writable_base_dir,
+    salvar_glifo_digital,
     update_glyph_offset,
 )
 from handwrite.projects import (
@@ -1022,6 +1024,43 @@ class HandwriteBridge:
             pdir = self._resolve_profile_dir(profile)
             res = delete_glyph_variation(pdir, char, int(index))
             return _ok(res)
+        except Exception as exc:
+            return _err(exc)
+
+    def list_digital_charset(
+        self,
+        charset: str = "pt",
+        profile: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            pdir: Path | None = None
+            if profile is not None and str(profile).strip() != "":
+                pdir = self._resolve_profile_dir(profile)
+            data = build_digital_capture_queue(charset=charset, profile_dir=pdir)
+            return _ok(data)
+        except Exception as exc:
+            return _err(exc)
+
+    def save_digital_glyph(
+        self,
+        profile: str,
+        char: str,
+        image_data_url: str,
+        baseline_ratio: float | None = None,
+    ) -> dict[str, Any]:
+        try:
+            pdir = self._resolve_profile_dir(profile)
+            png_bytes = _decode_dropped_base64(
+                image_data_url,
+                max_bytes=10 * 1024 * 1024,
+            )
+            saved = salvar_glifo_digital(
+                pdir,
+                char,
+                png_bytes,
+                baseline_ratio=baseline_ratio,
+            )
+            return _ok({"glyph": saved, "profile_dir": str(pdir)})
         except Exception as exc:
             return _err(exc)
 

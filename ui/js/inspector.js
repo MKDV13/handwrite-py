@@ -27,6 +27,7 @@ export function createInspector({
   api,
   onProfilesChanged,
   onSelectProfile,
+  onDrawGlyph,
   confirmAction,
   showToast,
 }) {
@@ -35,6 +36,7 @@ export function createInspector({
   let filterMode = "all"; // 'all' | 'missing'
   let searchQuery = "";
   let glyphsRequestId = 0;
+  let onNewProfileCreatedCallback = null;
 
   function getMissingLabel(ch) {
     return currentData?.ausentes_labels?.[ch] || SPECIAL_GLYPH_LABELS[ch] || ch;
@@ -139,14 +141,28 @@ export function createInspector({
       return;
     }
 
+    const readonly = Boolean(currentData?.readonly);
     for (const ch of filtered) {
-      const chip = document.createElement("div");
-      chip.className = "missing-chip";
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "missing-chip missing-chip-btn";
+      chip.disabled = readonly;
+      chip.title = readonly ? t("profiles.readonly") : t("profiles.drawVariation");
       const charSpan = document.createElement("span");
       charSpan.textContent = getMissingLabel(ch);
       const codeEl = document.createElement("code");
       codeEl.textContent = formatUnicode(ch);
       chip.append(charSpan, codeEl);
+      chip.addEventListener("click", () => {
+        onDrawGlyph?.({
+          profilePath: currentProfile,
+          char: ch,
+          label: getMissingLabel(ch),
+          unicode: formatUnicode(ch),
+          savedCount: 0,
+          readonly,
+        });
+      });
       elements.missingGrid.appendChild(chip);
     }
   }
@@ -187,13 +203,33 @@ export function createInspector({
       uniSpan.textContent = glyph.unicode;
       title.append(labelSpan, uniSpan);
 
+      const rightGroup = document.createElement("div");
+      rightGroup.className = "glyph-card-actions";
+
       const countSpan = document.createElement("span");
       countSpan.className = "glyph-unicode";
       countSpan.textContent = t("profiles.variationsCount", {
         count: glyph.variacoes.length,
       });
 
-      header.append(title, countSpan);
+      const drawBtn = document.createElement("button");
+      drawBtn.type = "button";
+      drawBtn.className = "btn btn-sm";
+      drawBtn.textContent = t("profiles.drawVariation");
+      drawBtn.disabled = readonly;
+      drawBtn.addEventListener("click", () => {
+        onDrawGlyph?.({
+          profilePath: currentProfile,
+          char: glyph.char,
+          label: glyph.label || glyph.char,
+          unicode: glyph.unicode,
+          savedCount: glyph.variacoes.length,
+          readonly,
+        });
+      });
+
+      rightGroup.append(countSpan, drawBtn);
+      header.append(title, rightGroup);
       card.appendChild(header);
 
       const list = document.createElement("div");
@@ -370,7 +406,8 @@ export function createInspector({
     }
   }
 
-  function openNewProfileModal() {
+  function openNewProfileModal(onCreated = null) {
+    onNewProfileCreatedCallback = typeof onCreated === "function" ? onCreated : null;
     elements.newProfileNameInput.value = "";
     elements.modalNewProfile.classList.remove("is-hidden");
     window.addEventListener("keydown", onNewProfileEscape);
@@ -378,6 +415,7 @@ export function createInspector({
   }
 
   function closeNewProfileModal() {
+    onNewProfileCreatedCallback = null;
     elements.modalNewProfile.classList.add("is-hidden");
     window.removeEventListener("keydown", onNewProfileEscape);
   }
@@ -389,6 +427,7 @@ export function createInspector({
       return;
     }
     const cloneFrom = elements.cloneSelect.value || null;
+    const callback = onNewProfileCreatedCallback;
     elements.confirmNewProfileBtn.disabled = true;
     try {
       const res = await api().create_profile(name, cloneFrom);
@@ -400,6 +439,7 @@ export function createInspector({
       showToast(t("profiles.createdToast", { name: res.profile.nome }), "success");
       await onProfilesChanged?.(res.profile.caminho);
       await loadGlyphs(res.profile.caminho);
+      callback?.(res.profile);
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
     } finally {
@@ -448,6 +488,7 @@ export function createInspector({
   return {
     setProfiles,
     loadGlyphs,
+    openNewProfileModal,
     refreshLabels: () => {
       if (currentData) render();
     },

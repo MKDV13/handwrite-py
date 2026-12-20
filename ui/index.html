@@ -370,6 +370,108 @@
         <!-- Screen 3: Folha-Guia & Scan -->
         <section id="view-sheets" class="view">
           <div class="scroll-view">
+            <!-- Captura Digital Direta (Zero Impressão) -->
+            <div id="digital-capture-panel" class="panel digital-capture-panel">
+              <div class="panel-header">
+                <div class="digital-header-title">
+                  <h2 class="panel-title" data-i18n="digital.panelTitle">Captura Digital Direta (Zero Impressão)</h2>
+                  <span class="digital-badge" data-i18n="digital.panelBadge">Sem impressora</span>
+                </div>
+                <div class="digital-progress-inline">
+                  <span id="digital-progress-stats" class="coverage-stats">0 / 0</span>
+                  <div class="progress-track digital-progress-track">
+                    <div id="digital-progress-bar" class="progress-fill" style="width: 0%;"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card-body">
+                <div class="digital-setup-bar">
+                  <div class="field-row">
+                    <label class="control-label" for="digital-profile-select" data-i18n="digital.destProfile">Perfil de destino</label>
+                    <div class="path-picker-row">
+                      <select id="digital-profile-select" class="select"></select>
+                      <button id="btn-digital-new-profile" class="btn btn-sm" type="button" data-i18n="digital.newProfileBtn">+ Novo</button>
+                    </div>
+                  </div>
+
+                  <div class="field-row">
+                    <label class="control-label" for="digital-charset-select" data-i18n="digital.charsetLabel">Conjunto</label>
+                    <select id="digital-charset-select" class="select">
+                      <option value="pt" data-i18n="sheets.typePt">Português (PT-BR)</option>
+                      <option value="en" data-i18n="sheets.typeEn">Inglês (EN)</option>
+                      <option value="es" data-i18n="sheets.typeEs">Espanhol (ES)</option>
+                      <option value="ru" data-i18n="sheets.typeRu">Russo (RU)</option>
+                      <option value="matematica" data-i18n="sheets.typeMath">Matemática e Física</option>
+                    </select>
+                  </div>
+
+                  <div class="field-row">
+                    <label class="control-label" for="digital-vars-select" data-i18n="digital.targetVarsLabel">Variações por caractere</label>
+                    <select id="digital-vars-select" class="select">
+                      <option value="1">1x</option>
+                      <option value="2" selected>2x</option>
+                      <option value="3">3x</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div id="digital-readonly-alert" class="status-box is-error is-hidden" data-i18n="digital.readonlyWarn">
+                  O perfil Demo é somente leitura. Crie ou escolha outro perfil para salvar desenhos.
+                </div>
+
+                <div class="digital-workspace">
+                  <div class="digital-target-card">
+                    <div class="digital-target-top">
+                      <span id="digital-char-position" class="glyph-unicode"></span>
+                      <span id="digital-char-vars-badge" class="digital-vars-badge">0 / 2 var. salva(s)</span>
+                    </div>
+
+                    <div class="digital-target-glyph-box">
+                      <span id="digital-target-char" class="digital-target-char">a</span>
+                    </div>
+
+                    <div class="digital-target-meta">
+                      <span id="digital-target-unicode" class="glyph-unicode">U+0061</span>
+                      <p id="digital-target-hint" class="digital-target-hint"></p>
+                    </div>
+
+                    <div class="digital-nav-row">
+                      <button id="btn-digital-prev" class="btn btn-sm" type="button" data-i18n="digital.prevBtn">Anterior</button>
+                      <button id="btn-digital-skip" class="btn btn-sm" type="button" data-i18n="digital.skipBtn">Pular</button>
+                      <button id="btn-digital-next" class="btn btn-sm" type="button" data-i18n="digital.nextBtn">Próximo</button>
+                    </div>
+                  </div>
+
+                  <div class="digital-pad-column">
+                    <div class="pad-canvas-wrap">
+                      <canvas id="digital-guide-canvas" class="pad-guide-canvas" width="480" height="480" aria-hidden="true"></canvas>
+                      <canvas id="digital-ink-canvas" class="pad-ink-canvas" width="480" height="480"></canvas>
+                    </div>
+
+                    <div class="pad-controls-bar">
+                      <label class="pad-thickness-control">
+                        <span class="toolbar-label" data-i18n="digital.thicknessLabel">Espessura</span>
+                        <input id="digital-thickness-slider" class="range" type="range" min="3" max="18" step="1" value="9" />
+                        <span id="digital-thickness-value" class="slider-value">9 px</span>
+                      </label>
+
+                      <div class="actions-row">
+                        <button id="btn-digital-undo" class="btn btn-sm" type="button" data-i18n="digital.undoBtn" disabled>Desfazer</button>
+                        <button id="btn-digital-redo" class="btn btn-sm" type="button" data-i18n="digital.redoBtn" disabled>Refazer</button>
+                        <button id="btn-digital-clear" class="btn btn-sm" type="button" data-i18n="digital.clearBtn" disabled>Limpar</button>
+                        <button id="btn-digital-save" class="btn btn-primary" type="button" data-i18n="digital.saveBtn" disabled>Salvar variação</button>
+                      </div>
+                    </div>
+
+                    <span class="digital-shortcuts-hint" data-i18n="digital.shortcutsHint">
+                      Enter salva e avança · Ctrl+Z desfaz traço · Esc limpa
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div class="sheets-grid">
               <!-- Bloco 1: Gerar Folha-Guia -->
               <div class="panel">
@@ -554,6 +656,52 @@
       <div class="modal-actions">
         <button id="btn-cancel-new-profile" class="btn" type="button" data-i18n="common.cancel">Cancelar</button>
         <button id="btn-confirm-new-profile" class="btn btn-primary" type="button" data-i18n="common.create">Criar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Pad Digital (Caractere Único) -->
+  <div id="modal-digital-pad" class="modal-backdrop is-hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-card-pad">
+      <div class="modal-pad-header">
+        <h3 id="modal-pad-title" class="modal-title">Desenhar variação</h3>
+        <span id="modal-pad-vars-badge" class="digital-vars-badge">0 var. salva(s)</span>
+      </div>
+
+      <div class="modal-pad-char-row">
+        <span id="modal-pad-char" class="modal-pad-char">a</span>
+        <div class="modal-pad-char-meta">
+          <span id="modal-pad-unicode" class="glyph-unicode">U+0061</span>
+          <p id="modal-pad-hint" class="digital-target-hint"></p>
+        </div>
+      </div>
+
+      <div class="pad-canvas-wrap pad-canvas-wrap-modal">
+        <canvas id="modal-pad-guide-canvas" class="pad-guide-canvas" width="480" height="480" aria-hidden="true"></canvas>
+        <canvas id="modal-pad-ink-canvas" class="pad-ink-canvas" width="480" height="480"></canvas>
+      </div>
+
+      <div class="pad-controls-bar">
+        <label class="pad-thickness-control">
+          <span class="toolbar-label" data-i18n="digital.thicknessLabel">Espessura</span>
+          <input id="modal-pad-thickness-slider" class="range" type="range" min="3" max="18" step="1" value="9" />
+          <span id="modal-pad-thickness-value" class="slider-value">9 px</span>
+        </label>
+
+        <div class="actions-row">
+          <button id="btn-modal-pad-undo" class="btn btn-sm" type="button" data-i18n="digital.undoBtn" disabled>Desfazer</button>
+          <button id="btn-modal-pad-redo" class="btn btn-sm" type="button" data-i18n="digital.redoBtn" disabled>Refazer</button>
+          <button id="btn-modal-pad-clear" class="btn btn-sm" type="button" data-i18n="digital.clearBtn" disabled>Limpar</button>
+        </div>
+      </div>
+
+      <span class="digital-shortcuts-hint" data-i18n="digital.modalShortcutsHint">
+        Enter salva · Ctrl+Z desfaz traço · Esc limpa / fecha
+      </span>
+
+      <div class="modal-actions">
+        <button id="btn-modal-pad-close" class="btn" type="button" data-i18n="digital.closeBtn">Fechar</button>
+        <button id="btn-modal-pad-save" class="btn btn-primary" type="button" data-i18n="digital.saveBtn" disabled>Salvar variação</button>
       </div>
     </div>
   </div>

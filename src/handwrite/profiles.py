@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -15,15 +16,24 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PIL import Image
 
 from handwrite.sheets import (
+    BASELINE_RATIO,
+    BASELINE_RATIO_CENTRO,
     CARACTERES_EN,
     CARACTERES_ES,
     CARACTERES_MATEMATICA,
     CARACTERES_PTBR,
     CARACTERES_RU,
+    DELIMITADORES_2L,
+    OPERADORES_ALTOS,
+    SIMBOLOS_ALINHAMENTO_CENTRO,
+    TIPOS_FOLHA,
+    _NOMES_FALLBACK_MATEMATICA,
     _ROTULOS_DELIMITADORES_2L,
+    _normalizar_tipo_folha,
 )
 
 _WINDOWS_RESERVED_NAMES = frozenset(
@@ -86,6 +96,31 @@ def get_profile_lock(profile_dir: str | Path) -> threading.RLock:
             lock = threading.RLock()
             _PROFILE_LOCKS[key] = lock
         return lock
+
+
+def _atomic_write_bytes(target_path: Path, data: bytes) -> None:
+    """Grava bytes de forma atomica via arquivo temporario + os.replace()."""
+    target = Path(target_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        dir=str(target.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as tmp_file:
+            tmp_file.write(data)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def atomic_write_json(target_path: Path, data: Any) -> None:
@@ -697,4 +732,301 @@ def delete_glyph_variation(
         "remaining_count": len(variacoes_restantes),
         "char_removed": char_removed,
         "variacoes": variacoes_restantes,
+    }
+
+
+_DIGITAL_HINT_EXACT: dict[str, str] = {
+    "0": "digital.hint.zero",
+    "O": "digital.hint.upperO",
+    "o": "digital.hint.lowerO",
+    "1": "digital.hint.one",
+    "I": "digital.hint.upperI",
+    "l": "digital.hint.lowerL",
+    "|": "digital.hint.pipe",
+    "'": "digital.hint.apostrophe",
+    '"': "digital.hint.quote",
+    ",": "digital.hint.comma",
+    ".": "digital.hint.period",
+    "-": "digital.hint.hyphen",
+    "ª": "digital.hint.ordFem",
+    "º": "digital.hint.ordMasc",
+    "°": "digital.hint.degree",
+    "·": "digital.hint.cdot",
+    "×": "digital.hint.times",
+    "\u20d7": "digital.hint.vecArrow",
+}
+
+_DIGITAL_DESCENDERS = frozenset("gjpqyçдруфцщ")
+_DIGITAL_MATH_SET = frozenset(CARACTERES_MATEMATICA)
+
+
+def _next_variation_index(
+    profile_dir: Path,
+    unicode_code: str,
+    itens_existentes: list[dict[str, Any]],
+) -> int:
+    """Descobre o proximo indice de variacao livre sem sobrescrever PNGs existentes."""
+    maior = -1
+    for item in itens_existentes:
+        if not isinstance(item, dict):
+            continue
+        var_val = item.get("variacao")
+        if isinstance(var_val, int) and not isinstance(var_val, bool):
+            maior = max(maior, var_val)
+        arq = item.get("arquivo")
+        if isinstance(arq, str):
+            stem = Path(arq).stem
+            if stem.isdigit():
+                maior = max(maior, int(stem))
+
+    char_dir = profile_dir / unicode_code
+    if char_dir.is_dir():
+        for png_file in char_dir.glob("*.png"):
+            if png_file.stem.isdigit():
+                maior = max(maior, int(png_file.stem))
+
+    return maior + 1
+
+
+def _digital_char_hint_key(ch: str) -> str:
+    """Retorna a chave i18n de dica de diferenciacao para um caractere."""
+    if ch in _DIGITAL_HINT_EXACT:
+        return _DIGITAL_HINT_EXACT[ch]
+    if ch in DELIMITADORES_2L:
+        return "digital.hint.delim2L"
+    if ch in OPERADORES_ALTOS:
+        return "digital.hint.tallOp"
+    if ch in _DIGITAL_DESCENDERS:
+        return "digital.hint.descender"
+    code = ord(ch)
+    if 0x0400 <= code <= 0x04FF:
+        return "digital.hint.cyrillicUpper" if ch.isupper() else "digital.hint.cyrillicLower"
+    if ch in _DIGITAL_MATH_SET and (code > 127 or ch in _NOMES_FALLBACK_MATEMATICA):
+        return "digital.hint.mathSymbol"
+    if ch.isdigit():
+        return "digital.hint.digit"
+    if ch.isupper():
+        return "digital.hint.latinUpper"
+    if ch.islower():
+        return "digital.hint.latinLower"
+    return "digital.hint.punctuation"
+
+
+def build_digital_capture_queue(
+    charset: str = "pt",
+    profile_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Monta a fila de captura digital reaproveitando os conjuntos reais de sheets.py."""
+    tipo_norm = _normalizar_tipo_folha(str(charset or "pt"))
+    if tipo_norm not in TIPOS_FOLHA:
+        tipos_validos = ", ".join(repr(k) for k in TIPOS_FOLHA)
+        raise ValueError(
+            f"Conjunto de caracteres invalido: {charset!r}. Use um de: {tipos_validos}."
+        )
+
+    chars_unicos = list(dict.fromkeys(TIPOS_FOLHA[tipo_norm]))
+    glifos_raw: dict[str, Any] = {}
+    resolved_dir: str | None = None
+    readonly_flag = False
+
+    if profile_dir is not None and str(profile_dir).strip() != "":
+        pdir = Path(profile_dir)
+        meta = _ler_metadados(pdir)
+        resolved_dir = str(pdir.resolve())
+        readonly_flag = _is_readonly_profile(pdir, meta)
+        raw = meta.get("glifos", {})
+        if isinstance(raw, dict):
+            glifos_raw = raw
+
+    items: list[dict[str, Any]] = []
+    for ch in chars_unicos:
+        vars_list = glifos_raw.get(ch, [])
+        saved_count = len(vars_list) if isinstance(vars_list, list) else 0
+        is_center = ch in SIMBOLOS_ALINHAMENTO_CENTRO
+        items.append(
+            {
+                "char": ch,
+                "label": _glyph_label(ch),
+                "unicode": f"U+{ord(ch):04X}",
+                "alinhamento": "centro" if is_center else "base",
+                "baseline_ratio": BASELINE_RATIO_CENTRO if is_center else BASELINE_RATIO,
+                "saved_count": saved_count,
+                "hint_key": _digital_char_hint_key(ch),
+                "math_name": _NOMES_FALLBACK_MATEMATICA.get(ch, ""),
+            }
+        )
+
+    return {
+        "charset": tipo_norm,
+        "total": len(items),
+        "profile_dir": resolved_dir,
+        "readonly": readonly_flag,
+        "items": items,
+    }
+
+
+def salvar_glifo_digital(
+    dir_perfil: str | Path,
+    caractere: str,
+    png_bytes: bytes,
+    baseline_ratio: float | None = None,
+) -> dict[str, Any]:
+    """Normaliza, recorta, calcula baseline_offset e salva um glifo desenhado digitalmente."""
+    if not isinstance(caractere, str) or len(caractere) != 1:
+        raise ValueError("Informe exatamente um caractere valido.")
+
+    alinhamento = "centro" if caractere in SIMBOLOS_ALINHAMENTO_CENTRO else "base"
+    if baseline_ratio is None:
+        eff_baseline_ratio = (
+            BASELINE_RATIO_CENTRO if alinhamento == "centro" else BASELINE_RATIO
+        )
+    else:
+        if (
+            isinstance(baseline_ratio, bool)
+            or not isinstance(baseline_ratio, (int, float))
+            or not math.isfinite(float(baseline_ratio))
+            or not (0.0 < float(baseline_ratio) < 1.0)
+        ):
+            raise ValueError("baseline_ratio deve ser um numero finito entre 0 e 1.")
+        eff_baseline_ratio = float(baseline_ratio)
+
+    if not isinstance(png_bytes, (bytes, bytearray, memoryview)):
+        raise ValueError("png_bytes invalido.")
+    raw_bytes = bytes(png_bytes)
+    if not raw_bytes:
+        raise ValueError("Imagem PNG vazia.")
+
+    pdir = Path(dir_perfil)
+    with get_profile_lock(pdir):
+        meta = _ler_metadados(pdir)
+        if _is_readonly_profile(pdir, meta):
+            raise PermissionError("Perfil somente-leitura nao pode ser editado.")
+
+        try:
+            with Image.open(io.BytesIO(raw_bytes)) as im:
+                rgba_src = im.convert("RGBA")
+                arr = np.asarray(rgba_src, dtype=np.uint8)
+        except (OSError, ValueError) as exc:
+            raise ValueError("Imagem PNG invalida.") from exc
+
+        if arr.ndim != 3 or arr.shape[2] != 4 or arr.shape[0] < 1 or arr.shape[1] < 1:
+            raise ValueError("Imagem RGBA invalida.")
+
+        src_h = arr.shape[0]
+        r = arr[:, :, 0].astype(np.float32)
+        g = arr[:, :, 1].astype(np.float32)
+        b = arr[:, :, 2].astype(np.float32)
+        a = arr[:, :, 3].astype(np.float32)
+        gray = 0.299 * r + 0.587 * g + 0.114 * b
+        ink_strength = (a / 255.0) * ((255.0 - gray) / 255.0)
+
+        ink_mask = ink_strength > 0.05
+        if int(np.count_nonzero(ink_mask)) < 4 or float(ink_strength.max()) < 0.12:
+            raise ValueError("Canvas vazio: desenhe o caractere antes de salvar.")
+
+        p90 = float(np.percentile(ink_strength[ink_mask], 90))
+        high = max(0.35, min(p90, 0.96))
+        low = 0.02
+        norm = np.clip((ink_strength - low) / max(1e-5, high - low), 0.0, 1.0)
+        alpha_u8 = np.clip(np.rint(np.power(norm, 0.85) * 255.0), 0, 255).astype(np.uint8)
+
+        bin_mask = alpha_u8 >= 16
+        if not np.any(bin_mask):
+            bin_mask = alpha_u8 > 0
+        ys, xs = np.nonzero(bin_mask)
+        sbx0, sbx1 = int(xs.min()), int(xs.max()) + 1
+        sby0, sby1 = int(ys.min()), int(ys.max()) + 1
+        alpha_crop = alpha_u8[sby0:sby1, sbx0:sbx1]
+
+        target_cell_h = float(meta.get("cell_height_px") or 195.0)
+        scale = target_cell_h / float(src_h)
+        crop_h, crop_w = alpha_crop.shape
+        if abs(scale - 1.0) > 1e-4:
+            new_w = max(1, int(round(crop_w * scale)))
+            new_h = max(1, int(round(crop_h * scale)))
+            orig_max = float(alpha_crop.max())
+            alpha_img = Image.fromarray(alpha_crop, mode="L").resize(
+                (new_w, new_h),
+                resample=Image.Resampling.LANCZOS,
+            )
+            alpha_scaled = np.asarray(alpha_img, dtype=np.uint8).copy()
+            scaled_max = float(alpha_scaled.max())
+            if scaled_max > 0 and scaled_max < 0.85 * orig_max:
+                gain = min(2.0, orig_max / scaled_max)
+                alpha_scaled = np.clip(
+                    np.rint(alpha_scaled.astype(np.float32) * gain), 0, 255
+                ).astype(np.uint8)
+        else:
+            alpha_scaled = alpha_crop
+            new_h, new_w = crop_h, crop_w
+
+        pad = 2
+        out_h = new_h + 2 * pad
+        out_w = new_w + 2 * pad
+        rgba_out = np.zeros((out_h, out_w, 4), dtype=np.uint8)
+        rgba_out[pad : pad + new_h, pad : pad + new_w, 3] = alpha_scaled
+
+        y_baseline_src = eff_baseline_ratio * float(src_h)
+        baseline_offset = round((y_baseline_src - float(sby0)) * scale + float(pad), 2)
+
+        unicode_code = f"U+{ord(caractere):04X}"
+        glifos_meta = meta.get("glifos")
+        if not isinstance(glifos_meta, dict):
+            glifos_meta = {}
+            meta["glifos"] = glifos_meta
+
+        existentes = glifos_meta.get(caractere)
+        if not isinstance(existentes, list):
+            existentes = []
+            glifos_meta[caractere] = existentes
+
+        var_idx = _next_variation_index(pdir, unicode_code, existentes)
+        rel_file = f"{unicode_code}/{var_idx}.png"
+        out_path = pdir / rel_file
+
+        buf = io.BytesIO()
+        Image.fromarray(rgba_out, mode="RGBA").save(buf, format="PNG")
+        _atomic_write_bytes(out_path, buf.getvalue())
+
+        novo_item: dict[str, Any] = {
+            "variacao": var_idx,
+            "unicode": unicode_code,
+            "arquivo": rel_file,
+            "largura": int(out_w),
+            "altura": int(out_h),
+            "baseline_offset": baseline_offset,
+            "alinhamento": alinhamento,
+        }
+        existentes.append(novo_item)
+        existentes.sort(key=lambda item: int(item.get("variacao", 0)))
+
+        try:
+            _salvar_metadados(pdir, meta)
+        except Exception:
+            try:
+                if out_path.is_file():
+                    out_path.unlink()
+            except OSError:
+                pass
+            raise
+
+        novo_index = next(
+            (i for i, item in enumerate(existentes) if item.get("variacao") == var_idx),
+            len(existentes) - 1,
+        )
+        preview_url = _encode_glyph_preview(out_path)
+
+    return {
+        "char": caractere,
+        "label": _glyph_label(caractere),
+        "unicode": unicode_code,
+        "index": novo_index,
+        "variacao": var_idx,
+        "arquivo": rel_file,
+        "largura": int(out_w),
+        "altura": int(out_h),
+        "baseline_offset": baseline_offset,
+        "alinhamento": alinhamento,
+        "total_variacoes_char": len(existentes),
+        "preview_data_url": preview_url,
     }

@@ -1,3 +1,4 @@
+import { createDigitalCapture } from "./digital_pad.js";
 import { createEditor } from "./editor.js";
 import {
   getLanguage,
@@ -417,6 +418,8 @@ async function initApp() {
     inspector.refreshLabels();
     sheets.setProfiles(state.profiles, state.activeProfile);
     sheets.refreshLabels();
+    digitalCapture.setProfiles(state.profiles, state.activeProfile);
+    digitalCapture.refreshLabels();
     updateVersionUI();
     updateDropOverlayHint();
   }
@@ -514,9 +517,79 @@ async function initApp() {
     confirmAction,
     showToast,
     onSelectProfile: (profilePath) => selectActiveProfile(profilePath, false),
+    onDrawGlyph: (payload) => digitalCapture.openForChar(payload),
     onProfilesChanged: async (preferredPath = null) => {
       await refreshProfiles(preferredPath);
     },
+  });
+
+  const digitalCapture = createDigitalCapture({
+    guidedEls: {
+      profileSelect: document.getElementById("digital-profile-select"),
+      newProfileBtn: document.getElementById("btn-digital-new-profile"),
+      charsetSelect: document.getElementById("digital-charset-select"),
+      varsSelect: document.getElementById("digital-vars-select"),
+      readonlyAlert: document.getElementById("digital-readonly-alert"),
+      progressStats: document.getElementById("digital-progress-stats"),
+      progressBar: document.getElementById("digital-progress-bar"),
+      charPosition: document.getElementById("digital-char-position"),
+      charVarsBadge: document.getElementById("digital-char-vars-badge"),
+      targetChar: document.getElementById("digital-target-char"),
+      targetUnicode: document.getElementById("digital-target-unicode"),
+      targetHint: document.getElementById("digital-target-hint"),
+      prevBtn: document.getElementById("btn-digital-prev"),
+      skipBtn: document.getElementById("btn-digital-skip"),
+      nextBtn: document.getElementById("btn-digital-next"),
+      guideCanvas: document.getElementById("digital-guide-canvas"),
+      inkCanvas: document.getElementById("digital-ink-canvas"),
+      thicknessSlider: document.getElementById("digital-thickness-slider"),
+      thicknessValue: document.getElementById("digital-thickness-value"),
+      undoBtn: document.getElementById("btn-digital-undo"),
+      redoBtn: document.getElementById("btn-digital-redo"),
+      clearBtn: document.getElementById("btn-digital-clear"),
+      saveBtn: document.getElementById("btn-digital-save"),
+    },
+    modalEls: {
+      backdrop: document.getElementById("modal-digital-pad"),
+      titleEl: document.getElementById("modal-pad-title"),
+      charVarsBadge: document.getElementById("modal-pad-vars-badge"),
+      targetChar: document.getElementById("modal-pad-char"),
+      targetUnicode: document.getElementById("modal-pad-unicode"),
+      targetHint: document.getElementById("modal-pad-hint"),
+      guideCanvas: document.getElementById("modal-pad-guide-canvas"),
+      inkCanvas: document.getElementById("modal-pad-ink-canvas"),
+      thicknessSlider: document.getElementById("modal-pad-thickness-slider"),
+      thicknessValue: document.getElementById("modal-pad-thickness-value"),
+      undoBtn: document.getElementById("btn-modal-pad-undo"),
+      redoBtn: document.getElementById("btn-modal-pad-redo"),
+      clearBtn: document.getElementById("btn-modal-pad-clear"),
+      closeBtn: document.getElementById("btn-modal-pad-close"),
+      saveBtn: document.getElementById("btn-modal-pad-save"),
+    },
+    api: getApi,
+    showToast,
+    onOpenNewProfile: () => {
+      inspector.openNewProfileModal((created) => {
+        if (created?.caminho) {
+          digitalCapture.setTargetProfile(created.caminho);
+        }
+      });
+    },
+    onGlyphSaved: async (profilePath) => {
+      await refreshProfiles(profilePath);
+      if (state.activeView === "profiles" || profilePath === state.activeProfile) {
+        await inspector.loadGlyphs(profilePath);
+      }
+    },
+    isOtherModalOpen: () => {
+      const newProf = document.getElementById("modal-new-profile");
+      const conf = document.getElementById("modal-confirm");
+      return (
+        Boolean(newProf && !newProf.classList.contains("is-hidden")) ||
+        Boolean(conf && !conf.classList.contains("is-hidden"))
+      );
+    },
+    isSheetsViewActive: () => state.activeView === "sheets",
   });
 
   const sheets = createSheets({
@@ -562,6 +635,7 @@ async function initApp() {
     }
     inspector.setProfiles(state.profiles, state.activeProfile);
     sheets.setProfiles(state.profiles, state.activeProfile);
+    digitalCapture.setProfiles(state.profiles, state.activeProfile);
   }
 
   function findProfileByRef(ref) {
@@ -625,6 +699,7 @@ async function initApp() {
         state.activeProfile = state.profiles[0]?.caminho || "";
       }
       syncProfileSelectors();
+  digitalCapture.reloadQueue({ jumpToIncomplete: true });
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
     }
@@ -707,6 +782,7 @@ async function initApp() {
       }
     }
     syncProfileSelectors();
+  digitalCapture.reloadQueue({ jumpToIncomplete: true });
 
     editor.setState({
       segments: projectState.segments || [],
@@ -1434,6 +1510,8 @@ async function initApp() {
     });
     if (name === "profiles" && state.activeProfile) {
       inspector.loadGlyphs(state.activeProfile);
+    } else if (name === "sheets") {
+      digitalCapture.reloadQueue();
     } else if (name === "write") {
       requestAnimationFrame(() => preview.fitToViewport());
     }
@@ -1597,6 +1675,7 @@ async function initApp() {
   chkPularPrimeiraLinha.checked = Boolean(initRes.defaults?.pular_primeira_linha);
   sheets.setBaseDir(state.baseDir);
   syncProfileSelectors();
+  digitalCapture.reloadQueue({ jumpToIncomplete: true });
 
   const savedTheme = initRes.theme || localStorage.getItem(STORAGE_THEME_KEY) || "system";
   applyTheme(savedTheme, false);

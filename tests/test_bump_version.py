@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -42,17 +43,30 @@ def run_bump(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def fixture_version(root: Path) -> str:
+    init_path = root / "src/handwrite/__init__.py"
+    match = re.search(
+        r'(?m)^__version__\s*=\s*"([^"]+)"$', init_path.read_text(encoding="utf-8")
+    )
+    assert match is not None
+    return match.group(1)
+
+
 def test_check_accepts_consistent_versions(copied_repository: Path) -> None:
     result = run_bump(copied_repository, "--check")
 
     assert result.returncode == 0, result.stderr
-    assert "1.3.3" in result.stdout
+    assert fixture_version(copied_repository) in result.stdout
 
 
 def test_check_rejects_a_divergent_version(copied_repository: Path) -> None:
+    current_version = fixture_version(copied_repository)
+    divergent_version = "0.0.0" if current_version != "0.0.0" else "0.0.1"
     settings_path = copied_repository / "ui/js/settings.js"
     settings_path.write_text(
-        settings_path.read_text(encoding="utf-8").replace("v1.3.3", "v1.3.2"),
+        settings_path.read_text(encoding="utf-8").replace(
+            f"v{current_version}", f"v{divergent_version}"
+        ),
         encoding="utf-8",
     )
 

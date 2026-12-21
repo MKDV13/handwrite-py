@@ -1186,7 +1186,7 @@ def main(argv: list[str] | None = None) -> int:
         dest="latex",
         action="store_true",
         default=True,
-        help="Interpreta comandos LaTeX Niveis 1 e 2 (padrao: ativado).",
+        help="Interpreta comandos LaTeX ate o Nivel 3 (padrao: ativado).",
     )
     parser.add_argument(
         "--sem-latex",

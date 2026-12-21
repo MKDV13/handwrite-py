@@ -62,6 +62,11 @@ DOC_PATTERNS = (
         rf"(?m)^(?P<prefix>.*├── __init__\.py\s+# [^(]*\()"
         rf"(?P<version>{VERSION_PATTERN})(?P<suffix>\).*)$"
     ),
+    re.compile(
+        rf"(?m)^(?P<prefix>.*\[MKDV13/handwrite-py\]"
+        rf"\(https://github\.com/MKDV13/handwrite-py\) \(`v)"
+        rf"(?P<version>{VERSION_PATTERN})(?P<suffix>`\)\.)$"
+    ),
 )
 DOC_PATHS = (
     Path("README.md"),

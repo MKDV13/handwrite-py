@@ -62,8 +62,8 @@ Aspectos destacados:
 | [src/handwrite/profiles.py](../src/handwrite/profiles.py) | Gestión de perfiles (creación, clonación, eliminación de variaciones, ajuste de línea base, escritura atómica y resolución de carpeta escribible) | API interna |
 | [src/handwrite/projects.py](../src/handwrite/projects.py) | Lectura/escritura de proyectos `.hwpy` (esquema `1.0`) y limpieza de texto (`limpar_texto_ia`) | API interna |
 | [scripts/gerar_demo_profile.py](../scripts/gerar_demo_profile.py) | Generador del perfil sintético de solo lectura `Demo` en `assets/demo_profile/` | Script utilitario |
-| [ui/js/digital_pad.js](../ui/js/digital_pad.js) | Captura nativa de glifos con Digital Pad |
-| [ui/js/pdf_regions.js](../ui/js/pdf_regions.js) | Edición y relleno de regiones PDF |
+| [ui/js/digital_pad.js](../ui/js/digital_pad.js) | Captura nativa de glifos con Digital Pad | Módulo UI / frontend |
+| [ui/js/pdf_regions.js](../ui/js/pdf_regions.js) | Edición y relleno de regiones PDF | Módulo UI / frontend |
 
 ### Formatos, rayados y opciones soportadas
 
@@ -102,7 +102,7 @@ python main.py
 ```
 
 > [!TIP]
-> Para probarlo al instante sin escanear ninguna hoja, mantén seleccionado el perfil de solo lectura **Demo** integrado ([assets/demo_profile/metadados.json](../assets/demo_profile/metadados.json) — **245 caracteres**, **490 variaciones** y cobertura FR del **100%**). Escribe texto o ecuaciones LaTeX en **Escribir**, haz clic en **Actualizar vista** y guarda con **Exportar PDF**.
+> Para probarlo al instante sin escanear ninguna hoja, mantén seleccionado el perfil de solo lectura **Demo** integrado ([assets/demo_profile/metadados.json](../assets/demo_profile/metadados.json) — **267 caracteres**, **534 variaciones** y cobertura del **100%** en PT-BR (104/104), EN (78/78), ES (96/96), RU (92/92), FR (114/114) y Matemáticas (69/69)). Escribe texto o ecuaciones LaTeX en **Escribir**, haz clic en **Actualizar vista** y guarda con **Exportar PDF**.
 
 ### Ejemplos rápidos por CLI
 
@@ -201,25 +201,39 @@ handwrite-py/
 ├── assets/
 │   ├── icon.ico                     # Icono de Windows
 │   ├── icon.png                     # Icono multiplataforma
-│   └── demo_profile/                # Perfil Demo (245 chars / 490 variaciones; FR 100%)
+│   └── demo_profile/                # Perfil Demo (267 chars / 534 variaciones; PT-BR 104/104, EN 78/78, ES 96/96, RU 92/92, FR 114/114, Matemáticas 69/69)
 ├── scripts/
-│   └── gerar_demo_profile.py        # Generador del perfil sintético Demo
+│   ├── gerar_demo_profile.py        # Generador del perfil sintético Demo
+│   └── bump_version.py              # Comprobación y actualización de anclas de versión
 ├── src/handwrite/
-│ ├── __init__.py                  # Versión (1.3.4) y exportaciones públicas
+│   ├── __init__.py                  # Versión (1.3.4) y exportaciones públicas
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
-│ ├── updater.py                   # Verificación SHA-256 y reemplazo atómico en Windows
+│   ├── bridge_drops.py              # Drag-and-drop del puente
+│   ├── bridge_figures.py            # Resolución de figuras del puente
+│   ├── bridge_pdf_regions.py        # Exportación y relleno PDF por regiones
+│   ├── bridge_updates.py            # Integración del comprobador de actualizaciones
+│   ├── bridge_utils.py              # Utilidades compartidas del puente
+│   ├── updater.py                   # Verificación SHA-256 y reemplazo atómico en Windows
 │   ├── sheets.py                    # Hojas-guía A4, fiduciales y codificación OMR
 │   ├── extractor.py                 # Rectificación proyectiva, OMR y extracción RGBA
 │   ├── renderer.py                  # Renderizado A4 (PNG/PDF), ritmo y alineación
+│   ├── renderer_compose.py          # Composición y paginación del renderizado
+│   ├── renderer_items.py            # Preparación y selección de elementos de renderizado
+│   ├── renderer_layout.py           # Diseño y posicionamiento del renderizado
+│   ├── renderer_patches.py          # Parches de compatibilidad del renderizado
+│   ├── renderer_pdf_regions.py      # Renderizado en regiones PDF
 │   ├── markup.py                    # Resaltado, subrayado, tachado y bloques de figuras
 │   ├── latex.py                     # Parser/tokenizador LaTeX Nivel 3
+│   ├── latex_commands.py            # Comandos y handlers LaTeX
+│   ├── logging_setup.py             # Configuración de logging rotativo UTF-8
 │   ├── paper.py                     # Rayados A4 y detección de hoja personalizada
 │   ├── scanner.py                   # Acabado de hoja escaneada (multiply/textura)
 │   ├── profiles.py                  # Perfiles, escritura atómica y ruta escribible
 │   └── projects.py                  # Proyectos .hwpy (esquema 1.0) y limpar_texto_ia
 ├── ui/
 │   ├── index.html                   # Interfaz de 4 pestañas (Escribir, Mi Caligrafía, Hoja-Guía & Escaneo, Configuración)
-│   ├── js/                          # app.js, digital_pad.js, editor.js, i18n.js, inspector.js, pdf_regions.js, preview.js, sheets.js
+│   ├── js/                          # app.js, digital_pad.js, dnd.js, editor.js, i18n.js, inspector.js, modals.js, pdf_regions.js, preview.js, project_io.js, settings.js, sheets.js
+│   │   └── locales/                 # pt-BR.js, en.js, es.js, ru.js, fr.js
 │   └── styles/                      # tokens.css y app.css
 └── tests/
     ├── test_pipeline.py             # Prueba sintética de extremo a extremo
@@ -283,6 +297,8 @@ Flujo de escritorio: el frontend estático en `ui/` (`PT-BR`, `EN`, `ES`, `RU`, 
 - **Divisor del editor:** rango de `0.28` a `0.72` (por defecto `0.50`).
 - **Vista previa rápida:** limitada a `10` páginas (ancho máx. `1100 px`, calidad JPEG `88`); la exportación PDF incluye todo el documento.
 - **Persistencia en el ejecutable:** usa `%LOCALAPPDATA%\HandwritePy` por defecto; activa modo portátil si encuentra `portable.flag`, `.portable`, `perfis/`, `preferencias.json` o `glifos/metadados.json` junto al `.exe`.
+- **Proyectos `.hwpy`:** hasta `250` regiones, `15 MiB` para el PDF integrado, `64 MiB` en total para figuras y `128 MiB` para el proyecto completo (`src/handwrite/projects.py`).
+- **Registros:** `src/handwrite/logging_setup.py` escribe `logs/app.log` en UTF-8, rota cada `1 MiB` (`1_048_576` bytes) y conserva `3` copias de respaldo.
 
 </details>
 
@@ -301,6 +317,8 @@ Con el `.venv` activado:
 pytest tests -q
 ```
 
+CI ejecuta `ruff check`, `python scripts/bump_version.py --check`, `pytest tests -q` y la comprobación de sintaxis JavaScript con `node --check` en `ui/js/*.js`.
+
 ### Archivos de prueba
 
 | Archivo | Cobertura principal |
@@ -318,6 +336,13 @@ pytest tests -q
 | [tests/test_updates.py](../tests/test_updates.py) | Comprobador de actualizaciones vía GitHub Releases, SemVer y seguridad de URL |
 | [tests/test_audit_lote1.py](../tests/test_audit_lote1.py) | Regresión y concurrencia (auditoría Lote 1) |
 | [tests/test_audit_lote2.py](../tests/test_audit_lote2.py) | Regresión e integración (auditoría Lote 2) |
+| [tests/test_bump_version.py](../tests/test_bump_version.py) | Consistencia y actualización atómica de anclas de versión |
+| [tests/test_latex_tokenizer.py](../tests/test_latex_tokenizer.py) | Handlers del tokenizador LaTeX, moneda BRL, estilos y degradación segura |
+| [tests/test_logging_setup.py](../tests/test_logging_setup.py) | Logging rotativo UTF-8, idempotencia y hooks de excepciones |
+| [tests/test_renderer_compose.py](../tests/test_renderer_compose.py) | Paginación, `max_paginas`, `box mode`, orden de capas y bloques de figuras |
+| [tests/test_renderer_items.py](../tests/test_renderer_items.py) | Contexto, elección sin repetición inmediata, warnings únicos y preparación de tokens |
+| [tests/test_safe_port.py](../tests/test_safe_port.py) | Filtro de puertos restringidos WHATWG/Chromium, puerto localhost libre y drop nativo |
+| [tests/test_updater.py](../tests/test_updater.py) | Capacidades del updater, staging, verificación SHA-256 y puente |
 
 > **Nota:** para regenerar el perfil sintético integrado en `assets/demo_profile/`, ejecuta `python scripts/gerar_demo_profile.py` (utiliza fuentes TTF del sistema).
 
@@ -325,4 +350,4 @@ pytest tests -q
 
 ## Créditos
 
-Desarrollado y mantenido por [MKDV13](https://github.com/MKDV13) — repositorio oficial [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.1.0`).
+Desarrollado y mantenido por [MKDV13](https://github.com/MKDV13) — repositorio oficial [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.3.4`).

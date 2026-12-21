@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 
 from handwrite.bridge import (
@@ -20,6 +21,8 @@ from handwrite.bridge import (
     urllib,
     webbrowser,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class BridgeUpdatesMixin:
@@ -182,10 +185,13 @@ class BridgeUpdatesMixin:
                 "error": None,
             }
         except urllib.error.HTTPError as exc:
+            logger.warning("Falha HTTP ao verificar atualizações: %s", exc)
             err_msg = f"HTTP {exc.code}"
         except urllib.error.URLError as exc:
+            logger.warning("Falha de rede ao verificar atualizações: %s", exc)
             err_msg = str(exc.reason or exc)
         except Exception as exc:
+            logger.exception("Falha inesperada ao verificar atualizações")
             err_msg = str(exc)
 
         return {
@@ -204,6 +210,7 @@ class BridgeUpdatesMixin:
 
             return _ok(_bridge.get_update_capabilities(base_dir=self._base_dir))
         except Exception as exc:
+            logger.exception("Falha ao consultar capacidades de atualização")
             return _err(exc)
 
     def open_release_page(self, url: str | None = None) -> dict[str, Any]:
@@ -215,6 +222,7 @@ class BridgeUpdatesMixin:
             webbrowser.open(target_url)
             return _ok({"url": target_url})
         except Exception as exc:
+            logger.exception("Falha ao abrir a página de release")
             return _err(exc)
 
     def start_update_download(
@@ -299,12 +307,14 @@ class BridgeUpdatesMixin:
             )
             return self._format_download_response(status)
         except _bridge.UpdateDownloadError as exc:
+            logger.warning("Falha ao iniciar download de atualização: %s", exc)
             manager = self._get_update_download_manager()
             return _err(
                 exc.message,
                 {"error_code": exc.code, "download": manager.get_status()},
             )
         except Exception as exc:
+            logger.exception("Falha inesperada ao iniciar download de atualização")
             return _err(exc)
 
     def get_update_download_status(self) -> dict[str, Any]:
@@ -313,6 +323,7 @@ class BridgeUpdatesMixin:
             manager = self._get_update_download_manager()
             return self._format_download_response(manager.get_status())
         except Exception as exc:
+            logger.exception("Falha ao consultar status do download de atualização")
             return _err(exc)
 
     def cancel_update_download(self) -> dict[str, Any]:
@@ -321,6 +332,7 @@ class BridgeUpdatesMixin:
             manager = self._get_update_download_manager()
             return self._format_download_response(manager.cancel())
         except Exception as exc:
+            logger.exception("Falha ao cancelar download de atualização")
             return _err(exc)
 
     def _shutdown_window_for_update(self) -> None:
@@ -328,7 +340,7 @@ class BridgeUpdatesMixin:
         try:
             self._cleanup_dropped_temp_files()
         except Exception:
-            pass
+            logger.debug("Falha ao limpar arquivos temporários de drop", exc_info=True)
         win = self._get_active_window()
         if win is None:
             return
@@ -337,7 +349,7 @@ class BridgeUpdatesMixin:
             try:
                 destroy()
             except Exception:
-                pass
+                logger.debug("Falha ao destruir a janela durante atualização", exc_info=True)
 
     def _schedule_window_shutdown(self, delay_s: float = 0.15) -> None:
         """Agenda destruicao graciosa da janela para permitir retorno da chamada JS."""
@@ -368,18 +380,18 @@ class BridgeUpdatesMixin:
             try:
                 timer.cancel()
             except Exception:
-                pass
+                logger.debug("Falha ao cancelar timer de encerramento", exc_info=True)
         if manager is not None:
             try:
                 if manager.is_active():
                     manager.cancel()
                     manager.wait(timeout=1.0)
             except Exception:
-                pass
+                logger.debug("Falha ao cancelar download durante encerramento", exc_info=True)
         try:
             self._cleanup_dropped_temp_files()
         except Exception:
-            pass
+            logger.debug("Falha ao limpar arquivos temporários ao encerrar", exc_info=True)
 
     def apply_staged_update(
         self,
@@ -485,7 +497,7 @@ class BridgeUpdatesMixin:
             try:
                 self._cleanup_dropped_temp_files()
             except Exception:
-                pass
+                logger.debug("Falha ao limpar arquivos temporários antes da aplicação", exc_info=True)
             self._schedule_window_shutdown(delay_s=close_delay_s)
 
             final_tag = launch_res.get("tag") or resolved_tag
@@ -505,11 +517,13 @@ class BridgeUpdatesMixin:
                 }
             )
         except _bridge.UpdateDownloadError as exc:
+            logger.warning("Falha ao aplicar atualização: %s", exc)
             if apply_reserved:
                 with self._state_lock:
                     self._update_apply_in_progress = False
             return _err(exc.message, {"error_code": exc.code})
         except Exception as exc:
+            logger.exception("Falha inesperada ao aplicar atualização")
             if apply_reserved:
                 with self._state_lock:
                     self._update_apply_in_progress = False

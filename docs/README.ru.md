@@ -6,7 +6,7 @@
 
 Настольное приложение, которое превращает набранный текст и математические формулы LaTeX в реалистичные рукописные страницы на основе вашего собственного почерка, собранного с печатных бланков формата A4.
 
-[![Версия](https://img.shields.io/badge/версия-v1.3.3-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
+[![Версия](https://img.shields.io/badge/версия-v1.3.4-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
 ![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20PyMuPDF-4B5563?style=flat-square)
@@ -49,7 +49,7 @@
 
 | Файл / Модуль | Назначение | Интерфейс / Точка входа |
 | --- | --- | --- |
-| [main.py](../main.py) | Основное настольное приложение (`v1.3.3`) на `pywebview` с 4 вкладками: **Писать**, **Мой почерк**, **Бланки и скан** и **Настройки** | GUI (`python main.py`) |
+| [main.py](../main.py) | Основное настольное приложение (`v1.3.4`) на `pywebview` с 4 вкладками: **Писать**, **Мой почерк**, **Бланки и скан** и **Настройки** | GUI (`python main.py`) |
 | [src/handwrite/bridge.py](../src/handwrite/bridge.py) | Мост `HandwriteBridge` (`js_api` для `pywebview`): предпросмотр, непрерывный экспорт PDF или по регионам, цифровой захват глифов, drag-and-drop, разделитель, ярлык Windows и проверка обновлений | Внутренний API |
 | [src/handwrite/updater.py](../src/handwrite/updater.py) | Проверка SHA-256, загрузка в staging и атомарная замена исполняемого файла в Windows | Внутренний API |
 | [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Генерация бланков A4 в PDF с реперными маркерами, верхней полосой OMR и резервным `layout*.json` | CLI и API |
@@ -205,7 +205,7 @@ handwrite-py/
 ├── scripts/
 │   └── gerar_demo_profile.py        # Генератор синтетического профиля Demo
 ├── src/handwrite/
-│ ├── __init__.py                  # Версия (1.3.3) и публичный экспорт
+│ ├── __init__.py                  # Версия (1.3.4) и публичный экспорт
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
 │ ├── updater.py                   # Проверка SHA-256 и атомарная замена в Windows
 │   ├── sheets.py                    # Бланки A4, реперные метки и кодирование OMR

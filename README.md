@@ -6,7 +6,7 @@
 
 Aplicação desktop que transforma texto digitado e expressões LaTeX em páginas manuscritas realistas usando sua própria caligrafia capturada em folhas-guia A4.
 
-[![Versão](https://img.shields.io/badge/versão-v1.3.3-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
+[![Versão](https://img.shields.io/badge/versão-v1.3.4-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
 ![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20PyMuPDF-4B5563?style=flat-square)
@@ -49,7 +49,7 @@ Principais diferenciais:
 
 | Arquivo / Módulo | Papel no projeto | Interface / Ponto de entrada |
 | --- | --- | --- |
-| [main.py](main.py) | Aplicação desktop principal (`v1.3.3`) via `pywebview` com 4 abas: **Escrever**, **Minha Caligrafia**, **Folha-Guia & Scan** e **Configurações** | GUI desktop (`python main.py`) |
+| [main.py](main.py) | Aplicação desktop principal (`v1.3.4`) via `pywebview` com 4 abas: **Escrever**, **Minha Caligrafia**, **Folha-Guia & Scan** e **Configurações** | GUI desktop (`python main.py`) |
 | [src/handwrite/bridge.py](src/handwrite/bridge.py) | Ponte `HandwriteBridge` (`js_api` do `pywebview`): renderização de prévias, exportação PDF contínua ou por regiões, captura de glifos digitais, drag-and-drop, divisória, atalho Windows e verificador de atualizações | API interna |
 | [src/handwrite/updater.py](src/handwrite/updater.py) | Verificação SHA-256, download em staging e troca atômica do executável no Windows | API interna |
 | [src/handwrite/extractor.py](src/handwrite/extractor.py) · [extrair_glifos.py](extrair_glifos.py) | Normalização de iluminação, detecção de fiduciais e OMR, retificação projetiva e extração de glifos RGBA + `metadados.json` | CLI e API |
@@ -204,7 +204,7 @@ handwrite-py/
 ├── scripts/
 │   └── gerar_demo_profile.py        # Gerador do perfil sintético Demo
 ├── src/handwrite/
-│ ├── __init__.py # Versão (1.3.3) e exportações públicas
+│ ├── __init__.py # Versão (1.3.4) e exportações públicas
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
 │ ├── updater.py                   # Verificação SHA-256 e troca atômica no Windows
 │   ├── sheets.py                    # Folhas-guia A4, fiduciais e codificação OMR

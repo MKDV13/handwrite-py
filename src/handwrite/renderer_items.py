@@ -1,0 +1,1274 @@
+"""Preparacao de glifos e itens de renderizacao."""
+
+from __future__ import annotations
+
+import random
+import warnings
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+from handwrite.latex import (
+    AlignedToken,
+    BoxedToken,
+    CasesToken,
+    FractionToken,
+    MatrixToken,
+    RenderItem,
+    RenderToken,
+    SqrtToken,
+    TallOpToken,
+)
+
+
+@dataclass
+class RenderItemContext:
+    cache: dict[str, list[tuple[dict[str, Any], Image.Image]]]
+    rng: random.Random
+    ultimo_var_por_char: dict[str, int]
+    ausentes: set[str]
+    ausentes_avisados: set[str]
+    luts_pressao: dict[int, list[int]]
+    ALPHA_GAIN_LUT: list[int]
+    micro_eff: float
+    ritmo_humano: bool
+    jitter_factor: float
+    escala: float
+    space_w: float
+    fallback_w: float
+    base_tracking: float
+    recuo_tab_px: float
+    cell_height_px: float
+    line_height_px: float
+    glyph_line_ref_px: float
+    dpi_scale: float
+    _FATOR_ATENUACAO_LATEX: float
+    _CHARS_ESTRUTURAIS_LATEX: frozenset[str]
+    _CHARS_RETICENCIAS_SINTETICAS: frozenset[str]
+    _ESCALA_FRACAO: float
+    _ESCALA_OPERADOR_ALTO: float
+    _MICRO_ROT_MAX_DEG: float
+    _MICRO_ALPHA_DROP_MAX: float
+    _aplicar_micro_variacao_glifo: Callable[..., Any]
+    _criar_patch_vinculum_e_gancho: Callable[..., Any]
+    _detectar_ponta_superior_direita: Callable[..., Any]
+    _criar_patch_radical_fallback: Callable[..., Any]
+    _espessura_traco: Callable[..., Any]
+    _criar_patch_barra_fracao: Callable[..., Any]
+    _criar_patch_delimitador_alto: Callable[..., Any]
+    _criar_patch_caixa_boxed: Callable[..., Any]
+    _criar_patch_reticencias: Callable[..., Any]
+    _criar_patch_marca_texto: Callable[..., Any]
+    _criar_patch_sublinhado: Callable[..., Any]
+    _criar_patch_rasura: Callable[..., Any]
+    _render_decorations_runs: Callable[..., Any]
+    _item_is_blank_space: Callable[..., Any]
+    _resolver_char_token: Callable[..., Any]
+    _contem_elemento_alto: Callable[..., Any]
+
+
+def _lut_pressao(ctx: RenderItemContext, pressao: float) -> list[int]:
+    chave = int(round(max(0.70, min(1.0, pressao)) * 100.0))
+    if chave not in ctx.luts_pressao:
+        fator = chave / 100.0
+        ctx.luts_pressao[chave] = [int(round(v * fator)) for v in ctx.ALPHA_GAIN_LUT]
+    return ctx.luts_pressao[chave]
+
+
+def _escolher_glifo(
+    ctx: RenderItemContext, ch_sel: str
+) -> tuple[dict[str, Any], Image.Image]:
+    opcoes = ctx.cache[ch_sel]
+    if len(opcoes) > 1 and ch_sel in ctx.ultimo_var_por_char:
+        candidatos = [
+            i for i in range(len(opcoes)) if i != ctx.ultimo_var_por_char[ch_sel]
+        ]
+        idx_escolhido = ctx.rng.choice(candidatos)
+    else:
+        idx_escolhido = ctx.rng.randrange(len(opcoes))
+    ctx.ultimo_var_por_char[ch_sel] = idx_escolhido
+    return opcoes[idx_escolhido]
+
+
+def _registrar_ausente(ctx: RenderItemContext, ch_missing: str) -> None:
+    ctx.ausentes.add(ch_missing)
+    if ch_missing not in ctx.ausentes_avisados:
+        ctx.ausentes_avisados.add(ch_missing)
+        warnings.warn(
+            f"Caractere ausente nos glifos: {ch_missing!r} (U+{ord(ch_missing):04X}). "
+            "Inserindo espaco equivalente.",
+            UserWarning,
+            stacklevel=2,
+        )
+
+
+def _medir_bounds_ops(
+    ops_lista: list[tuple[Image.Image, float, float]], fallback_adv: float
+) -> tuple[float, float, float]:
+    if not ops_lista:
+        return fallback_adv, 0.0, 0.0
+    min_y = min(ry for _, _, ry in ops_lista)
+    max_y = max(ry + im.height for im, _, ry in ops_lista)
+    max_x = max(rx + im.width for im, rx, _ in ops_lista)
+    return max_x, min_y, max_y
+
+
+def _preparar_glifo(
+    ctx: RenderItemContext,
+    ch_sel: str,
+    ch_rgb: tuple[int, int, int],
+    escala_tok: float,
+    tracking_tok: float,
+    vetor: bool = False,
+    alinhar_centro: bool = False,
+    pressao: float = 1.0,
+    fator_variacao: float = 1.0,
+) -> tuple[list[tuple[Image.Image, float, float]], float, float, float]:
+    """Prepara imagem(ns) rotacionada(s) relativas a x=0 e y=ref_y=0."""
+    item, alpha_orig = _escolher_glifo(ctx, ch_sel)
+    lut = _lut_pressao(ctx, pressao)
+    fator_eff = (
+        min(fator_variacao, ctx._FATOR_ATENUACAO_LATEX)
+        if (alinhar_centro or ch_sel in ctx._CHARS_ESTRUTURAIS_LATEX)
+        else fator_variacao
+    )
+    intensidade_glifo = ctx.micro_eff * max(0.0, fator_eff)
+
+    if intensidade_glifo <= 0.0:
+        scaled_w = max(1, int(round(alpha_orig.width * escala_tok)))
+        scaled_h = max(1, int(round(alpha_orig.height * escala_tok)))
+        alpha_scaled = alpha_orig.resize(
+            (scaled_w, scaled_h), resample=Image.Resampling.LANCZOS
+        ).point(lut)
+
+        tintado = Image.new("RGBA", (scaled_w, scaled_h), (*ch_rgb, 255))
+        tintado.putalpha(alpha_scaled)
+
+        angle = ctx.rng.uniform(-1.5, 1.5)
+        rotacionado = tintado.rotate(
+            angle, resample=Image.Resampling.BICUBIC, expand=True
+        )
+        rot_w, rot_h = rotacionado.size
+        dy = (
+            ctx.rng.uniform(-1.0, 1.0)
+            if ctx.ritmo_humano
+            else ctx.rng.uniform(-1.5, 1.5)
+        )
+
+        rel_x = -(rot_w - scaled_w) / 2.0
+        if alinhar_centro and item.get("alinhamento") != "centro":
+            rel_y = -(rot_h / 2.0) + dy
+        else:
+            rot_bo = (
+                float(item["baseline_offset"]) * escala_tok + (rot_h - scaled_h) / 2.0
+            )
+            rel_y = -rot_bo + dy
+    else:
+        usar_centro = alinhar_centro and item.get("alinhamento") != "centro"
+        base_angle = (
+            ctx.rng.uniform(-0.8, 0.8) if alinhar_centro else ctx.rng.uniform(-1.5, 1.5)
+        )
+        alpha_warped, scaled_w, scaled_h, shift_x, shift_y = (
+            ctx._aplicar_micro_variacao_glifo(
+                alpha_orig,
+                escala_tok,
+                float(item["baseline_offset"]),
+                pressao,
+                intensidade_glifo,
+                ctx.rng,
+                lambda pressao: _lut_pressao(ctx, pressao),
+                alinhar_centro=usar_centro,
+                base_angle=base_angle,
+            )
+        )
+        rotacionado = Image.new("RGBA", alpha_warped.size, (*ch_rgb, 255))
+        rotacionado.putalpha(alpha_warped)
+        rot_w, rot_h = rotacionado.size
+        dy = ctx.rng.uniform(-1.0, 1.0)
+        rel_x = (scaled_w / 2.0) - shift_x
+        rel_y = -shift_y + dy
+
+    ops: list[tuple[Image.Image, float, float]] = [(rotacionado, rel_x, rel_y)]
+    min_y = rel_y
+    max_y = rel_y + rot_h
+
+    if vetor:
+        arrow_ch = (
+            "\u20d7" if "\u20d7" in ctx.cache else ("→" if "→" in ctx.cache else None)
+        )
+        if arrow_ch is None:
+            _registrar_ausente(ctx, "\u20d7")
+        else:
+            _arrow_item, arrow_alpha_orig = _escolher_glifo(ctx, arrow_ch)
+            arrow_escala = escala_tok * (0.75 if arrow_ch == "\u20d7" else 0.50)
+            arrow_w = max(1, int(round(arrow_alpha_orig.width * arrow_escala)))
+            arrow_h = max(1, int(round(arrow_alpha_orig.height * arrow_escala)))
+            arrow_alpha = arrow_alpha_orig.resize(
+                (arrow_w, arrow_h), resample=Image.Resampling.LANCZOS
+            ).point(lut)
+            arrow_tint = Image.new("RGBA", (arrow_w, arrow_h), (*ch_rgb, 255))
+            arrow_tint.putalpha(arrow_alpha)
+            arrow_rot = arrow_tint.rotate(
+                ctx.rng.uniform(-1.2, 1.2),
+                resample=Image.Resampling.BICUBIC,
+                expand=True,
+            )
+            ar_w, ar_h = arrow_rot.size
+            arrow_rel_x = (scaled_w / 2.0) - ar_w / 2.0
+            gap_y = max(2.0, ctx.cell_height_px * 0.03 * escala_tok)
+            arrow_rel_y = rel_y - ar_h - gap_y
+            ops.append((arrow_rot, arrow_rel_x, arrow_rel_y))
+            min_y = min(min_y, arrow_rel_y)
+
+    dx_tracking = (
+        tracking_tok
+        + ctx.rng.uniform(-1.5, 2.0) * max(0.5, escala_tok) * ctx.jitter_factor
+    )
+    advance = max(1.0, scaled_w + dx_tracking)
+    return ops, advance, min_y, max_y
+
+
+def _preparar_sqrt(
+    ctx: RenderItemContext,
+    tok: SqrtToken,
+    escala_base: float,
+    eh_bloco_ctx: bool,
+    pressao_state: list[float],
+    fator_variacao: float = 1.0,
+    parent_hl_rgb: tuple[int, int, int] | None = None,
+    parent_underline: bool = False,
+    parent_strikethrough: bool = False,
+) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float]:
+    """Prepara SqrtToken expansivel com glifo '√', conteudo, vinculum e ganchinho."""
+    is_script = tok.modo in ("sup", "sub")
+    mult = 0.60 if is_script else 1.0
+    escala_eff = escala_base * mult
+    fator_eff = escala_eff / ctx.escala
+    eh_bloco_inner = eh_bloco_ctx and tok.bloco and not is_script
+    fator_math = min(fator_variacao, ctx._FATOR_ATENUACAO_LATEX)
+    p_hl = tok.highlight_rgb if tok.highlight_rgb is not None else parent_hl_rgb
+    p_ul = tok.underline or parent_underline
+    p_st = tok.strikethrough or parent_strikethrough
+
+    inner_ops, inner_adv, inner_vis_w, inner_min_y, inner_max_y = _preparar_itens(
+        ctx,
+        tok.conteudo,
+        escala_eff,
+        eh_bloco_inner,
+        pressao_state,
+        fator_variacao=fator_math,
+        parent_hl_rgb=p_hl,
+        parent_underline=p_ul,
+        parent_strikethrough=p_st,
+    )
+    if not inner_ops:
+        inner_min_y = min(inner_min_y, -ctx.cell_height_px * 0.45 * escala_eff)
+        inner_max_y = max(inner_max_y, 0.10 * ctx.cell_height_px * escala_eff)
+
+    espessura_vinc = ctx._espessura_traco(escala_eff)
+    clearance_top = (
+        max(5.0, ctx.cell_height_px * 0.05 * escala_eff)
+        + espessura_vinc * 0.5
+        + 2.0 * ctx.dpi_scale
+    )
+    clearance_bot = max(2.0, ctx.cell_height_px * 0.02 * escala_eff)
+    target_vinculum_y = inner_min_y - clearance_top
+    ref_base_y = (0.27 * ctx.line_height_px * fator_eff) if eh_bloco_inner else 0.0
+    target_bottom_y = max(inner_max_y + clearance_bot, ref_base_y)
+
+    pressao_atual = pressao_state[0]
+
+    if "√" in ctx.cache:
+        item_rad, alpha_rad_orig = _escolher_glifo(ctx, "√")
+        arr_orig = np.asarray(alpha_rad_orig)
+        mask_orig = arr_orig > 20
+        if np.any(mask_orig):
+            ys_ink = np.nonzero(mask_orig)[0]
+            orig_ink_h = max(1, int(ys_ink.max() - ys_ink.min() + 1))
+        else:
+            orig_ink_h = max(1, alpha_rad_orig.height)
+
+        needed_h = max(orig_ink_h * escala_eff, target_bottom_y - target_vinculum_y)
+        scale_y = needed_h / float(orig_ink_h)
+        stretch_ratio = max(1.0, scale_y / escala_eff)
+        scale_x = escala_eff * min(1.35, stretch_ratio**0.32)
+
+        rad_w = max(1, int(round(alpha_rad_orig.width * scale_x)))
+        rad_h = max(1, int(round(alpha_rad_orig.height * scale_y)))
+        pressao_rad = pressao_atual
+        rad_angle = ctx.rng.uniform(-0.8, 0.8)
+        if ctx.micro_eff > 0.0:
+            intensidade_rad = ctx.micro_eff * min(fator_variacao, 0.30)
+            pressao_rad = max(
+                0.70,
+                min(
+                    1.0,
+                    pressao_atual
+                    * (
+                        1.0
+                        - ctx.rng.uniform(0.0, ctx._MICRO_ALPHA_DROP_MAX)
+                        * intensidade_rad
+                    ),
+                ),
+            )
+            rad_angle += (
+                ctx.rng.uniform(-ctx._MICRO_ROT_MAX_DEG, ctx._MICRO_ROT_MAX_DEG)
+                * intensidade_rad
+            )
+        alpha_rad = alpha_rad_orig.resize(
+            (rad_w, rad_h), resample=Image.Resampling.LANCZOS
+        ).point(_lut_pressao(ctx, pressao_rad))
+        rad_tint = Image.new("RGBA", (rad_w, rad_h), (*tok.rgb, 255))
+        rad_tint.putalpha(alpha_rad)
+        rad_rot = rad_tint.rotate(
+            rad_angle, resample=Image.Resampling.BICUBIC, expand=True
+        )
+
+        tip_x, tip_y, rad_ink_right, _, _ = ctx._detectar_ponta_superior_direita(
+            rad_rot.getchannel("A"), espessura_vinc
+        )
+        if stretch_ratio <= 1.01:
+            rot_bo = (
+                float(item_rad["baseline_offset"]) * scale_y
+                + (rad_rot.height - rad_h) / 2.0
+            )
+            default_rel_y = ref_base_y - rot_bo
+            if default_rel_y + tip_y <= target_vinculum_y:
+                rad_rel_y = default_rel_y
+                vinculum_y = rad_rel_y + tip_y
+            else:
+                vinculum_y = target_vinculum_y
+                rad_rel_y = vinculum_y - tip_y
+        else:
+            vinculum_y = target_vinculum_y
+            rad_rel_y = vinculum_y - tip_y
+    else:
+        _registrar_ausente(ctx, "√")
+        rad_fb_w = max(16, int(round(ctx.fallback_w * fator_eff * 1.05)))
+        rad_fb_h = max(
+            24,
+            int(round(target_bottom_y - target_vinculum_y + espessura_vinc + 3.0)),
+        )
+        rad_rot, tip_x, tip_y = ctx._criar_patch_radical_fallback(
+            rad_fb_w, rad_fb_h, tok.rgb, escala_eff, pressao=pressao_atual
+        )
+        vinculum_y = target_vinculum_y
+        rad_rel_y = vinculum_y - tip_y
+        rad_ink_right = tip_x
+
+    gap_inner = max(3.0, ctx.fallback_w * 0.12 * fator_eff)
+    inner_x0 = max(tip_x, rad_ink_right) + gap_inner
+    folga_gancho = 10.0 * ctx.dpi_scale * max(0.8, min(1.2, escala_eff / 0.55))
+    pad_right = max(5.0, ctx.fallback_w * 0.18 * fator_eff) + folga_gancho
+    vinc_x0 = tip_x - 1.0
+    vinc_x1 = inner_x0 + max(inner_vis_w, ctx.fallback_w * 0.6 * fator_eff) + pad_right
+    altura_expr = max(16.0, target_bottom_y - vinculum_y)
+    vinc_patch, v_ox, v_oy = ctx._criar_patch_vinculum_e_gancho(
+        vinc_x1 - vinc_x0,
+        altura_expr,
+        tok.rgb,
+        escala_eff,
+        ctx.rng,
+        pressao=pressao_atual,
+    )
+
+    sqrt_ops: list[tuple[Image.Image, float, float]] = []
+    rad_x0 = 0.0
+    idx_ops: list[tuple[Image.Image, float, float]] = []
+    idx_vis_w = 0.0
+    idx_max_y = 0.0
+    if tok.indice:
+        idx_ops, _, idx_vis_w, _, idx_max_y = _preparar_itens(
+            ctx,
+            tok.indice,
+            escala_eff * 0.55,
+            False,
+            pressao_state,
+            fator_variacao=fator_math,
+            parent_hl_rgb=p_hl,
+            parent_underline=p_ul,
+            parent_strikethrough=p_st,
+        )
+        rad_x0 = max(0.0, idx_vis_w - rad_rot.width * 0.28)
+
+    sqrt_ops.append((rad_rot, rad_x0, rad_rel_y))
+    if idx_ops:
+        idx_x0 = max(0.0, rad_x0 + rad_rot.width * 0.28 - idx_vis_w)
+        idx_y0 = vinculum_y + (target_bottom_y - vinculum_y) * 0.38 - idx_max_y
+        for im_op, ix, iy in idx_ops:
+            sqrt_ops.append((im_op, idx_x0 + ix, idx_y0 + iy))
+    for im_op, ix, iy in inner_ops:
+        sqrt_ops.append((im_op, rad_x0 + inner_x0 + ix, iy))
+    sqrt_ops.append((vinc_patch, rad_x0 + vinc_x0 + v_ox, vinculum_y + v_oy))
+
+    rel_baseline_eq = (
+        (0.27 * ctx.line_height_px * (escala_base / ctx.escala))
+        if eh_bloco_ctx
+        else 0.0
+    )
+    if tok.modo == "sup":
+        script_shift_y = rel_baseline_eq - ctx.cell_height_px * 0.32 * escala_base
+        sqrt_ops = [(im_op, sx, sy + script_shift_y) for im_op, sx, sy in sqrt_ops]
+    elif tok.modo == "sub":
+        script_shift_y = rel_baseline_eq + ctx.cell_height_px * 0.18 * escala_base
+        sqrt_ops = [(im_op, sx, sy + script_shift_y) for im_op, sx, sy in sqrt_ops]
+
+    sqrt_vis_w, sqrt_min_y, sqrt_max_y = _medir_bounds_ops(
+        sqrt_ops, rad_x0 + inner_x0 + inner_adv
+    )
+    sqrt_adv = (
+        max(
+            rad_x0 + vinc_x0 + v_ox + vinc_patch.width,
+            rad_x0 + inner_x0 + inner_adv,
+        )
+        + ctx.base_tracking * fator_eff * 0.6
+    )
+    return sqrt_ops, sqrt_adv, sqrt_vis_w, sqrt_min_y, sqrt_max_y
+
+
+def _preparar_item(
+    ctx: RenderItemContext,
+    tok: RenderItem,
+    escala_base: float,
+    eh_bloco_ctx: bool,
+    pressao_state: list[float],
+    prev_alto: bool = False,
+    fator_variacao: float = 1.0,
+    parent_hl_rgb: tuple[int, int, int] | None = None,
+    parent_underline: bool = False,
+    parent_strikethrough: bool = False,
+) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float, bool]:
+    if isinstance(tok, TallOpToken):
+        return _preparar_tall_op(
+            ctx,
+            tok,
+            escala_base,
+            eh_bloco_ctx,
+            pressao_state,
+            prev_alto,
+            fator_variacao,
+            parent_hl_rgb,
+            parent_underline,
+            parent_strikethrough,
+        )
+    if isinstance(tok, FractionToken):
+        return _preparar_fraction(
+            ctx,
+            tok,
+            escala_base,
+            eh_bloco_ctx,
+            pressao_state,
+            prev_alto,
+            fator_variacao,
+            parent_hl_rgb,
+            parent_underline,
+            parent_strikethrough,
+        )
+    if isinstance(tok, SqrtToken):
+        return _preparar_sqrt_item(
+            ctx,
+            tok,
+            escala_base,
+            eh_bloco_ctx,
+            pressao_state,
+            prev_alto,
+            fator_variacao,
+            parent_hl_rgb,
+            parent_underline,
+            parent_strikethrough,
+        )
+    if isinstance(tok, (MatrixToken, CasesToken, AlignedToken)):
+        return _preparar_structured(
+            ctx,
+            tok,
+            escala_base,
+            eh_bloco_ctx,
+            pressao_state,
+            prev_alto,
+            fator_variacao,
+            parent_hl_rgb,
+            parent_underline,
+            parent_strikethrough,
+        )
+    if isinstance(tok, BoxedToken):
+        return _preparar_boxed(
+            ctx,
+            tok,
+            escala_base,
+            eh_bloco_ctx,
+            pressao_state,
+            prev_alto,
+            fator_variacao,
+            parent_hl_rgb,
+            parent_underline,
+            parent_strikethrough,
+        )
+    return _preparar_render_token(
+        ctx,
+        tok,
+        escala_base,
+        eh_bloco_ctx,
+        pressao_state,
+        prev_alto,
+        fator_variacao,
+        parent_hl_rgb,
+        parent_underline,
+        parent_strikethrough,
+    )
+
+
+def _preparar_tall_op(
+    ctx: RenderItemContext,
+    tok: RenderItem,
+    escala_base: float,
+    eh_bloco_ctx: bool,
+    pressao_state: list[float],
+    prev_alto: bool = False,
+    fator_variacao: float = 1.0,
+    parent_hl_rgb: tuple[int, int, int] | None = None,
+    parent_underline: bool = False,
+    parent_strikethrough: bool = False,
+) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float, bool]:
+    fator_rel = escala_base / ctx.escala
+    fallback_base = ctx.fallback_w * fator_rel
+    tracking_base = ctx.base_tracking * fator_rel
+
+    fator_math = min(fator_variacao, ctx._FATOR_ATENUACAO_LATEX)
+    p_hl = tok.highlight_rgb if tok.highlight_rgb is not None else parent_hl_rgb
+    p_ul = tok.underline or parent_underline
+    p_st = tok.strikethrough or parent_strikethrough
+    escala_op = escala_base * ctx._ESCALA_OPERADOR_ALTO
+    tracking_op = tracking_base * 0.65
+    ops: list[tuple[Image.Image, float, float]] = []
+    cursor = 0.0
+    if tok.char not in ctx.cache:
+        _registrar_ausente(ctx, tok.char)
+        cursor += fallback_base * ctx._ESCALA_OPERADOR_ALTO + tracking_op
+    else:
+        g_ops, adv, _, _ = _preparar_glifo(
+            ctx,
+            tok.char,
+            tok.rgb,
+            escala_op,
+            tracking_op,
+            vetor=False,
+            alinhar_centro=True,
+            pressao=pressao_state[0],
+            fator_variacao=fator_math,
+        )
+        ops.extend(g_ops)
+        cursor += adv
+
+    lim_w = 0.0
+    if tok.sup:
+        sup_ops, sup_adv, _, _, _ = _preparar_itens(
+            ctx,
+            tok.sup,
+            escala_base,
+            False,
+            pressao_state,
+            fator_variacao=fator_math,
+            parent_hl_rgb=p_hl,
+            parent_underline=p_ul,
+            parent_strikethrough=p_st,
+        )
+        sup_y = -0.14 * ctx.glyph_line_ref_px * fator_rel
+        for im_op, rx, ry in sup_ops:
+            ops.append((im_op, cursor + rx, sup_y + ry))
+        lim_w = max(lim_w, sup_adv)
+    if tok.sub:
+        sub_ops, sub_adv, _, _, _ = _preparar_itens(
+            ctx,
+            tok.sub,
+            escala_base,
+            False,
+            pressao_state,
+            fator_variacao=fator_math,
+            parent_hl_rgb=p_hl,
+            parent_underline=p_ul,
+            parent_strikethrough=p_st,
+        )
+        sub_y = 0.44 * ctx.glyph_line_ref_px * fator_rel
+        for im_op, rx, ry in sub_ops:
+            ops.append((im_op, cursor + rx, sub_y + ry))
+        lim_w = max(lim_w, sub_adv)
+    cursor += lim_w
+    vis_w, min_y, max_y = _medir_bounds_ops(ops, cursor)
+    return ops, cursor, vis_w, min_y, max_y, True
+
+
+def _preparar_fraction(
+    ctx: RenderItemContext,
+    tok: RenderItem,
+    escala_base: float,
+    eh_bloco_ctx: bool,
+    pressao_state: list[float],
+    prev_alto: bool = False,
+    fator_variacao: float = 1.0,
+    parent_hl_rgb: tuple[int, int, int] | None = None,
+    parent_underline: bool = False,
+    parent_strikethrough: bool = False,
+) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float, bool]:
+    fator_rel = escala_base / ctx.escala
+    fallback_base = ctx.fallback_w * fator_rel
+    tracking_base = ctx.base_tracking * fator_rel
+
+    fator_math = min(fator_variacao, ctx._FATOR_ATENUACAO_LATEX)
+    p_hl = tok.highlight_rgb if tok.highlight_rgb is not None else parent_hl_rgb
+    p_ul = tok.underline or parent_underline
+    p_st = tok.strikethrough or parent_strikethrough
+    escala_frac = escala_base * ctx._ESCALA_FRACAO
+    num_ops, _, num_vis_w, _, num_max_y = _preparar_itens(
+        ctx,
+        tok.numerador,
+        escala_frac,
+        False,
+        pressao_state,
+        fator_variacao=fator_math,
+        parent_hl_rgb=p_hl,
+        parent_underline=p_ul,
+        parent_strikethrough=p_st,
+    )
+    den_ops, _, den_vis_w, den_min_y, _ = _preparar_itens(
+        ctx,
+        tok.denominador,
+        escala_frac,
+        False,
+        pressao_state,
+        fator_variacao=fator_math,
+        parent_hl_rgb=p_hl,
+        parent_underline=p_ul,
+        parent_strikethrough=p_st,
+    )
+    pad_bar = max(6.0, fallback_base * 0.20)
+    frac_w = max(num_vis_w, den_vis_w, fallback_base * 0.9) + 2.0 * pad_bar
+    gap_frac = max(4.0, ctx.cell_height_px * 0.06 * escala_base)
+
+    ops = []
+    num_base_y = -gap_frac - max(0.0, num_max_y)
+    num_start_x = (frac_w - num_vis_w) / 2.0
+    for im_op, rx, ry in num_ops:
+        ops.append((im_op, num_start_x + rx, num_base_y + ry))
+
+    bar_patch, bar_ox, bar_oy = ctx._criar_patch_barra_fracao(
+        frac_w, tok.rgb, escala_base, ctx.rng, pressao=pressao_state[0]
+    )
+    ops.append((bar_patch, bar_ox, bar_oy))
+
+    den_base_y = gap_frac - min(den_min_y, -ctx.cell_height_px * 0.45 * escala_frac)
+    den_start_x = (frac_w - den_vis_w) / 2.0
+    for im_op, rx, ry in den_ops:
+        ops.append((im_op, den_start_x + rx, den_base_y + ry))
+
+    adv = frac_w + tracking_base
+    vis_w, min_y, max_y = _medir_bounds_ops(ops, frac_w)
+    return ops, adv, vis_w, min_y, max_y, True
+
+
+def _preparar_sqrt_item(
+    ctx: RenderItemContext,
+    tok: RenderItem,
+    escala_base: float,
+    eh_bloco_ctx: bool,
+    pressao_state: list[float],
+    prev_alto: bool = False,
+    fator_variacao: float = 1.0,
+    parent_hl_rgb: tuple[int, int, int] | None = None,
+    parent_underline: bool = False,
+    parent_strikethrough: bool = False,
+) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float, bool]:
+    s_ops, s_adv, s_vis_w, s_min_y, s_max_y = _preparar_sqrt(
+        ctx,
+        tok,
+        escala_base,
+        eh_bloco_ctx,
+        pressao_state,
+        fator_variacao=fator_variacao,
+        parent_hl_rgb=parent_hl_rgb,
+        parent_underline=parent_underline,
+        parent_strikethrough=parent_strikethrough,
+    )
+    return s_ops, s_adv, s_vis_w, s_min_y, s_max_y, True
+
+
+def _preparar_structured(
+    ctx: RenderItemContext,
+    tok: RenderItem,
+    escala_base: float,
+    eh_bloco_ctx: bool,
+    pressao_state: list[float],
+    prev_alto: bool = False,
+    fator_variacao: float = 1.0,
+    parent_hl_rgb: tuple[int, int, int] | None = None,
+    parent_underline: bool = False,
+    parent_strikethrough: bool = False,
+) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float, bool]:
+    fator_rel = escala_base / ctx.escala
+    space_base = ctx.space_w * fator_rel
+    fallback_base = ctx.fallback_w * fator_rel
+    tracking_base = ctx.base_tracking * fator_rel
+
+    fator_math = min(fator_variacao, ctx._FATOR_ATENUACAO_LATEX)
+    p_hl = tok.highlight_rgb if tok.highlight_rgb is not None else parent_hl_rgb
+    p_ul = tok.underline or parent_underline
+    p_st = tok.strikethrough or parent_strikethrough
+    is_matrix = isinstance(tok, MatrixToken)
+    is_cases = isinstance(tok, CasesToken)
+    is_aligned = isinstance(tok, AlignedToken)
+
+    escala_cell = (
+        max(0.10, escala_base * 0.90)
+        if is_matrix
+        else (max(0.10, escala_base * 0.94) if is_cases else escala_base)
+    )
+    fator_cell = escala_cell / ctx.escala
+    fallback_cell = ctx.fallback_w * fator_cell
+
+    prepared_rows: list[
+        list[
+            tuple[
+                list[tuple[Image.Image, float, float]],
+                float,
+                float,
+                float,
+                float,
+            ]
+        ]
+    ] = []
+    num_cols = max((len(r) for r in tok.linhas), default=0)
+    col_widths = [0.0] * num_cols
+    row_asc: list[float] = []
+    row_desc: list[float] = []
+    min_asc = ctx.cell_height_px * 0.34 * escala_cell
+    min_desc = ctx.cell_height_px * 0.16 * escala_cell
+
+    for raw_row in tok.linhas:
+        p_row: list[
+            tuple[
+                list[tuple[Image.Image, float, float]],
+                float,
+                float,
+                float,
+                float,
+            ]
+        ] = []
+        asc_r = min_asc
+        desc_r = min_desc
+        for c_idx, cell_toks in enumerate(raw_row):
+            if cell_toks:
+                c_ops, c_adv, _, c_min_y, c_max_y = _preparar_itens(
+                    ctx,
+                    cell_toks,
+                    escala_cell,
+                    True,
+                    pressao_state,
+                    fator_variacao=fator_math,
+                    parent_hl_rgb=p_hl,
+                    parent_underline=p_ul,
+                    parent_strikethrough=p_st,
+                )
+            else:
+                c_ops, c_adv, c_min_y, c_max_y = [], 0.0, 0.0, 0.0
+            if c_ops:
+                c_min_x = min(rx for _, rx, _ in c_ops)
+                c_max_x = max(rx + im_op.width for im_op, rx, _ in c_ops)
+                c_w = max(0.0, c_max_x - c_min_x)
+                c_ops = [(im_op, rx - c_min_x, ry) for im_op, rx, ry in c_ops]
+                asc_r = max(asc_r, -c_min_y)
+                desc_r = max(desc_r, c_max_y)
+            else:
+                c_w = max(0.0, c_adv)
+            if c_idx < num_cols:
+                col_widths[c_idx] = max(col_widths[c_idx], c_w)
+            p_row.append((c_ops, c_w, c_min_y, c_max_y, c_adv))
+        prepared_rows.append(p_row)
+        row_asc.append(asc_r)
+        row_desc.append(desc_r)
+
+    if not prepared_rows:
+        prepared_rows = [[]]
+        row_asc = [min_asc]
+        row_desc = [min_desc]
+
+    row_gap = (
+        max(10.0, ctx.cell_height_px * 0.14 * escala_cell)
+        if is_aligned
+        else max(12.0, ctx.cell_height_px * 0.16 * escala_cell)
+    )
+    row_heights = [a + d for a, d in zip(row_asc, row_desc, strict=True)]
+    total_h = sum(row_heights) + max(0, len(row_heights) - 1) * row_gap
+    center_y = 0.0 if eh_bloco_ctx else (-0.24 * ctx.glyph_line_ref_px * fator_rel)
+    top_y = center_y - total_h * 0.5
+
+    row_origin_y: list[float] = []
+    y_cur = top_y
+    for a_r, d_r in zip(row_asc, row_desc, strict=True):
+        row_origin_y.append(y_cur + a_r)
+        y_cur += a_r + d_r + row_gap
+
+    # Posicoes horizontais das colunas
+    col_x: list[float] = []
+    x_cur = 0.0
+    if is_aligned:
+        pair_gap = max(4.0, space_base * 0.35)
+        group_gap = max(24.0, fallback_base * 1.45)
+        for c_idx, cw in enumerate(col_widths):
+            col_x.append(x_cur)
+            x_cur += cw + (pair_gap if (c_idx % 2 == 0) else group_gap)
+        body_w = max(
+            0.0,
+            x_cur
+            - (
+                (pair_gap if ((num_cols - 1) % 2 == 0) else group_gap)
+                if num_cols > 0
+                else 0.0
+            ),
+        )
+    elif is_cases:
+        col_gap = max(24.0, fallback_cell * 1.45)
+        for cw in col_widths:
+            col_x.append(x_cur)
+            x_cur += cw + col_gap
+        body_w = max(0.0, x_cur - (col_gap if num_cols > 0 else 0.0))
+    else:
+        col_gap = max(16.0, fallback_cell * 0.95)
+        for cw in col_widths:
+            col_x.append(x_cur)
+            x_cur += cw + col_gap
+        body_w = max(0.0, x_cur - (col_gap if num_cols > 0 else 0.0))
+
+    ops_lvl3: list[tuple[Image.Image, float, float]] = []
+    delim_h = total_h + max(10.0, 14.0 * escala_base)
+    gap_delim = max(6.0, 10.0 * escala_base)
+    cursor_x = 0.0
+
+    if is_matrix and tok.delimitador_esq is not None:
+        d_patch, d_ox, d_oy, d_w = ctx._criar_patch_delimitador_alto(
+            tok.delimitador_esq,
+            delim_h,
+            tok.rgb,
+            escala_base,
+            ctx.rng,
+            ritmo_humano=ctx.ritmo_humano,
+            pressao=pressao_state[0],
+        )
+        ops_lvl3.append((d_patch, cursor_x + d_ox, center_y + d_oy))
+        cursor_x += d_w + gap_delim
+    elif is_cases:
+        d_patch, d_ox, d_oy, d_w = ctx._criar_patch_delimitador_alto(
+            "{",
+            delim_h,
+            tok.rgb,
+            escala_base,
+            ctx.rng,
+            ritmo_humano=ctx.ritmo_humano,
+            pressao=pressao_state[0],
+        )
+        ops_lvl3.append((d_patch, cursor_x + d_ox, center_y + d_oy))
+        cursor_x += d_w + max(8.0, 12.0 * escala_base)
+
+    body_x0 = cursor_x
+    for r_idx, p_row in enumerate(prepared_rows):
+        oy_r = row_origin_y[r_idx]
+        for c_idx, (c_ops, c_w, _, _, _) in enumerate(p_row):
+            if not c_ops:
+                continue
+            if is_aligned:
+                # Convencao LaTeX: colunas 0,2,4... alinhadas a direita; 1,3,5... a esquerda
+                if c_idx % 2 == 0:
+                    cx_pos = body_x0 + col_x[c_idx] + (col_widths[c_idx] - c_w)
+                else:
+                    cx_pos = body_x0 + col_x[c_idx]
+            elif is_cases:
+                cx_pos = body_x0 + col_x[c_idx]
+            else:
+                cx_pos = body_x0 + col_x[c_idx] + (col_widths[c_idx] - c_w) * 0.5
+            for im_op, rx, ry in c_ops:
+                ops_lvl3.append((im_op, cx_pos + rx, oy_r + ry))
+
+    cursor_x = body_x0 + body_w
+    if is_matrix and tok.delimitador_dir is not None:
+        cursor_x += gap_delim
+        d_patch, d_ox, d_oy, d_w = ctx._criar_patch_delimitador_alto(
+            tok.delimitador_dir,
+            delim_h,
+            tok.rgb,
+            escala_base,
+            ctx.rng,
+            ritmo_humano=ctx.ritmo_humano,
+            pressao=pressao_state[0],
+        )
+        ops_lvl3.append((d_patch, cursor_x + d_ox, center_y + d_oy))
+        cursor_x += d_w
+
+    vis_w, min_y, max_y = _medir_bounds_ops(ops_lvl3, cursor_x)
+    adv = max(cursor_x, vis_w) + tracking_base
+    return ops_lvl3, adv, vis_w, min_y, max_y, True
+
+
+def _preparar_boxed(
+    ctx: RenderItemContext,
+    tok: RenderItem,
+    escala_base: float,
+    eh_bloco_ctx: bool,
+    pressao_state: list[float],
+    prev_alto: bool = False,
+    fator_variacao: float = 1.0,
+    parent_hl_rgb: tuple[int, int, int] | None = None,
+    parent_underline: bool = False,
+    parent_strikethrough: bool = False,
+) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float, bool]:
+    fator_rel = escala_base / ctx.escala
+    fallback_base = ctx.fallback_w * fator_rel
+    tracking_base = ctx.base_tracking * fator_rel
+
+    fator_math = min(fator_variacao, ctx._FATOR_ATENUACAO_LATEX)
+    p_hl = tok.highlight_rgb if tok.highlight_rgb is not None else parent_hl_rgb
+    p_ul = tok.underline or parent_underline
+    p_st = tok.strikethrough or parent_strikethrough
+    eh_bloco_inner = eh_bloco_ctx or tok.bloco
+    if tok.conteudo:
+        inner_ops, inner_adv, inner_vis_w, inner_min_y, inner_max_y = _preparar_itens(
+            ctx,
+            tok.conteudo,
+            escala_base,
+            eh_bloco_inner,
+            pressao_state,
+            fator_variacao=fator_math,
+            parent_hl_rgb=p_hl,
+            parent_underline=p_ul,
+            parent_strikethrough=p_st,
+        )
+    else:
+        inner_ops, inner_adv, inner_vis_w, inner_min_y, inner_max_y = (
+            [],
+            fallback_base * 0.8,
+            fallback_base * 0.8,
+            -ctx.cell_height_px * 0.45 * escala_base,
+            ctx.cell_height_px * 0.10 * escala_base,
+        )
+    if inner_ops:
+        min_ix = min(rx for _, rx, _ in inner_ops)
+        max_ix = max(rx + im_op.width for im_op, rx, _ in inner_ops)
+        min_iy = min(ry for _, _, ry in inner_ops)
+        max_iy = max(ry + im_op.height for im_op, _, ry in inner_ops)
+    else:
+        min_ix = 0.0
+        max_ix = max(fallback_base * 0.8, inner_vis_w)
+        min_iy = inner_min_y
+        max_iy = inner_max_y
+    cont_w = max(8.0, max_ix - min_ix)
+    cont_h = max(12.0, max_iy - min_iy)
+    box_patch, box_ox, box_oy, pad_x, pad_y, box_w, _box_h = (
+        ctx._criar_patch_caixa_boxed(
+            cont_w,
+            cont_h,
+            tok.rgb,
+            escala_base,
+            ctx.rng,
+            ritmo_humano=ctx.ritmo_humano,
+            pressao=pressao_state[0],
+        )
+    )
+    box_ops: list[tuple[Image.Image, float, float]] = []
+    for im_op, rx, ry in inner_ops:
+        box_ops.append((im_op, (rx - min_ix) + pad_x, ry))
+    box_ops.append((box_patch, box_ox, min_iy - pad_y + box_oy))
+    vis_w, min_y, max_y = _medir_bounds_ops(box_ops, max(box_w, inner_adv))
+    adv = max(box_w, vis_w) + tracking_base
+    return box_ops, adv, vis_w, min_y, max_y, ctx._contem_elemento_alto(tok)
+
+
+def _preparar_render_token(
+    ctx: RenderItemContext,
+    tok: RenderItem,
+    escala_base: float,
+    eh_bloco_ctx: bool,
+    pressao_state: list[float],
+    prev_alto: bool = False,
+    fator_variacao: float = 1.0,
+    parent_hl_rgb: tuple[int, int, int] | None = None,
+    parent_underline: bool = False,
+    parent_strikethrough: bool = False,
+) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float, bool]:
+    fator_rel = escala_base / ctx.escala
+    space_base = ctx.space_w * fator_rel
+    fallback_base = ctx.fallback_w * fator_rel
+    tracking_base = ctx.base_tracking * fator_rel
+
+    # RenderToken
+    assert isinstance(tok, RenderToken)
+    is_script = tok.modo in ("sup", "sub")
+    mult = tok.escala_mult * (0.60 if is_script else 1.0)
+    escala_tok = escala_base * mult
+    tracking_tok = tracking_base * (0.65 if is_script else tok.escala_mult)
+
+    if tok.char == "\t":
+        adv_tab = ctx.recuo_tab_px * fator_rel
+        return [], adv_tab, adv_tab, 0.0, 0.0, False
+
+    if tok.char == " ":
+        if ctx.ritmo_humano:
+            pressao_state[0] = ctx.rng.uniform(0.88, 1.0)
+        space_tok = space_base * mult
+        adv = space_tok + ctx.rng.uniform(-2.0, 2.0) * max(0.5, escala_base)
+        return [], adv, adv, 0.0, 0.0, bool(tok.modo == "sup" and prev_alto)
+
+    if tok.char in ctx._CHARS_RETICENCIAS_SINTETICAS and tok.char not in ctx.cache:
+        center_ref_y = (
+            0.0
+            if (tok.alinhar_centro and eh_bloco_ctx)
+            else (
+                (0.27 * ctx.line_height_px * fator_rel if eh_bloco_ctx else 0.0)
+                - ctx.cell_height_px * 0.24 * escala_base
+            )
+        )
+        r_patch, r_ox, r_oy, r_w = ctx._criar_patch_reticencias(
+            tok.char,
+            tok.rgb,
+            escala_tok,
+            ctx.rng,
+            ritmo_humano=ctx.ritmo_humano,
+            pressao=pressao_state[0],
+        )
+        ops_ret = [(r_patch, r_ox + r_w * 0.5, center_ref_y + r_oy)]
+        vis_w, min_y, max_y = _medir_bounds_ops(ops_ret, r_w)
+        return ops_ret, max(r_w, vis_w) + tracking_tok, vis_w, min_y, max_y, False
+
+    rel_baseline_eq = (0.27 * ctx.line_height_px * fator_rel) if eh_bloco_ctx else 0.0
+    if tok.alinhar_centro and eh_bloco_ctx:
+        ref_y = 0.0
+    elif tok.modo == "sup":
+        if eh_bloco_ctx and prev_alto:
+            ref_y = -0.30 * ctx.glyph_line_ref_px * fator_rel
+        else:
+            ref_y = rel_baseline_eq - ctx.cell_height_px * 0.32 * escala_base
+    elif tok.modo == "sub":
+        ref_y = rel_baseline_eq + ctx.cell_height_px * 0.18 * escala_base
+    else:
+        ref_y = rel_baseline_eq
+
+    eh_alto = bool(
+        (tok.alinhar_centro and tok.escala_mult > 1.0)
+        or (tok.modo == "sup" and prev_alto)
+    )
+    ch_eff = ctx._resolver_char_token(tok, ctx.cache)
+    if ch_eff not in ctx.cache:
+        _registrar_ausente(ctx, tok.fallback_char or tok.char)
+        adv = fallback_base * mult + tracking_tok
+        return [], adv, adv, 0.0, 0.0, eh_alto
+
+    fator_tok = (
+        min(fator_variacao, ctx._FATOR_ATENUACAO_LATEX)
+        if (eh_bloco_ctx or tok.alinhar_centro or tok.escala_mult > 1.0 or is_script)
+        else fator_variacao
+    )
+    g_ops, adv, g_min_y, g_max_y = _preparar_glifo(
+        ctx,
+        ch_eff,
+        tok.rgb,
+        escala_tok,
+        tracking_tok,
+        vetor=tok.vetor,
+        alinhar_centro=(tok.alinhar_centro and eh_bloco_ctx),
+        pressao=pressao_state[0],
+        fator_variacao=fator_tok,
+    )
+    ops = [(im_op, rx, ref_y + ry) for im_op, rx, ry in g_ops]
+    vis_w, min_y, max_y = _medir_bounds_ops(ops, adv)
+    if not ops:
+        min_y, max_y = ref_y + g_min_y, ref_y + g_max_y
+    return ops, adv, vis_w, min_y, max_y, eh_alto
+
+
+def _preparar_itens(
+    ctx: RenderItemContext,
+    tokens_seq: tuple[RenderItem, ...] | list[RenderItem],
+    escala_base: float,
+    eh_bloco_ctx: bool,
+    pressao_state: list[float],
+    fator_variacao: float = 1.0,
+    parent_hl_rgb: tuple[int, int, int] | None = None,
+    parent_underline: bool = False,
+    parent_strikethrough: bool = False,
+) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float]:
+    """Prepara sequencia de RenderItems relativos a x=0, y=0."""
+    ops: list[tuple[Image.Image, float, float]] = []
+    sub_meta: list[
+        tuple[RenderItem, float, float, list[tuple[Image.Image, float, float]]]
+    ] = []
+    cursor = 0.0
+    min_y = 0.0
+    max_y = 0.0
+    max_ink_x = 0.0
+    tem_ink = False
+    prev_alto = False
+
+    for tok in tokens_seq:
+        i_ops, adv, _, _, _, eh_alto = _preparar_item(
+            ctx,
+            tok,
+            escala_base,
+            eh_bloco_ctx,
+            pressao_state,
+            prev_alto=prev_alto,
+            fator_variacao=fator_variacao,
+            parent_hl_rgb=parent_hl_rgb,
+            parent_underline=parent_underline,
+            parent_strikethrough=parent_strikethrough,
+        )
+        sub_meta.append((tok, cursor, adv, i_ops))
+        for im_op, rx, ry in i_ops:
+            px_x = cursor + rx
+            ops.append((im_op, px_x, ry))
+            if not tem_ink:
+                min_y = ry
+                max_y = ry + im_op.height
+                tem_ink = True
+            else:
+                min_y = min(min_y, ry)
+                max_y = max(max_y, ry + im_op.height)
+            max_ink_x = max(max_ink_x, px_x + im_op.width)
+        cursor += adv
+        prev_alto = eh_alto
+
+    visual_w = max_ink_x if tem_ink else cursor
+
+    has_inner_deco = any(
+        (
+            getattr(t, "highlight_rgb", None) is not None
+            and getattr(t, "highlight_rgb", None) != parent_hl_rgb
+        )
+        or (bool(getattr(t, "underline", False)) and not parent_underline)
+        or (bool(getattr(t, "strikethrough", False)) and not parent_strikethrough)
+        for t, _, _, _ in sub_meta
+    )
+    if has_inner_deco:
+        fator_rel_d = escala_base / ctx.escala
+        base_y_deco = (0.27 * ctx.line_height_px * fator_rel_d) if eh_bloco_ctx else 0.0
+        hl_ops_sub: list[tuple[Image.Image, float, float]] = []
+        hl_runs_sub = ctx._render_decorations_runs(
+            sub_meta,
+            lambda t: (
+                getattr(t, "highlight_rgb", None) is not None
+                and getattr(t, "highlight_rgb", None) != parent_hl_rgb
+            ),
+            lambda t: getattr(t, "highlight_rgb", None),
+        )
+        for hl_rgb, hx0, hx1, h_min_y, h_max_y in hl_runs_sub:
+            if hl_rgb is None or hx1 <= hx0:
+                continue
+            band_top = min(
+                h_min_y - 2.0 * ctx.dpi_scale,
+                base_y_deco - ctx.cell_height_px * 0.44 * escala_base,
+            )
+            band_bot = max(
+                h_max_y + 1.0 * ctx.dpi_scale,
+                base_y_deco + ctx.cell_height_px * 0.08 * escala_base,
+            )
+            band_h = max(14.0, band_bot - band_top)
+            rgb_u8, alpha_u8, h_ox, h_oy = ctx._criar_patch_marca_texto(
+                hx1 - hx0,
+                band_h,
+                hl_rgb,
+                escala_base,
+                ctx.rng,
+                ritmo_humano=ctx.ritmo_humano,
+            )
+            hl_rgba = np.empty((rgb_u8.shape[0], rgb_u8.shape[1], 4), dtype=np.uint8)
+            hl_rgba[:, :, :3] = rgb_u8
+            hl_rgba[:, :, 3] = alpha_u8
+            hl_ops_sub.append(
+                (Image.fromarray(hl_rgba, mode="RGBA"), hx0 + h_ox, band_top + h_oy)
+            )
+
+        fg_ops_sub: list[tuple[Image.Image, float, float]] = []
+        if not parent_underline:
+            ul_runs_sub = ctx._render_decorations_runs(
+                sub_meta,
+                lambda t: bool(getattr(t, "underline", False)),
+                lambda t: t.rgb,
+            )
+            ul_offset_y = base_y_deco + max(
+                4.0 * ctx.dpi_scale, ctx.cell_height_px * 0.09 * escala_base
+            )
+            for u_rgb, ux0, ux1, _, u_max_y in ul_runs_sub:
+                if ux1 <= ux0:
+                    continue
+                u_y = max(ul_offset_y, u_max_y + 3.0 * ctx.dpi_scale)
+                u_patch, u_ox, u_oy = ctx._criar_patch_sublinhado(
+                    ux1 - ux0,
+                    u_rgb,
+                    escala_base,
+                    ctx.rng,
+                    ritmo_humano=ctx.ritmo_humano,
+                )
+                fg_ops_sub.append((u_patch, ux0 + u_ox, u_y + u_oy))
+
+        if not parent_strikethrough:
+            st_runs_sub = ctx._render_decorations_runs(
+                sub_meta,
+                lambda t: bool(getattr(t, "strikethrough", False)),
+                lambda t: t.rgb,
+            )
+            for s_rgb, sx0, sx1, s_min_y, s_max_y in st_runs_sub:
+                if sx1 <= sx0:
+                    continue
+                has_tall_sub = any(
+                    (
+                        isinstance(
+                            tok,
+                            (
+                                FractionToken,
+                                TallOpToken,
+                                SqrtToken,
+                                MatrixToken,
+                                CasesToken,
+                                AlignedToken,
+                                BoxedToken,
+                            ),
+                        )
+                        or (
+                            isinstance(tok, RenderToken)
+                            and tok.alinhar_centro
+                            and tok.escala_mult > 1.0
+                        )
+                    )
+                    for tok, cx, adv, _ in sub_meta
+                    if bool(getattr(tok, "strikethrough", False))
+                    and not ctx._item_is_blank_space(tok)
+                    and tok.rgb == s_rgb
+                    and (cx + max(adv, 1.0)) >= (sx0 - 1.0)
+                    and cx <= (sx1 + 1.0)
+                )
+                is_tall_sub_span = (
+                    s_max_y - s_min_y
+                ) > ctx.cell_height_px * 0.72 * escala_base
+                if (has_tall_sub or is_tall_sub_span) and s_max_y > s_min_y:
+                    st_offset_y = (s_min_y + s_max_y) * 0.5
+                else:
+                    st_offset_y = base_y_deco - max(
+                        3.0 * ctx.dpi_scale,
+                        min(
+                            max(0.0, base_y_deco - s_min_y) * 0.35
+                            if s_min_y < base_y_deco - 2.0
+                            else ctx.cell_height_px * 0.13 * escala_base,
+                            ctx.cell_height_px * 0.20 * escala_base,
+                        ),
+                    )
+                s_patch, s_ox, s_oy = ctx._criar_patch_rasura(
+                    sx1 - sx0,
+                    s_rgb,
+                    escala_base,
+                    ctx.rng,
+                    ritmo_humano=ctx.ritmo_humano,
+                )
+                fg_ops_sub.append((s_patch, sx0 + s_ox, st_offset_y + s_oy))
+
+        if hl_ops_sub or fg_ops_sub:
+            ops = hl_ops_sub + ops + fg_ops_sub
+
+    return ops, cursor, visual_w, min_y, max_y

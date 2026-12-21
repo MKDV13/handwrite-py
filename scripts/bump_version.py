@@ -65,7 +65,7 @@ DOC_PATTERNS = (
     re.compile(
         rf"(?m)^(?P<prefix>.*\[MKDV13/handwrite-py\]"
         rf"\(https://github\.com/MKDV13/handwrite-py\) \(`v)"
-        rf"(?P<version>{VERSION_PATTERN})(?P<suffix>`\)\.)$"
+        rf"(?P<version>{VERSION_PATTERN})(?P<suffix>`\)\.)(?=\r?$)"
     ),
 )
 DOC_PATHS = (

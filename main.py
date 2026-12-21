@@ -1,8 +1,9 @@
-"""Ponto de entrada desktop v1.1.0 do HandwritePy via pywebview."""
+"""Ponto de entrada desktop do HandwritePy via pywebview."""
 
 from __future__ import annotations
 
 import errno
+import logging
 import socket
 import sys
 from pathlib import Path
@@ -14,6 +15,9 @@ if _SRC.is_dir() and str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from handwrite.profiles import resolve_writable_base_dir  # noqa: E402
+from handwrite.logging_setup import configure_logging, install_exception_hooks  # noqa: E402
+
+logger = logging.getLogger(__name__)
 
 # Conjunto completo de portas bloqueadas pelo padrao WHATWG Fetch / Chromium
 # (net/base/port_util.cc), incluindo portas < 1024 e portas >= 1024 restritas.
@@ -226,6 +230,7 @@ def _attach_native_drop(window: Any, bridge: Any) -> None:
     try:
         from webview.dom import DOMEventHandler
     except Exception:
+        logger.debug("Drop nativo indisponível neste ambiente", exc_info=True)
         bridge._set_native_drop_enabled(False)
         return
 
@@ -245,13 +250,14 @@ def _attach_native_drop(window: Any, bridge: Any) -> None:
         try:
             window._handwrite_native_drop_attached = True
         except Exception:
-            pass
+            logger.debug("Falha ao marcar drop nativo como conectado", exc_info=True)
         bridge._set_native_drop_enabled(True)
         try:
             window.evaluate_js("window.__handwriteNativeDropReady = true;")
         except Exception:
-            pass
+            logger.debug("Falha ao sinalizar disponibilidade de drop nativo", exc_info=True)
     except Exception:
+        logger.debug("Falha ao conectar drop nativo", exc_info=True)
         bridge._set_native_drop_enabled(False)
 
 
@@ -269,10 +275,12 @@ def main() -> None:
     from handwrite.bridge import HandwriteBridge
 
     base_dir = _base_dir()
+    configure_logging(base_dir)
+    install_exception_hooks()
     try:
         _cleanup_post_boot_update_artifacts(base_dir)
     except Exception:
-        pass
+        logger.debug("Falha ao limpar artefatos de atualização após inicialização", exc_info=True)
     res_dir = _resource_dir()
     index_path = resolve_ui_index(res_dir)
     if not index_path.is_file():
@@ -299,7 +307,7 @@ def main() -> None:
     try:
         window.events.closed += bridge._cleanup_dropped_temp_files
     except Exception:
-        pass
+        logger.debug("Falha ao registrar limpeza ao fechar a janela", exc_info=True)
     icon_path = resolve_app_icon(effective_res_dir) or resolve_app_icon()
     start_kwargs: dict[str, Any] = {
         "func": _attach_native_drop,
@@ -323,7 +331,7 @@ def main() -> None:
         try:
             bridge._cleanup_for_exit()
         except Exception:
-            pass
+            logger.debug("Falha durante a limpeza ao encerrar o aplicativo", exc_info=True)
 
 
 if __name__ == "__main__":

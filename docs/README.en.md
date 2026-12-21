@@ -6,7 +6,7 @@
 
 Desktop application that turns typed text and LaTeX math into natural-looking handwritten pages using your own handwriting captured from printable A4 guide sheets.
 
-[![Version](https://img.shields.io/badge/version-v1.1.0-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
+[![Version](https://img.shields.io/badge/version-v1.3.3-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
 ![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20PyMuPDF-4B5563?style=flat-square)
@@ -36,7 +36,7 @@ Key highlights:
 - **Desktop usability:**
   - **Drag-and-drop:** drop `.hwpy` project files on any tab, scanned PDFs/images/`layout*.json` on **Guide Sheet & Scan**, and custom background sheets (PDF/image) on **Write**.
   - **Draggable splitter:** resize the editor and preview panels between `28%` and `72%` (double-click to reset to `50%`; width preference is saved automatically).
-  - **Update checker:** automatic and manual checks for new versions via GitHub Releases (`MKDV13/handwrite-py`).
+  - **Update checker:** automatic and manual checks via GitHub Releases (`MKDV13/handwrite-py`); downloads are verified against `SHA256SUMS.txt` before an atomic executable replacement on Windows.
   - **Windows Desktop shortcut and safe persistence:** one-click button in **Settings** to create `HandwritePy.lnk` on the Desktop, plus safe data persistence in `%LOCALAPPDATA%\HandwritePy` in standalone executable mode.
 - **Projects and localization:** save and reopen `.hwpy` project files, switch the UI language between `PT-BR`, `EN`, `ES`, `RU`, and `FR`, and choose `System`, `Light`, or `Dark` themes.
 
@@ -49,8 +49,9 @@ Key highlights:
 
 | File / Module | Role | Interface / Entrypoint |
 | --- | --- | --- |
-| [main.py](../main.py) | Main desktop application (`v1.1.0`) via `pywebview` with 4 tabs: **Write**, **My Handwriting**, **Guide Sheet & Scan**, and **Settings** | Desktop GUI (`python main.py`) |
+| [main.py](../main.py) | Main desktop application (`v1.3.3`) via `pywebview` with 4 tabs: **Write**, **My Handwriting**, **Guide Sheet & Scan**, and **Settings** | Desktop GUI (`python main.py`) |
 | [src/handwrite/bridge.py](../src/handwrite/bridge.py) | `HandwriteBridge` (`pywebview` `js_api`): previews, continuous or region-based PDF export, digital glyph capture, drag-and-drop, splitter persistence, Windows shortcut, and update checker | Internal API |
+| [src/handwrite/updater.py](../src/handwrite/updater.py) | SHA-256 verification, staged downloads, and atomic Windows executable replacement | Internal API |
 | [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Generates A4 PDF guide sheets with corner fiducials, top OMR bar, and fallback `layout*.json` | CLI and API |
 | [src/handwrite/extractor.py](../src/handwrite/extractor.py) · [extrair_glifos.py](../extrair_glifos.py) | Lighting normalization, fiducial and OMR detection, projective rectification, and RGBA glyph extraction + `metadados.json` | CLI and API |
 | [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Handwritten page composition, procedural micro-variation, inline highlights/underlining/strike-through, embedded figures, and PDF/PNG export | CLI and API |
@@ -204,8 +205,9 @@ handwrite-py/
 ├── scripts/
 │   └── gerar_demo_profile.py        # Synthetic Demo profile generator
 ├── src/handwrite/
-│   ├── __init__.py                  # Version (1.1.0) and public exports
+│ ├── __init__.py                  # Version (1.3.3) and public exports
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
+│ ├── updater.py                   # SHA-256 verification and atomic Windows replacement
 │   ├── sheets.py                    # A4 guide sheets, fiducials, and OMR encoding
 │   ├── extractor.py                 # Projective rectification, OMR, and RGBA extraction
 │   ├── renderer.py                  # A4 rendering (PNG/PDF), rhythm, and alignment

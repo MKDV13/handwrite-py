@@ -24,7 +24,9 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install -r requirements-dev.txt
       - name: Lint Python
-        run: ruff check --select F,E9,B src tests main.py gerar_folha.py renderizar_texto.py
+        run: ruff check src tests scripts main.py gerar_folha.py extrair_glifos.py renderizar_texto.py
+      - name: Check version consistency
+        run: python scripts/bump_version.py --check
       - name: Test Python
         run: pytest tests -q
 
@@ -32,8 +34,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
       - name: Check JavaScript syntax
         run: find ui/js -name '*.js' -print0 | xargs -0 -n1 node --check

@@ -6,7 +6,7 @@
 
 Application de bureau qui transforme du texte saisi et des expressions LaTeX en pages manuscrites réalistes à partir de votre propre écriture capturée sur des feuilles-guides A4 imprimables.
 
-[![Version](https://img.shields.io/badge/version-v1.1.0-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
+[![Version](https://img.shields.io/badge/version-v1.3.3-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
 ![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20PyMuPDF-4B5563?style=flat-square)
@@ -36,7 +36,7 @@ Points clés :
 - **Ergonomie desktop :**
   - **Glisser-déposer (drag-and-drop) :** déposez des projets `.hwpy` sur n'importe quel onglet, des PDF/images/`layout*.json` sur **Feuille-Guide & Scan** (*Guide Sheet & Scan*), et une feuille de fond personnalisée (PDF/image) sur **Écrire** (*Write*).
   - **Séparateur redimensionnable :** ajustez la largeur entre l'éditeur et l'aperçu de `28%` à `72%` (double-clic pour réinitialiser à `50%` ; préférence sauvegardée automatiquement).
-  - **Vérificateur de mises à jour :** vérification automatique et manuelle via GitHub Releases (`MKDV13/handwrite-py`).
+  - **Vérificateur de mises à jour :** vérification automatique et manuelle via GitHub Releases (`MKDV13/handwrite-py`) ; les téléchargements sont vérifiés par `SHA256SUMS.txt` avant le remplacement atomique de l'exécutable sous Windows.
   - **Raccourci Windows et persistance sécurisée :** bouton dans **Paramètres** (*Settings*) pour créer `HandwritePy.lnk` sur le Bureau, et persistance sécurisée dans `%LOCALAPPDATA%\HandwritePy` en mode exécutable.
 - **Projets et localisation :** enregistrez et rouvrez des projets `.hwpy`, choisissez la langue de l'interface parmi `PT-BR`, `EN`, `ES`, `RU` et `FR`, ainsi que le thème (`Système`, `Clair` ou `Sombre`).
 
@@ -49,8 +49,9 @@ Points clés :
 
 | Fichier / Module | Rôle dans le projet | Interface / Point d'entrée |
 | --- | --- | --- |
-| [main.py](../main.py) | Application de bureau principale (`v1.1.0`) via `pywebview` avec 4 onglets : **Écrire**, **Ma Calligraphie**, **Feuille-Guide & Scan** et **Paramètres** | GUI desktop (`python main.py`) |
+| [main.py](../main.py) | Application de bureau principale (`v1.3.3`) via `pywebview` avec 4 onglets : **Écrire**, **Ma Calligraphie**, **Feuille-Guide & Scan** et **Paramètres** | GUI desktop (`python main.py`) |
 | [src/handwrite/bridge.py](../src/handwrite/bridge.py) | Passerelle `HandwriteBridge` (`js_api` de `pywebview`) : aperçus, export PDF continu ou par régions, capture numérique des glyphes, drag-and-drop, séparateur, raccourci Windows et vérificateur de mises à jour | API interne |
+| [src/handwrite/updater.py](../src/handwrite/updater.py) | Vérification SHA-256, téléchargement en staging et remplacement atomique de l'exécutable sous Windows | API interne |
 | [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Génération des feuilles-guides A4 en PDF avec marqueurs fiduciaires, barre OMR en haut et `layout*.json` de secours | CLI et API |
 | [src/handwrite/extractor.py](../src/handwrite/extractor.py) · [extrair_glifos.py](../extrair_glifos.py) | Normalisation d'éclairage, détection des fiduciaires et de l'OMR, redressement projectif et extraction de glyphes RGBA + `metadados.json` | CLI et API |
 | [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Composition manuscrite, micro-variation procédurale, surlignage/soulignement/barré inline, figures intégrées et export PDF/PNG | CLI et API |
@@ -204,8 +205,9 @@ handwrite-py/
 ├── scripts/
 │   └── gerar_demo_profile.py        # Générateur du profil synthétique Demo
 ├── src/handwrite/
-│   ├── __init__.py                  # Version (1.1.0) et exports publics
+│ ├── __init__.py                  # Version (1.3.3) et exports publics
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
+│ ├── updater.py                   # Vérification SHA-256 et remplacement atomique sous Windows
 │   ├── sheets.py                    # Feuilles-guides A4, fiduciaires et encodage OMR
 │   ├── extractor.py                 # Redressement projectif, OMR et extraction RGBA
 │   ├── renderer.py                  # Rendu A4 (PNG/PDF), rythme et alignement

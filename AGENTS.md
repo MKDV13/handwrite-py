@@ -24,7 +24,8 @@ Crie o ambiente virtual na raiz e use os executáveis diretamente:
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.venv\Scripts\ruff.exe check --select F,E9,B src tests main.py gerar_folha.py renderizar_texto.py
+.venv\Scripts\ruff.exe check src tests scripts main.py gerar_folha.py extrair_glifos.py renderizar_texto.py
+.venv\Scripts\python.exe scripts\bump_version.py --check
 .venv\Scripts\python.exe -m pytest tests -q
 ```
 

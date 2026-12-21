@@ -62,8 +62,8 @@ Key highlights:
 | [src/handwrite/profiles.py](../src/handwrite/profiles.py) | Profile management (create, clone, delete variations, baseline offset updates, atomic writes, and writable dir resolution) | Internal API |
 | [src/handwrite/projects.py](../src/handwrite/projects.py) | `.hwpy` project read/write (schema `1.0`) and text sanitization (`limpar_texto_ia`) | Internal API |
 | [scripts/gerar_demo_profile.py](../scripts/gerar_demo_profile.py) | Generator for the read-only synthetic `Demo` profile in `assets/demo_profile/` | Utility script |
-| [ui/js/digital_pad.js](../ui/js/digital_pad.js) | Native Digital Pad glyph capture |
-| [ui/js/pdf_regions.js](../ui/js/pdf_regions.js) | PDF-region editing and fill mode |
+| [ui/js/digital_pad.js](../ui/js/digital_pad.js) | Native Digital Pad glyph capture | UI module / frontend |
+| [ui/js/pdf_regions.js](../ui/js/pdf_regions.js) | PDF-region editing and fill mode | UI module / frontend |
 
 ### Supported formats, ruling, and options
 
@@ -102,7 +102,7 @@ python main.py
 ```
 
 > [!TIP]
-> To try the app immediately without scanning anything, keep the built-in read-only **Demo** profile selected ([assets/demo_profile/metadados.json](../assets/demo_profile/metadados.json) — **245 characters**, **490 variations**, and **100% FR** coverage). Type text or LaTeX formulas in **Write**, click **Update preview**, and save via **Export PDF**.
+> To try the app immediately without scanning anything, keep the built-in read-only **Demo** profile selected ([assets/demo_profile/metadados.json](../assets/demo_profile/metadados.json) — **267 characters**, **534 variations**, with **100%** coverage in PT-BR (104/104), EN (78/78), ES (96/96), RU (92/92), FR (114/114), and Math (69/69)). Type text or LaTeX formulas in **Write**, click **Update preview**, and save via **Export PDF**.
 
 ### Quick CLI examples
 
@@ -201,25 +201,39 @@ handwrite-py/
 ├── assets/
 │   ├── icon.ico                     # Windows icon
 │   ├── icon.png                     # Cross-platform icon
-│   └── demo_profile/                # Demo profile (245 chars / 490 variations; FR 100%)
+│   └── demo_profile/                # Demo profile (267 chars / 534 variations; PT-BR 104/104, EN 78/78, ES 96/96, RU 92/92, FR 114/114, Math 69/69)
 ├── scripts/
-│   └── gerar_demo_profile.py        # Synthetic Demo profile generator
+│   ├── gerar_demo_profile.py        # Synthetic Demo profile generator
+│   └── bump_version.py              # Version anchor checking and updates
 ├── src/handwrite/
-│ ├── __init__.py                  # Version (1.3.4) and public exports
+│   ├── __init__.py                  # Version (1.3.4) and public exports
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
-│ ├── updater.py                   # SHA-256 verification and atomic Windows replacement
+│   ├── bridge_drops.py              # Bridge drag-and-drop
+│   ├── bridge_figures.py            # Bridge figure resolution
+│   ├── bridge_pdf_regions.py        # PDF-region export and fill
+│   ├── bridge_updates.py            # Update-checker integration
+│   ├── bridge_utils.py              # Shared bridge utilities
+│   ├── updater.py                   # SHA-256 verification and atomic Windows replacement
 │   ├── sheets.py                    # A4 guide sheets, fiducials, and OMR encoding
 │   ├── extractor.py                 # Projective rectification, OMR, and RGBA extraction
 │   ├── renderer.py                  # A4 rendering (PNG/PDF), rhythm, and alignment
+│   ├── renderer_compose.py          # Rendering composition and pagination
+│   ├── renderer_items.py            # Rendering item preparation and selection
+│   ├── renderer_layout.py           # Rendering layout and positioning
+│   ├── renderer_patches.py          # Rendering compatibility patches
+│   ├── renderer_pdf_regions.py      # Rendering into PDF regions
 │   ├── markup.py                    # Highlights, underlining, strike-through, and figure blocks
 │   ├── latex.py                     # LaTeX Level 3 parser/tokenizer
+│   ├── latex_commands.py            # LaTeX commands and handlers
+│   ├── logging_setup.py             # UTF-8 rotating log configuration
 │   ├── paper.py                     # A4 ruling and custom sheet detection
 │   ├── scanner.py                   # Scanned-page finishing (multiply/texture)
 │   ├── profiles.py                  # Profiles, atomic writes, and writable dir resolution
 │   └── projects.py                  # .hwpy projects (schema 1.0) and limpar_texto_ia
 ├── ui/
 │   ├── index.html                   # 4-tab layout (Write, My Handwriting, Guide Sheet & Scan, Settings)
-│   ├── js/                          # app.js, digital_pad.js, editor.js, i18n.js, inspector.js, pdf_regions.js, preview.js, sheets.js
+│   ├── js/                          # app.js, digital_pad.js, dnd.js, editor.js, i18n.js, inspector.js, modals.js, pdf_regions.js, preview.js, project_io.js, settings.js, sheets.js
+│   │   └── locales/                 # pt-BR.js, en.js, es.js, ru.js, fr.js
 │   └── styles/                      # tokens.css and app.css
 └── tests/
     ├── test_pipeline.py             # End-to-end synthetic pipeline test
@@ -283,6 +297,8 @@ Desktop flow: the static frontend in `ui/` (`PT-BR`, `EN`, `ES`, `RU`, `FR`) tal
 - **Editor splitter:** range `0.28` to `0.72` (default `0.50`).
 - **Quick preview:** capped at `10` pages (max width `1100 px`, JPEG quality `88`); PDF export always renders the full document.
 - **Executable persistence:** defaults to `%LOCALAPPDATA%\HandwritePy`; enables portable mode if `portable.flag`, `.portable`, `perfis/`, `preferencias.json`, or `glifos/metadados.json` exists next to the `.exe`.
+- **`.hwpy` projects:** up to `250` regions, `15 MiB` for embedded PDFs, `64 MiB` total for figures, and `128 MiB` for the complete project (`src/handwrite/projects.py`).
+- **Logs:** `src/handwrite/logging_setup.py` writes UTF-8 `logs/app.log`, rotating at `1 MiB` (`1_048_576` bytes) and retaining `3` backups.
 
 </details>
 
@@ -301,6 +317,8 @@ When your `.venv` is activated:
 pytest tests -q
 ```
 
+CI runs `ruff check`, `python scripts/bump_version.py --check`, `pytest tests -q`, and JavaScript syntax checks with `node --check` on `ui/js/*.js`.
+
 ### Test files
 
 | File | Main coverage |
@@ -318,6 +336,13 @@ pytest tests -q
 | [tests/test_updates.py](../tests/test_updates.py) | GitHub Releases update checker, SemVer, and URL safety |
 | [tests/test_audit_lote1.py](../tests/test_audit_lote1.py) | Regression and concurrency (audit batch 1) |
 | [tests/test_audit_lote2.py](../tests/test_audit_lote2.py) | Regression and integration (audit batch 2) |
+| [tests/test_bump_version.py](../tests/test_bump_version.py) | Version-anchor consistency and atomic updates |
+| [tests/test_latex_tokenizer.py](../tests/test_latex_tokenizer.py) | LaTeX tokenizer handlers, BRL currency, styles, and safe degradation |
+| [tests/test_logging_setup.py](../tests/test_logging_setup.py) | UTF-8 rotating logs, idempotency, and exception hooks |
+| [tests/test_renderer_compose.py](../tests/test_renderer_compose.py) | Pagination, `max_paginas`, `box mode`, layer order, and figure blocks |
+| [tests/test_renderer_items.py](../tests/test_renderer_items.py) | Context, no-immediate-repeat choice, unique warnings, and token preparation |
+| [tests/test_safe_port.py](../tests/test_safe_port.py) | WHATWG/Chromium restricted-port filter, free localhost port, and native drop |
+| [tests/test_updater.py](../tests/test_updater.py) | Updater capabilities, staging, SHA-256 verification, and bridge |
 
 > **Note:** to regenerate the built-in synthetic profile in `assets/demo_profile/`, run `python scripts/gerar_demo_profile.py` (uses system TTF fonts).
 
@@ -325,4 +350,4 @@ pytest tests -q
 
 ## Credits
 
-Developed and maintained by [MKDV13](https://github.com/MKDV13) — official repository [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.1.0`).
+Developed and maintained by [MKDV13](https://github.com/MKDV13) — official repository [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.3.4`).

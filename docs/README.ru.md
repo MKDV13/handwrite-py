@@ -62,8 +62,8 @@
 | [src/handwrite/profiles.py](../src/handwrite/profiles.py) | Управление профилями (создание, клонирование, удаление вариантов, базовая линия, атомарная запись и выбор рабочей папки) | Внутренний API |
 | [src/handwrite/projects.py](../src/handwrite/projects.py) | Чтение/запись проектов `.hwpy` (схема `1.0`) и очистка текста (`limpar_texto_ia`) | Внутренний API |
 | [scripts/gerar_demo_profile.py](../scripts/gerar_demo_profile.py) | Генератор синтетического профиля только для чтения `Demo` в `assets/demo_profile/` | Вспомогательный скрипт |
-| [ui/js/digital_pad.js](../ui/js/digital_pad.js) | Встроенный Digital Pad для захвата глифов |
-| [ui/js/pdf_regions.js](../ui/js/pdf_regions.js) | Редактирование и заполнение областей PDF |
+| [ui/js/digital_pad.js](../ui/js/digital_pad.js) | Встроенный Digital Pad для захвата глифов | Модуль UI / frontend |
+| [ui/js/pdf_regions.js](../ui/js/pdf_regions.js) | Редактирование и заполнение областей PDF | Модуль UI / frontend |
 
 ### Поддерживаемые форматы, линовки и параметры
 
@@ -102,7 +102,7 @@ python main.py
 ```
 
 > [!TIP]
-> Чтобы попробовать приложение сразу без сканирования бланков, оставьте выбранным встроенный профиль только для чтения **Demo** ([assets/demo_profile/metadados.json](../assets/demo_profile/metadados.json) — **245 символов**, **490 вариантов**, покрытие FR **100%**). Введите текст или формулы LaTeX во вкладке **Писать**, нажмите **Обновить предпросмотр** и сохраните результат через **Экспорт PDF**.
+> Чтобы попробовать приложение сразу без сканирования бланков, оставьте выбранным встроенный профиль только для чтения **Demo** ([assets/demo_profile/metadados.json](../assets/demo_profile/metadados.json) — **267 символов**, **534 варианта**, покрытие **100%**: PT-BR (104/104), EN (78/78), ES (96/96), RU (92/92), FR (114/114) и математика (69/69)). Введите текст или формулы LaTeX во вкладке **Писать**, нажмите **Обновить предпросмотр** и сохраните результат через **Экспорт PDF**.
 
 ### Быстрые примеры CLI
 
@@ -201,25 +201,39 @@ handwrite-py/
 ├── assets/
 │   ├── icon.ico                     # Иконка Windows
 │   ├── icon.png                     # Кроссплатформенная иконка
-│   └── demo_profile/                # Профиль Demo (245 симв. / 490 вариантов; FR 100%)
+│   └── demo_profile/                # Профиль Demo (267 симв. / 534 варианта; PT-BR 104/104, EN 78/78, ES 96/96, RU 92/92, FR 114/114, математика 69/69)
 ├── scripts/
-│   └── gerar_demo_profile.py        # Генератор синтетического профиля Demo
+│   ├── gerar_demo_profile.py        # Генератор синтетического профиля Demo
+│   └── bump_version.py              # Проверка и обновление версионных привязок
 ├── src/handwrite/
-│ ├── __init__.py                  # Версия (1.3.4) и публичный экспорт
+│   ├── __init__.py                  # Версия (1.3.4) и публичный экспорт
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
-│ ├── updater.py                   # Проверка SHA-256 и атомарная замена в Windows
+│   ├── bridge_drops.py              # Drag-and-drop моста
+│   ├── bridge_figures.py            # Разрешение рисунков в мосте
+│   ├── bridge_pdf_regions.py        # Экспорт и заполнение PDF по областям
+│   ├── bridge_updates.py            # Интеграция проверки обновлений
+│   ├── bridge_utils.py              # Общие утилиты моста
+│   ├── updater.py                   # Проверка SHA-256 и атомарная замена в Windows
 │   ├── sheets.py                    # Бланки A4, реперные метки и кодирование OMR
 │   ├── extractor.py                 # Проективное выравнивание, OMR и извлечение RGBA
 │   ├── renderer.py                  # Рендеринг A4 (PNG/PDF), ритм и выравнивание
+│   ├── renderer_compose.py          # Композиция и пагинация рендеринга
+│   ├── renderer_items.py            # Подготовка и выбор элементов рендеринга
+│   ├── renderer_layout.py           # Макет и размещение элементов рендеринга
+│   ├── renderer_patches.py          # Патчи совместимости рендеринга
+│   ├── renderer_pdf_regions.py      # Рендеринг в области PDF
 │   ├── markup.py                    # Выделение, подчёркивание, зачёркивание и рисунки
 │   ├── latex.py                     # Парсер/токенизатор LaTeX уровня 3
+│   ├── latex_commands.py            # Команды и обработчики LaTeX
+│   ├── logging_setup.py             # Настройка ротации логов UTF-8
 │   ├── paper.py                     # Линовка A4 и распознавание своего листа
 │   ├── scanner.py                   # Обработка под скан (multiply/текстура)
 │   ├── profiles.py                  # Профили, атомарная запись и выбор рабочей папки
 │   └── projects.py                  # Проекты .hwpy (схема 1.0) и limpar_texto_ia
 ├── ui/
 │   ├── index.html                   # 4 вкладки (Писать, Мой почерк, Бланки и скан, Настройки)
-│   ├── js/                          # app.js, digital_pad.js, editor.js, i18n.js, inspector.js, pdf_regions.js, preview.js, sheets.js
+│   ├── js/                          # app.js, digital_pad.js, dnd.js, editor.js, i18n.js, inspector.js, modals.js, pdf_regions.js, preview.js, project_io.js, settings.js, sheets.js
+│   │   └── locales/                 # pt-BR.js, en.js, es.js, ru.js, fr.js
 │   └── styles/                      # tokens.css и app.css
 └── tests/
     ├── test_pipeline.py             # Сквозной синтетический тест пайплайна
@@ -283,6 +297,8 @@ handwrite-py/
 - **Разделитель редактора:** диапазон от `0.28` до `0.72` (по умолчанию `0.50`).
 - **Быстрый предпросмотр:** ограничен `10` страницами (макс. ширина `1100 px`, качество JPEG `88`); экспорт PDF включает весь документ.
 - **Хранение в `.exe`:** по умолчанию `%LOCALAPPDATA%\HandwritePy`; портативный режим включается при наличии `portable.flag`, `.portable`, `perfis/`, `preferencias.json` или `glifos/metadados.json` рядом с `.exe`.
+- **Проекты `.hwpy`:** до `250` областей, `15 MiB` для встроенного PDF, `64 MiB` суммарно для рисунков и `128 MiB` для всего проекта (`src/handwrite/projects.py`).
+- **Логи:** `src/handwrite/logging_setup.py` записывает UTF-8 в `logs/app.log`, ротирует файл при `1 MiB` (`1_048_576` байт) и хранит `3` резервные копии.
 
 </details>
 
@@ -301,6 +317,8 @@ handwrite-py/
 pytest tests -q
 ```
 
+CI выполняет `ruff check`, `python scripts/bump_version.py --check`, `pytest tests -q` и проверку синтаксиса JavaScript через `node --check` для `ui/js/*.js`.
+
 ### Тестовые файлы
 
 | Файл | Основное покрытие |
@@ -318,6 +336,13 @@ pytest tests -q
 | [tests/test_updates.py](../tests/test_updates.py) | Проверка обновлений через GitHub Releases, SemVer и безопасность URL |
 | [tests/test_audit_lote1.py](../tests/test_audit_lote1.py) | Регрессия и многопоточность (аудит пакет 1) |
 | [tests/test_audit_lote2.py](../tests/test_audit_lote2.py) | Регрессия и интеграция (аудит пакет 2) |
+| [tests/test_bump_version.py](../tests/test_bump_version.py) | Согласованность и атомарное обновление версионных привязок |
+| [tests/test_latex_tokenizer.py](../tests/test_latex_tokenizer.py) | Обработчики токенизатора LaTeX, валюта BRL, стили и безопасная деградация |
+| [tests/test_logging_setup.py](../tests/test_logging_setup.py) | Ротация логов UTF-8, идемпотентность и хуки исключений |
+| [tests/test_renderer_compose.py](../tests/test_renderer_compose.py) | Пагинация, `max_paginas`, `box mode`, порядок слоёв и блоки рисунков |
+| [tests/test_renderer_items.py](../tests/test_renderer_items.py) | Контекст, выбор без немедленного повтора, уникальные warnings и подготовка токенов |
+| [tests/test_safe_port.py](../tests/test_safe_port.py) | Фильтр портов WHATWG/Chromium, свободный localhost-порт и нативный drop |
+| [tests/test_updater.py](../tests/test_updater.py) | Возможности updater, staging, проверка SHA-256 и мост |
 
 > **Примечание:** чтобы перегенерировать встроенный синтетический профиль в `assets/demo_profile/`, выполните `python scripts/gerar_demo_profile.py` (использует системные шрифты TTF).
 
@@ -325,4 +350,4 @@ pytest tests -q
 
 ## Авторы
 
-Разработка и поддержка: [MKDV13](https://github.com/MKDV13) — официальный репозиторий [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.1.0`).
+Разработка и поддержка: [MKDV13](https://github.com/MKDV13) — официальный репозиторий [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.3.4`).

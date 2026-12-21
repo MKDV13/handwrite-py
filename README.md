@@ -6,7 +6,7 @@
 
 Aplicação desktop que transforma texto digitado e expressões LaTeX em páginas manuscritas realistas usando sua própria caligrafia capturada em folhas-guia A4.
 
-[![Versão](https://img.shields.io/badge/versão-v1.1.0-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
+[![Versão](https://img.shields.io/badge/versão-v1.3.3-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
 ![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20PyMuPDF-4B5563?style=flat-square)
@@ -36,7 +36,7 @@ Principais diferenciais:
 - **Usabilidade desktop:**
   - **Drag-and-drop:** arraste e solte arquivos `.hwpy` em qualquer aba, PDFs/imagens/`layout*.json` na aba **Folha-Guia & Scan** e folha de fundo personalizada (PDF/imagem) na aba **Escrever**.
   - **Divisória arrastável:** redimensione os painéis do editor e da prévia entre `28%` e `72%` (duplo clique restaura `50%`; a preferência é salva automaticamente).
-  - **Verificador de atualizações:** checagem automática e manual de novas versões via GitHub Releases (`MKDV13/handwrite-py`).
+  - **Verificador de atualizações:** checagem automática e manual via GitHub Releases (`MKDV13/handwrite-py`); o executável baixado é validado por `SHA256SUMS.txt` e substituído atomicamente no Windows.
   - **Atalho no Windows e persistência segura:** botão nas **Configurações** para criar `HandwritePy.lnk` na Área de Trabalho e persistência segura em `%LOCALAPPDATA%\HandwritePy` no modo executável.
 - **Projetos e localização:** salve e reabra projetos `.hwpy`, alterne o idioma da interface entre `PT-BR`, `EN`, `ES`, `RU` e `FR`, e escolha o tema (`Sistema`, `Claro` ou `Escuro`).
 
@@ -49,8 +49,9 @@ Principais diferenciais:
 
 | Arquivo / Módulo | Papel no projeto | Interface / Ponto de entrada |
 | --- | --- | --- |
-| [main.py](main.py) | Aplicação desktop principal (`v1.1.0`) via `pywebview` com 4 abas: **Escrever**, **Minha Caligrafia**, **Folha-Guia & Scan** e **Configurações** | GUI desktop (`python main.py`) |
+| [main.py](main.py) | Aplicação desktop principal (`v1.3.3`) via `pywebview` com 4 abas: **Escrever**, **Minha Caligrafia**, **Folha-Guia & Scan** e **Configurações** | GUI desktop (`python main.py`) |
 | [src/handwrite/bridge.py](src/handwrite/bridge.py) | Ponte `HandwriteBridge` (`js_api` do `pywebview`): renderização de prévias, exportação PDF contínua ou por regiões, captura de glifos digitais, drag-and-drop, divisória, atalho Windows e verificador de atualizações | API interna |
+| [src/handwrite/updater.py](src/handwrite/updater.py) | Verificação SHA-256, download em staging e troca atômica do executável no Windows | API interna |
 | [src/handwrite/extractor.py](src/handwrite/extractor.py) · [extrair_glifos.py](extrair_glifos.py) | Normalização de iluminação, detecção de fiduciais e OMR, retificação projetiva e extração de glifos RGBA + `metadados.json` | CLI e API |
 | [src/handwrite/renderer.py](src/handwrite/renderer.py) · [renderizar_texto.py](renderizar_texto.py) | Composição manuscrita, microvariação procedural, destaques/sublinhado/rasura, figuras incorporadas, quebra de linha e exportação PDF/PNG | CLI e API |
 | [src/handwrite/markup.py](src/handwrite/markup.py) | Parser de formatação inline (`[hl]`, `[u]`, `[s]`) e blocos de figura `[img:...]` | API interna |
@@ -203,8 +204,9 @@ handwrite-py/
 ├── scripts/
 │   └── gerar_demo_profile.py        # Gerador do perfil sintético Demo
 ├── src/handwrite/
-│   ├── __init__.py                  # Versão (1.1.0) e exportações públicas
+│ ├── __init__.py # Versão (1.3.3) e exportações públicas
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
+│ ├── updater.py                   # Verificação SHA-256 e troca atômica no Windows
 │   ├── sheets.py                    # Folhas-guia A4, fiduciais e codificação OMR
 │   ├── extractor.py                 # Retificação projetiva, OMR e extração RGBA
 │   ├── renderer.py                  # Renderização A4 (PNG/PDF), ritmo e alinhamento

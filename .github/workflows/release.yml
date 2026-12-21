@@ -71,7 +71,7 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install -r requirements-dev.txt
       - name: Lint Python
-        run: ruff check --select F,E9,B src tests main.py gerar_folha.py renderizar_texto.py
+        run: ruff check src tests scripts main.py gerar_folha.py extrair_glifos.py renderizar_texto.py
       - name: Test updater
         run: pytest tests/test_updater.py tests/test_updates.py -q
       - name: Build Windows executable

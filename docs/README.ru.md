@@ -6,7 +6,7 @@
 
 Настольное приложение, которое превращает набранный текст и математические формулы LaTeX в реалистичные рукописные страницы на основе вашего собственного почерка, собранного с печатных бланков формата A4.
 
-[![Версия](https://img.shields.io/badge/версия-v1.1.0-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
+[![Версия](https://img.shields.io/badge/версия-v1.3.3-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
 ![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20PyMuPDF-4B5563?style=flat-square)
@@ -36,7 +36,7 @@
 - **Удобство работы:**
   - **Drag-and-drop:** перетаскивайте файлы проектов `.hwpy` на любой вкладке, отсканированные PDF/изображения/`layout*.json` на вкладку **Бланки и скан**, а также собственный фоновый лист (PDF/изображение) на вкладку **Писать**.
   - **Перетаскиваемый разделитель:** изменяйте ширину панелей редактора и предпросмотра в диапазоне от `28%` до `72%` (двойной клик сбрасывает на `50%`; значение сохраняется автоматически).
-  - **Проверка обновлений:** автоматическая и ручная проверка новых версий через GitHub Releases (`MKDV13/handwrite-py`).
+  - **Проверка обновлений:** автоматическая и ручная проверка через GitHub Releases (`MKDV13/handwrite-py`); загрузка проверяется по `SHA256SUMS.txt` перед атомарной заменой исполняемого файла в Windows.
   - **Ярлык Windows и надёжное хранение данных:** кнопка в **Настройках** для создания `HandwritePy.lnk` на рабочем столе и безопасное сохранение данных в `%LOCALAPPDATA%\HandwritePy` в режиме исполняемого файла.
 - **Проекты и локализация:** сохраняйте и открывайте проекты `.hwpy`, переключайте язык интерфейса между `PT-BR`, `EN`, `ES`, `RU` и `FR`, а также выбирайте тему (`Системная`, `Светлая` или `Тёмная`).
 
@@ -49,8 +49,9 @@
 
 | Файл / Модуль | Назначение | Интерфейс / Точка входа |
 | --- | --- | --- |
-| [main.py](../main.py) | Основное настольное приложение (`v1.1.0`) на `pywebview` с 4 вкладками: **Писать**, **Мой почерк**, **Бланки и скан** и **Настройки** | GUI (`python main.py`) |
+| [main.py](../main.py) | Основное настольное приложение (`v1.3.3`) на `pywebview` с 4 вкладками: **Писать**, **Мой почерк**, **Бланки и скан** и **Настройки** | GUI (`python main.py`) |
 | [src/handwrite/bridge.py](../src/handwrite/bridge.py) | Мост `HandwriteBridge` (`js_api` для `pywebview`): предпросмотр, непрерывный экспорт PDF или по регионам, цифровой захват глифов, drag-and-drop, разделитель, ярлык Windows и проверка обновлений | Внутренний API |
+| [src/handwrite/updater.py](../src/handwrite/updater.py) | Проверка SHA-256, загрузка в staging и атомарная замена исполняемого файла в Windows | Внутренний API |
 | [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Генерация бланков A4 в PDF с реперными маркерами, верхней полосой OMR и резервным `layout*.json` | CLI и API |
 | [src/handwrite/extractor.py](../src/handwrite/extractor.py) · [extrair_glifos.py](../extrair_glifos.py) | Нормализация освещения, поиск реперов и OMR, проективное выравнивание и извлечение глифов RGBA + `metadados.json` | CLI и API |
 | [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Рукописная вёрстка, процедурная микровариация, встроенное выделение/подчёркивание/зачёркивание, рисунки и экспорт PDF/PNG | CLI и API |
@@ -204,8 +205,9 @@ handwrite-py/
 ├── scripts/
 │   └── gerar_demo_profile.py        # Генератор синтетического профиля Demo
 ├── src/handwrite/
-│   ├── __init__.py                  # Версия (1.1.0) и публичный экспорт
+│ ├── __init__.py                  # Версия (1.3.3) и публичный экспорт
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
+│ ├── updater.py                   # Проверка SHA-256 и атомарная замена в Windows
 │   ├── sheets.py                    # Бланки A4, реперные метки и кодирование OMR
 │   ├── extractor.py                 # Проективное выравнивание, OMR и извлечение RGBA
 │   ├── renderer.py                  # Рендеринг A4 (PNG/PDF), ритм и выравнивание

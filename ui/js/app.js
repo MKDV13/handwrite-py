@@ -97,6 +97,12 @@ async function initApp() {
     pageFitMode: initRes.defaults?.page_fit_mode || "contain",
     exportQuality: initRes.defaults?.export_quality || "lossless",
     scanEffectScope: initRes.defaults?.scan_effect_scope || "ink_only",
+    bookletMode: Boolean(initRes.defaults?.booklet_mode ?? false),
+    bookletDirection: initRes.defaults?.booklet_direction || "ltr",
+    bookletSheet: initRes.defaults?.booklet_sheet || "auto",
+    bookletBlankPosition:
+      initRes.defaults?.booklet_blank_position || "before_back_cover",
+    bookletFoldGuide: Boolean(initRes.defaults?.booklet_fold_guide ?? true),
     lastPdfPageMetrics: null,
     currentProjectPath: null,
     currentProjectDisplayName: null,
@@ -148,6 +154,12 @@ async function initApp() {
   const selectPageFitMode = document.getElementById("select-page-fit-mode");
   const pageSizeInfo = document.getElementById("page-size-info");
   const selectExportQuality = document.getElementById("select-export-quality");
+  const chkBookletMode = document.getElementById("chk-booklet-mode");
+  const bookletOptionsBlock = document.getElementById("booklet-options-block");
+  const selectBookletDirection = document.getElementById("select-booklet-direction");
+  const selectBookletSheet = document.getElementById("select-booklet-sheet");
+  const selectBookletBlank = document.getElementById("select-booklet-blank");
+  const chkBookletFoldGuide = document.getElementById("chk-booklet-fold-guide");
   const scanScopeControl = document.getElementById("scan-scope-control");
   const selectScanScope = document.getElementById("select-scan-scope");
   const sliderScale = document.getElementById("slider-scale");
@@ -311,6 +323,28 @@ async function initApp() {
       const showScope =
         state.writeMode === "pdf_regions" && Boolean(chkEscaneado.checked);
       scanScopeControl.classList.toggle("is-hidden", !showScope);
+    }
+    syncBookletUI();
+  }
+
+  function syncBookletUI() {
+    if (chkBookletMode) {
+      chkBookletMode.checked = Boolean(state.bookletMode);
+    }
+    if (bookletOptionsBlock) {
+      bookletOptionsBlock.classList.toggle("is-hidden", !state.bookletMode);
+    }
+    if (selectBookletDirection) {
+      selectBookletDirection.value = state.bookletDirection;
+    }
+    if (selectBookletSheet) {
+      selectBookletSheet.value = state.bookletSheet;
+    }
+    if (selectBookletBlank) {
+      selectBookletBlank.value = state.bookletBlankPosition;
+    }
+    if (chkBookletFoldGuide) {
+      chkBookletFoldGuide.checked = Boolean(state.bookletFoldGuide);
     }
   }
 
@@ -499,6 +533,25 @@ async function initApp() {
       toggleOverlayBtn: btnToggleRegionsOverlay,
       overlayEl: regionsOverlayEl,
       exportBtn: btnExportPdf,
+      thumbsRailEl: document.getElementById("regions-thumbs-rail"),
+      adjPanelEl: document.getElementById("page-adjustments-panel"),
+      rotCcwBtn: document.getElementById("btn-page-rot-ccw"),
+      rotCwBtn: document.getElementById("btn-page-rot-cw"),
+      rotBadgeEl: document.getElementById("page-rot-badge"),
+      fitOverrideSelectEl: document.getElementById("select-page-fit-override"),
+      cropTopInputEl: document.getElementById("input-crop-top"),
+      cropBottomInputEl: document.getElementById("input-crop-bottom"),
+      cropLeftInputEl: document.getElementById("input-crop-left"),
+      cropRightInputEl: document.getElementById("input-crop-right"),
+      autoCleanBtn: document.getElementById("btn-scan-clean-auto"),
+      whitePointSliderEl: document.getElementById("slider-white-point"),
+      whitePointValEl: document.getElementById("val-white-point"),
+      blackPointSliderEl: document.getElementById("slider-black-point"),
+      blackPointValEl: document.getElementById("val-black-point"),
+      grayscaleChkEl: document.getElementById("chk-page-grayscale"),
+      despeckleChkEl: document.getElementById("chk-page-despeckle"),
+      adjApplyAllBtn: document.getElementById("btn-page-adj-apply-all"),
+      adjResetBtn: document.getElementById("btn-page-adj-reset"),
     },
     api: getApi,
     preview,
@@ -536,6 +589,11 @@ async function initApp() {
         page_fit_mode: state.pageFitMode,
         export_quality: state.exportQuality,
         scan_effect_scope: state.scanEffectScope,
+        booklet_mode: Boolean(state.bookletMode),
+        booklet_direction: state.bookletDirection,
+        booklet_sheet: state.bookletSheet,
+        booklet_blank_position: state.bookletBlankPosition,
+        booklet_fold_guide: Boolean(state.bookletFoldGuide),
       };
     },
   });
@@ -913,6 +971,11 @@ async function initApp() {
       page_fit_mode: state.pageFitMode,
       export_quality: state.exportQuality,
       scan_effect_scope: state.scanEffectScope,
+      booklet_mode: Boolean(state.bookletMode),
+      booklet_direction: state.bookletDirection,
+      booklet_sheet: state.bookletSheet,
+      booklet_blank_position: state.bookletBlankPosition,
+      booklet_fold_guide: Boolean(state.bookletFoldGuide),
       escala: Number.parseFloat(sliderScale.value),
       espacamento: Number.parseFloat(sliderSpacing.value),
       latex: Boolean(chkLatex.checked),
@@ -924,6 +987,7 @@ async function initApp() {
       seed: state.seed,
       figures: state.figures.map((fig) => fig.id),
       regions: regionsData.regions,
+      page_adjustments: regionsData.page_adjustments || {},
       pdf_document: regionsData.pdf_document,
     };
   }
@@ -1109,6 +1173,12 @@ async function initApp() {
     state.pageFitMode = projectState.page_fit_mode || "contain";
     state.exportQuality = projectState.export_quality || "lossless";
     state.scanEffectScope = projectState.scan_effect_scope || "ink_only";
+    state.bookletMode = Boolean(projectState.booklet_mode ?? false);
+    state.bookletDirection = projectState.booklet_direction || "ltr";
+    state.bookletSheet = projectState.booklet_sheet || "auto";
+    state.bookletBlankPosition =
+      projectState.booklet_blank_position || "before_back_cover";
+    state.bookletFoldGuide = Boolean(projectState.booklet_fold_guide ?? true);
     syncPageSizeUI();
 
     const scale = Number(projectState.escala ?? 0.68);
@@ -1608,6 +1678,33 @@ async function initApp() {
   selectExportQuality?.addEventListener("change", () => {
     state.exportQuality = selectExportQuality.value || "lossless";
     syncExportQualityUI();
+    markDirty();
+  });
+
+  chkBookletMode?.addEventListener("change", () => {
+    state.bookletMode = Boolean(chkBookletMode.checked);
+    syncBookletUI();
+    markDirty();
+  });
+
+  selectBookletDirection?.addEventListener("change", () => {
+    state.bookletDirection = selectBookletDirection.value || "ltr";
+    markDirty();
+  });
+
+  selectBookletSheet?.addEventListener("change", () => {
+    state.bookletSheet = selectBookletSheet.value || "auto";
+    markDirty();
+  });
+
+  selectBookletBlank?.addEventListener("change", () => {
+    state.bookletBlankPosition =
+      selectBookletBlank.value || "before_back_cover";
+    markDirty();
+  });
+
+  chkBookletFoldGuide?.addEventListener("change", () => {
+    state.bookletFoldGuide = Boolean(chkBookletFoldGuide.checked);
     markDirty();
   });
 

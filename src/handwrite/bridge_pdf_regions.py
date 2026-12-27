@@ -8,6 +8,7 @@ from handwrite.bridge import (
     DOCUMENT_DEFAULT_PREVIEW_DPI,
     DOCUMENT_EXPORT_DPI,
     EXPORT_QUALITY_DPI,
+    Image,
     PDF_DOCUMENT_EMBED_MAX_BYTES,
     PDF_REGIONS_PREVIEW_MAX_WIDTH_PX,
     Path,
@@ -18,15 +19,20 @@ from handwrite.bridge import (
     _sanitize_dropped_filename,
     _validate_finite_float,
     abrir_documento_completo,
-    ajustar_imagem_para_pagina,
+    ajuste_ativo,
     anexar_arquivos_ao_pdf,
     base64,
+    impor_pdf_livreto,
     inspecionar_documento_paginas,
+    io,
     is_unc_path,
     math,
     mm_to_px,
     montar_pdf_de_arquivos,
+    normalizar_ajuste_pagina,
+    normalizar_config_booklet,
     normalizar_config_pagina,
+    normalizar_mapa_ajustes_paginas,
     normalizar_qualidade_exportacao,
     normalizar_regioes,
     pt_to_mm,
@@ -38,6 +44,7 @@ from handwrite.bridge import (
     reordenar_pagina_pdf,
     resolver_dimensoes_pagina_alvo,
     shutil,
+    tempfile,
     time,
     warnings,
 )
@@ -753,6 +760,7 @@ class BridgePdfRegionsMixin:
         page_height_mm: float | None = None,
         page_orientation: str = "portrait",
         page_fit_mode: str = "contain",
+        page_adjustments: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Retorna imagem base (sem texto manuscrito) de uma pagina especifica."""
         try:
@@ -763,6 +771,11 @@ class BridgePdfRegionsMixin:
                 raise IndexError(
                     f"Pagina {p_idx} fora do intervalo (total: {info['page_count']})."
                 )
+            adj_map = normalizar_mapa_ajustes_paginas(page_adjustments)
+            raw_adj = adj_map.get(str(p_idx))
+            p_adj = normalizar_ajuste_pagina(raw_adj) if raw_adj else None
+            eff_fit_mode = str((p_adj and p_adj["fit_mode"]) or page_fit_mode)
+
             p_meta = info["pages"][p_idx]
             orig_w_mm = round(float(p_meta.get("width_mm", pt_to_mm(p_meta["width_pt"]))), 2)
             orig_h_mm = round(float(p_meta.get("height_mm", pt_to_mm(p_meta["height_pt"]))), 2)
@@ -779,9 +792,20 @@ class BridgePdfRegionsMixin:
                 th_px = mm_to_px(th_mm, dpi_int)
                 with abrir_documento_completo(doc_path) as handle:
                     img = handle.rasterizar_ajustado(
-                        p_idx, tw_px, th_px, fit_mode=page_fit_mode
+                        p_idx,
+                        tw_px,
+                        th_px,
+                        fit_mode=eff_fit_mode,
+                        adjustment=p_adj,
                     )
                 eff_w_mm, eff_h_mm = round(tw_mm, 2), round(th_mm, 2)
+            elif p_adj is not None and ajuste_ativo(p_adj):
+                with abrir_documento_completo(doc_path) as handle:
+                    img, vis_w_pt, vis_h_pt = handle.rasterizar(
+                        p_idx, dpi_int, adjustment=p_adj
+                    )
+                eff_w_mm = round(pt_to_mm(vis_w_pt), 2)
+                eff_h_mm = round(pt_to_mm(vis_h_pt), 2)
             else:
                 img, _, _ = rasterizar_pagina_documento(
                     doc_path,
@@ -811,6 +835,78 @@ class BridgePdfRegionsMixin:
             )
         except Exception as exc:
             return _err(exc, {"page_image": None})
+
+    def get_pdf_regions_thumbnails(
+        self,
+        max_dim: int = 160,
+        page_adjustments: dict[str, Any] | None = None,
+        path: str | None = None,
+    ) -> dict[str, Any]:
+        """Gera miniaturas compactas JPEG de todas as paginas em uma unica abertura do documento."""
+        try:
+            doc_path = self._resolve_pdf_regions_doc_path(path)
+            dim = max(64, min(320, int(max_dim)))
+            adj_map = normalizar_mapa_ajustes_paginas(page_adjustments)
+            thumbs: list[dict[str, Any]] = []
+            with abrir_documento_completo(doc_path) as handle:
+                page_count = int(handle.info["page_count"])
+                pages_meta = handle.info["pages"]
+                for p_idx in range(page_count):
+                    p_meta = pages_meta[p_idx]
+                    raw_adj = adj_map.get(str(p_idx))
+                    p_adj = normalizar_ajuste_pagina(raw_adj) if raw_adj else None
+                    w_pt = max(1.0, float(p_meta["width_pt"]))
+                    h_pt = max(1.0, float(p_meta["height_pt"]))
+                    scale = min(1.0, float(dim) / max(w_pt, h_pt))
+                    # rasterizar_ajustado respeita rotacao e crop visual
+                    if p_adj is not None and ajuste_ativo(p_adj):
+                        rot = int(p_adj["rotation_deg"]) % 360
+                        swapped = rot in (90, 270)
+                        bw = h_pt if swapped else w_pt
+                        bh = w_pt if swapped else h_pt
+                        fw = max(1e-4, 1.0 - float(p_adj["crop_left"]) - float(p_adj["crop_right"]))
+                        fh = max(1e-4, 1.0 - float(p_adj["crop_top"]) - float(p_adj["crop_bottom"]))
+                        vw = max(1.0, bw * fw)
+                        vh = max(1.0, bh * fh)
+                        t_scale = float(dim) / max(vw, vh)
+                        tw = max(1, int(round(vw * t_scale)))
+                        th = max(1, int(round(vh * t_scale)))
+                        img = handle.rasterizar_ajustado(
+                            p_idx, tw, th, fit_mode="stretch", adjustment=p_adj
+                        )
+                    else:
+                        tw = max(1, int(round(w_pt * scale)))
+                        th = max(1, int(round(h_pt * scale)))
+                        img = handle.rasterizar_ajustado(
+                            p_idx, tw, th, fit_mode="contain"
+                        )
+                    try:
+                        if img.width > dim or img.height > dim:
+                            img.thumbnail((dim, dim), Image.Resampling.LANCZOS)
+                        buf = io.BytesIO()
+                        try:
+                            img.convert("RGB").save(
+                                buf, format="JPEG", quality=78, optimize=True
+                            )
+                            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                            data_url = f"data:image/jpeg;base64,{b64}"
+                        finally:
+                            buf.close()
+                        thumbs.append(
+                            {
+                                "page_index": p_idx,
+                                "data_url": data_url,
+                                "width": int(img.width),
+                                "height": int(img.height),
+                                "adjusted": bool(p_adj is not None and ajuste_ativo(p_adj)),
+                                "rotation_deg": int(p_adj["rotation_deg"]) if p_adj else 0,
+                            }
+                        )
+                    finally:
+                        img.close()
+            return _ok({"page_count": len(thumbs), "thumbnails": thumbs})
+        except Exception as exc:
+            return _err(exc, {"page_count": 0, "thumbnails": []})
 
     def _parse_pdf_regions_render_payload(
         self, payload: dict[str, Any]
@@ -888,6 +984,9 @@ class BridgePdfRegionsMixin:
                 "scan_effect_scope", DEFAULT_PROJECT_STATE["scan_effect_scope"]
             ),
         )
+        page_adjustments = normalizar_mapa_ajustes_paginas(
+            payload.get("page_adjustments")
+        )
 
         return {
             "documento": doc_path,
@@ -914,6 +1013,7 @@ class BridgePdfRegionsMixin:
             "figuras": self._resolve_render_figures(payload),
             **page_cfg,
             **quality_cfg,
+            "page_adjustments": page_adjustments,
         }
 
     def render_pdf_regions_preview(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1010,33 +1110,69 @@ class BridgePdfRegionsMixin:
                 destino_path = destino_path.with_name(f"{destino_path.name}.pdf")
 
             params = self._parse_pdf_regions_render_payload(payload)
+            booklet_cfg = normalizar_config_booklet(
+                booklet_mode=payload.get("booklet_mode", False),
+                booklet_direction=payload.get("booklet_direction", "ltr"),
+                booklet_sheet=payload.get("booklet_sheet", "auto"),
+                booklet_blank_position=payload.get(
+                    "booklet_blank_position", "before_back_cover"
+                ),
+                booklet_fold_guide=payload.get("booklet_fold_guide", True),
+            )
             export_dpi = EXPORT_QUALITY_DPI.get(
                 str(params.get("export_quality") or "lossless"), DOCUMENT_EXPORT_DPI
             )
+            booklet_meta: dict[str, Any] | None = None
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
-                res = renderizar_lista_pdf_regioes(
-                    **params,
-                    dpi=export_dpi,
-                    page_index=None,
-                    saida_pdf=destino_path,
-                    retornar_paginas=False,
-                )
-            for pg_img in res.get("pages", ()):
-                pg_img.close()
+                if booklet_cfg["booklet_mode"]:
+                    with tempfile.TemporaryDirectory(prefix="hw_booklet_") as tmp_dir:
+                        tmp_pdf = Path(tmp_dir) / "source.pdf"
+                        res = renderizar_lista_pdf_regioes(
+                            **params,
+                            dpi=export_dpi,
+                            page_index=None,
+                            saida_pdf=tmp_pdf,
+                            retornar_paginas=False,
+                        )
+                        for pg_img in res.get("pages", ()):
+                            pg_img.close()
+                        booklet_meta = impor_pdf_livreto(
+                            tmp_pdf,
+                            destino_path,
+                            direction=booklet_cfg["booklet_direction"],
+                            sheet_preset=booklet_cfg["booklet_sheet"],
+                            blank_position=booklet_cfg["booklet_blank_position"],
+                            fold_guide=booklet_cfg["booklet_fold_guide"],
+                        )
+                        res["pdf"] = str(destino_path)
+                else:
+                    res = renderizar_lista_pdf_regioes(
+                        **params,
+                        dpi=export_dpi,
+                        page_index=None,
+                        saida_pdf=destino_path,
+                        retornar_paginas=False,
+                    )
+                    for pg_img in res.get("pages", ()):
+                        pg_img.close()
             with self._state_lock:
                 self._session_output_dirs.add(Path(res["pdf"]).resolve().parent)
 
-            return _ok(
-                {
-                    "pdf": str(res["pdf"]),
-                    "pngs": [],
-                    "num_pages": int(res["page_count"]),
-                    "overflow_ids": list(res["overflow_ids"]),
-                    "regions_meta": list(res["regions_meta"]),
-                    "ausentes": list(res["caracteres_ausentes"]),
-                }
-            )
+            out_payload: dict[str, Any] = {
+                "pdf": str(res["pdf"]),
+                "pngs": [],
+                "num_pages": int(res["page_count"]),
+                "overflow_ids": list(res["overflow_ids"]),
+                "regions_meta": list(res["regions_meta"]),
+                "ausentes": list(res["caracteres_ausentes"]),
+                "booklet": bool(booklet_meta is not None),
+            }
+            if booklet_meta is not None:
+                out_payload["booklet_sheets"] = int(booklet_meta["physical_sheets"])
+                out_payload["booklet_pages"] = int(booklet_meta["booklet_pages"])
+                out_payload["booklet_blank_pages"] = int(booklet_meta["blank_pages"])
+            return _ok(out_payload)
         except Exception as exc:
             return _err(
                 exc,
@@ -1096,25 +1232,69 @@ class BridgePdfRegionsMixin:
             if segmentos_arg is None:
                 segmentos_arg = [(texto_arg, params["cor"])]
 
+            booklet_cfg = normalizar_config_booklet(
+                booklet_mode=payload.get("booklet_mode", False)
+                if isinstance(payload, dict)
+                else False,
+                booklet_direction=payload.get("booklet_direction", "ltr")
+                if isinstance(payload, dict)
+                else "ltr",
+                booklet_sheet=payload.get("booklet_sheet", "auto")
+                if isinstance(payload, dict)
+                else "auto",
+                booklet_blank_position=payload.get(
+                    "booklet_blank_position", "before_back_cover"
+                )
+                if isinstance(payload, dict)
+                else "before_back_cover",
+                booklet_fold_guide=payload.get("booklet_fold_guide", True)
+                if isinstance(payload, dict)
+                else True,
+            )
+
+            booklet_meta: dict[str, Any] | None = None
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
-                res = renderizar_texto(
-                    texto_path=None,
-                    saida_path=destino_path,
-                    segmentos=segmentos_arg,
-                    **params,
-                )
+                if booklet_cfg["booklet_mode"]:
+                    with tempfile.TemporaryDirectory(prefix="hw_booklet_") as tmp_dir:
+                        tmp_pdf = Path(tmp_dir) / "source.pdf"
+                        res = renderizar_texto(
+                            texto_path=None,
+                            saida_path=tmp_pdf,
+                            segmentos=segmentos_arg,
+                            **params,
+                        )
+                        booklet_meta = impor_pdf_livreto(
+                            res["pdf"],
+                            destino_path,
+                            direction=booklet_cfg["booklet_direction"],
+                            sheet_preset=booklet_cfg["booklet_sheet"],
+                            blank_position=booklet_cfg["booklet_blank_position"],
+                            fold_guide=booklet_cfg["booklet_fold_guide"],
+                        )
+                        res["pdf"] = str(destino_path)
+                else:
+                    res = renderizar_texto(
+                        texto_path=None,
+                        saida_path=destino_path,
+                        segmentos=segmentos_arg,
+                        **params,
+                    )
             with self._state_lock:
                 self._session_output_dirs.add(Path(res["pdf"]).resolve().parent)
 
-            return _ok(
-                {
-                    "pdf": str(res["pdf"]),
-                    "pngs": list(res["pngs"]),
-                    "num_pages": int(res["num_paginas"]),
-                    "ausentes": list(res["caracteres_ausentes"]),
-                }
-            )
+            out_payload: dict[str, Any] = {
+                "pdf": str(res["pdf"]),
+                "pngs": [] if booklet_meta is not None else list(res["pngs"]),
+                "num_pages": int(res["num_paginas"]),
+                "ausentes": list(res["caracteres_ausentes"]),
+                "booklet": bool(booklet_meta is not None),
+            }
+            if booklet_meta is not None:
+                out_payload["booklet_sheets"] = int(booklet_meta["physical_sheets"])
+                out_payload["booklet_pages"] = int(booklet_meta["booklet_pages"])
+                out_payload["booklet_blank_pages"] = int(booklet_meta["blank_pages"])
+            return _ok(out_payload)
         except Exception as exc:
             return _err(
                 exc,

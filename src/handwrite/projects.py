@@ -10,6 +10,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+from handwrite.artbook import (
+    DEFAULT_BOOKLET_CONFIG,
+    normalizar_config_booklet,
+    normalizar_mapa_ajustes_paginas,
+)
 from handwrite.markup import (
     FIGURE_MAX_BYTES,
     MAX_PROJECT_FIGURES,
@@ -52,6 +57,8 @@ DEFAULT_PROJECT_STATE: dict[str, Any] = {
     "page_fit_mode": "contain",
     "export_quality": "lossless",
     "scan_effect_scope": "ink_only",
+    "page_adjustments": {},
+    **DEFAULT_BOOKLET_CONFIG,
     "escala": 0.68,
     "espacamento": 0.85,
     "latex": True,
@@ -1121,6 +1128,22 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
             "scan_effect_scope", DEFAULT_PROJECT_STATE["scan_effect_scope"]
         ),
     )
+    booklet_cfg = normalizar_config_booklet(
+        booklet_mode=state.get("booklet_mode", DEFAULT_PROJECT_STATE["booklet_mode"]),
+        booklet_direction=state.get(
+            "booklet_direction", DEFAULT_PROJECT_STATE["booklet_direction"]
+        ),
+        booklet_sheet=state.get(
+            "booklet_sheet", DEFAULT_PROJECT_STATE["booklet_sheet"]
+        ),
+        booklet_blank_position=state.get(
+            "booklet_blank_position", DEFAULT_PROJECT_STATE["booklet_blank_position"]
+        ),
+        booklet_fold_guide=state.get(
+            "booklet_fold_guide", DEFAULT_PROJECT_STATE["booklet_fold_guide"]
+        ),
+    )
+    page_adjustments = normalizar_mapa_ajustes_paginas(state.get("page_adjustments"))
 
     return {
         "schema_version": PROJECT_SCHEMA_VERSION,
@@ -1135,6 +1158,8 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
         "fundo_personalizado": fundo_personalizado,
         **page_cfg,
         **quality_cfg,
+        "page_adjustments": page_adjustments,
+        **booklet_cfg,
         "escala": escala,
         "espacamento": espacamento,
         "latex": bool(state.get("latex", DEFAULT_PROJECT_STATE["latex"])),

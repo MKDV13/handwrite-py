@@ -20,7 +20,7 @@ import numpy as np
 from PIL import Image, ImageOps
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.utils import ImageReader  # noqa: F401
-from reportlab.pdfgen.canvas import Canvas
+from reportlab.pdfgen.canvas import Canvas  # noqa: F401
 
 from handwrite.latex import (
     AlignedToken,  # noqa: F401

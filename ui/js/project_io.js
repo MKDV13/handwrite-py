@@ -119,10 +119,21 @@ export function createProjectIo(context) {
         }
         return;
       }
-      showToast(
-        t("toast.pdfExported", { pages: res.num_pages }),
-        "success"
-      );
+      if (res.booklet) {
+        showToast(
+          t("booklet.exportedToast", {
+            sheets: res.booklet_sheets || 0,
+            pages: res.booklet_pages || 0,
+            blanks: res.booklet_blank_pages || 0,
+          }),
+          "success"
+        );
+      } else {
+        showToast(
+          t("toast.pdfExported", { pages: res.num_pages }),
+          "success"
+        );
+      }
       await api.open_in_os(res.pdf);
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");

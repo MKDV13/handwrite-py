@@ -915,29 +915,75 @@ def _limitar_alvo_raster(w: int, h: int) -> tuple[int, int]:
     return max(1, int(round(tw * scale))), max(1, int(round(th * scale)))
 
 
+def _transpose_cw(img: Image.Image, rotation_deg: int) -> Image.Image:
+    """Rotaciona imagem RGB no sentido horario usando transpose lossless do Pillow."""
+    rot = int(rotation_deg) % 360
+    if rot == 90:
+        out = img.transpose(Image.Transpose.ROTATE_270)
+        img.close()
+        return out
+    if rot == 180:
+        out = img.transpose(Image.Transpose.ROTATE_180)
+        img.close()
+        return out
+    if rot == 270:
+        out = img.transpose(Image.Transpose.ROTATE_90)
+        img.close()
+        return out
+    return img
+
+
 def _rasterizar_pagina_pdf_exata(
     page: Any,
     target_w_px: int,
     target_h_px: int,
     fit_mode: str = "contain",
+    *,
+    rotation_deg: int = 0,
+    crop_visual: tuple[float, float, float, float] | None = None,
 ) -> Image.Image:
     """Rasteriza uma pagina PyMuPDF diretamente nas dimensoes alvo em uma unica passagem."""
     import pymupdf
+    from handwrite.artbook import mapear_crop_visual_para_origem
 
     tw, th = _limitar_alvo_raster(target_w_px, target_h_px)
+    rot = int(rotation_deg) % 360
     rect = page.rect
-    w_pt = max(1.0, float(rect.width))
-    h_pt = max(1.0, float(rect.height))
-    geom = calcular_geometria_encaixe(w_pt, h_pt, float(tw), float(th), fit_mode)
+    if crop_visual is not None and any(c > 0.0 for c in crop_visual):
+        cl, ct, cr, cb = crop_visual
+        ol, ot, or_, ob = mapear_crop_visual_para_origem(cl, ct, cr, cb, rot)
+        sx0 = rect.x0 + rect.width * ol
+        sy0 = rect.y0 + rect.height * ot
+        sx1 = rect.x0 + rect.width * (1.0 - or_)
+        sy1 = rect.y0 + rect.height * (1.0 - ob)
+        src_rect = pymupdf.Rect(sx0, sy0, max(sx0 + 1.0, sx1), max(sy0 + 1.0, sy1))
+    else:
+        src_rect = rect
+
+    src_w = max(1.0, float(src_rect.width))
+    src_h = max(1.0, float(src_rect.height))
+    swapped = rot in (90, 270)
+    vis_w = src_h if swapped else src_w
+    vis_h = src_w if swapped else src_h
+
+    geom = calcular_geometria_encaixe(vis_w, vis_h, float(tw), float(th), fit_mode)
     mode = str(fit_mode or "contain").strip().lower()
 
     if mode == "cover":
-        cx0, cy0, cx1, cy1 = geom["src_clip"]
-        clip_rect = pymupdf.Rect(
-            rect.x0 + cx0, rect.y0 + cy0, rect.x0 + cx1, rect.y0 + cy1
-        )
-        sx = float(tw) / max(1e-6, cx1 - cx0)
-        sy = float(th) / max(1e-6, cy1 - cy0)
+        vx0, vy0, vx1, vy1 = geom["src_clip"]
+        vcl = max(0.0, vx0 / vis_w)
+        vct = max(0.0, vy0 / vis_h)
+        vcr = max(0.0, (vis_w - vx1) / vis_w)
+        vcb = max(0.0, (vis_h - vy1) / vis_h)
+        col, cot, cor, cob = mapear_crop_visual_para_origem(vcl, vct, vcr, vcb, rot)
+        cx0 = src_rect.x0 + src_w * col
+        cy0 = src_rect.y0 + src_h * cot
+        cx1 = src_rect.x0 + src_w * (1.0 - cor)
+        cy1 = src_rect.y0 + src_h * (1.0 - cob)
+        clip_rect = pymupdf.Rect(cx0, cy0, max(cx0 + 1e-3, cx1), max(cy0 + 1e-3, cy1))
+        pre_tw, pre_th = (th, tw) if swapped else (tw, th)
+        sx = float(pre_tw) / max(1e-6, clip_rect.width)
+        sy = float(pre_th) / max(1e-6, clip_rect.height)
         pix = page.get_pixmap(
             matrix=pymupdf.Matrix(sx, sy),
             clip=clip_rect,
@@ -946,6 +992,7 @@ def _rasterizar_pagina_pdf_exata(
         )
         img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
         img.load()
+        img = _transpose_cw(img, rot)
         if img.size != (tw, th):
             fixed = img.resize((tw, th), resample=Image.Resampling.LANCZOS)
             img.close()
@@ -953,13 +1000,16 @@ def _rasterizar_pagina_pdf_exata(
         return img
 
     if mode == "stretch":
+        pre_tw, pre_th = (th, tw) if swapped else (tw, th)
         pix = page.get_pixmap(
-            matrix=pymupdf.Matrix(float(tw) / w_pt, float(th) / h_pt),
+            matrix=pymupdf.Matrix(float(pre_tw) / src_w, float(pre_th) / src_h),
+            clip=src_rect,
             colorspace=pymupdf.csRGB,
             alpha=False,
         )
         img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
         img.load()
+        img = _transpose_cw(img, rot)
         if img.size != (tw, th):
             fixed = img.resize((tw, th), resample=Image.Resampling.LANCZOS)
             img.close()
@@ -970,13 +1020,16 @@ def _rasterizar_pagina_pdf_exata(
     dx0, dy0, dx1, dy1 = geom["dest_rect"]
     eff_w = max(1, min(tw, int(round(dx1 - dx0))))
     eff_h = max(1, min(th, int(round(dy1 - dy0))))
+    pre_ew, pre_eh = (eff_h, eff_w) if swapped else (eff_w, eff_h)
     pix = page.get_pixmap(
-        matrix=pymupdf.Matrix(float(eff_w) / w_pt, float(eff_h) / h_pt),
+        matrix=pymupdf.Matrix(float(pre_ew) / src_w, float(pre_eh) / src_h),
+        clip=src_rect,
         colorspace=pymupdf.csRGB,
         alpha=False,
     )
     content = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
     content.load()
+    content = _transpose_cw(content, rot)
     if content.size != (eff_w, eff_h):
         fixed = content.resize((eff_w, eff_h), resample=Image.Resampling.LANCZOS)
         content.close()
@@ -1019,16 +1072,99 @@ class DocumentoAberto:
         self._w_pt = w_pt
         self._h_pt = h_pt
 
-    def rasterizar(self, page_index: int, target_dpi: int) -> tuple[Image.Image, float, float]:
+    def rasterizar(
+        self,
+        page_index: int,
+        target_dpi: int,
+        *,
+        adjustment: dict[str, Any] | None = None,
+    ) -> tuple[Image.Image, float, float]:
         p_idx, dpi_eff = _validar_params_raster(page_index, target_dpi)
+        adj_norm = None
+        has_adj = False
+        if adjustment is not None:
+            from handwrite.artbook import ajuste_ativo, normalizar_ajuste_pagina
+
+            adj_norm = normalizar_ajuste_pagina(adjustment)
+            has_adj = ajuste_ativo(adj_norm)
+
         if self.is_pdf:
             assert self.pdf_doc is not None
-            return _rasterizar_pagina_pdf_doc(
-                self.pdf_doc, p_idx, dpi_eff, self._safe_name
+            if not has_adj or adj_norm is None:
+                return _rasterizar_pagina_pdf_doc(
+                    self.pdf_doc, p_idx, dpi_eff, self._safe_name
+                )
+            from handwrite.artbook import (
+                aplicar_ajustes_imagem_pagina,
+                mapear_crop_visual_para_origem,
             )
+
+            n_pages = len(self.pdf_doc)
+            if p_idx >= n_pages:
+                raise IndexError(
+                    f"Pagina {p_idx} fora do intervalo (total: {n_pages})."
+                )
+            rect = self.pdf_doc[p_idx].rect
+            rot = int(adj_norm["rotation_deg"]) % 360
+            crop_vis = (
+                float(adj_norm["crop_left"]),
+                float(adj_norm["crop_top"]),
+                float(adj_norm["crop_right"]),
+                float(adj_norm["crop_bottom"]),
+            )
+            ol, ot, or_, ob = mapear_crop_visual_para_origem(*crop_vis, rot)
+            src_w = max(1.0, float(rect.width) * (1.0 - ol - or_))
+            src_h = max(1.0, float(rect.height) * (1.0 - ot - ob))
+            vis_w_pt = src_h if rot in (90, 270) else src_w
+            vis_h_pt = src_w if rot in (90, 270) else src_h
+            scale = calcular_escala_raster_pdf(vis_w_pt, vis_h_pt, dpi_eff)
+            tw_px = max(1, int(round(vis_w_pt * scale)))
+            th_px = max(1, int(round(vis_h_pt * scale)))
+            img = _rasterizar_pagina_pdf_exata(
+                self.pdf_doc[p_idx],
+                tw_px,
+                th_px,
+                fit_mode="stretch",
+                rotation_deg=rot,
+                crop_visual=crop_vis,
+            )
+            cleaned = aplicar_ajustes_imagem_pagina(
+                img, adj_norm, aplicar_geometria=False
+            )
+            img.close()
+            return cleaned, vis_w_pt, vis_h_pt
+
         if p_idx != 0:
             raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")
         assert self.base_img is not None
+        if has_adj and adj_norm is not None:
+            from handwrite.artbook import aplicar_ajustes_imagem_pagina
+
+            adj_img = aplicar_ajustes_imagem_pagina(
+                self.base_img, adj_norm, aplicar_geometria=True
+            )
+            rot = int(adj_norm["rotation_deg"]) % 360
+            base_w_pt = self._h_pt if rot in (90, 270) else self._w_pt
+            base_h_pt = self._w_pt if rot in (90, 270) else self._h_pt
+            base_w_300 = self._h_300 if rot in (90, 270) else self._w_300
+            base_h_300 = self._w_300 if rot in (90, 270) else self._h_300
+            fw = max(1e-4, 1.0 - float(adj_norm["crop_left"]) - float(adj_norm["crop_right"]))
+            fh = max(1e-4, 1.0 - float(adj_norm["crop_top"]) - float(adj_norm["crop_bottom"]))
+            w_pt = base_w_pt * fw
+            h_pt = base_h_pt * fh
+            scale = dpi_eff / float(DOCUMENT_EXPORT_DPI)
+            target_w, target_h = _limitar_dimensao_canonica(
+                max(1, int(round(base_w_300 * fw * scale))),
+                max(1, int(round(base_h_300 * fh * scale))),
+            )
+            if adj_img.size != (target_w, target_h):
+                out_img = adj_img.resize(
+                    (target_w, target_h), resample=Image.Resampling.LANCZOS
+                )
+                adj_img.close()
+                return out_img, w_pt, h_pt
+            return adj_img, w_pt, h_pt
+
         if dpi_eff == DOCUMENT_EXPORT_DPI:
             target_w, target_h = self._w_300, self._h_300
         else:
@@ -1052,10 +1188,20 @@ class DocumentoAberto:
         target_w_px: int,
         target_h_px: int,
         fit_mode: str = "contain",
+        *,
+        adjustment: dict[str, Any] | None = None,
     ) -> Image.Image:
         p_idx = int(page_index)
         if isinstance(page_index, bool) or p_idx < 0:
             raise ValueError("page_index deve ser um inteiro >= 0.")
+        adj_norm = None
+        has_adj = False
+        if adjustment is not None:
+            from handwrite.artbook import ajuste_ativo, normalizar_ajuste_pagina
+
+            adj_norm = normalizar_ajuste_pagina(adjustment)
+            has_adj = ajuste_ativo(adj_norm)
+
         if self.is_pdf:
             assert self.pdf_doc is not None
             n_pages = len(self.pdf_doc)
@@ -1063,13 +1209,49 @@ class DocumentoAberto:
                 raise IndexError(
                     f"Pagina {p_idx} fora do intervalo (total: {n_pages})."
                 )
-            return _rasterizar_pagina_pdf_exata(
-                self.pdf_doc[p_idx], target_w_px, target_h_px, fit_mode=fit_mode
+            if not has_adj or adj_norm is None:
+                return _rasterizar_pagina_pdf_exata(
+                    self.pdf_doc[p_idx], target_w_px, target_h_px, fit_mode=fit_mode
+                )
+            from handwrite.artbook import aplicar_ajustes_imagem_pagina
+
+            rot = int(adj_norm["rotation_deg"]) % 360
+            crop_vis = (
+                float(adj_norm["crop_left"]),
+                float(adj_norm["crop_top"]),
+                float(adj_norm["crop_right"]),
+                float(adj_norm["crop_bottom"]),
             )
+            eff_fit = str(adj_norm["fit_mode"] or fit_mode)
+            img = _rasterizar_pagina_pdf_exata(
+                self.pdf_doc[p_idx],
+                target_w_px,
+                target_h_px,
+                fit_mode=eff_fit,
+                rotation_deg=rot,
+                crop_visual=crop_vis,
+            )
+            cleaned = aplicar_ajustes_imagem_pagina(
+                img, adj_norm, aplicar_geometria=False
+            )
+            img.close()
+            return cleaned
+
         if p_idx != 0:
             raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")
         assert self.base_img is not None
         tw, th = _limitar_alvo_raster(target_w_px, target_h_px)
+        if has_adj and adj_norm is not None:
+            from handwrite.artbook import aplicar_ajustes_imagem_pagina
+
+            eff_fit = str(adj_norm["fit_mode"] or fit_mode)
+            adj_img = aplicar_ajustes_imagem_pagina(
+                self.base_img, adj_norm, aplicar_geometria=True
+            )
+            try:
+                return ajustar_imagem_para_pagina(adj_img, tw, th, fit_mode=eff_fit)
+            finally:
+                adj_img.close()
         return ajustar_imagem_para_pagina(self.base_img, tw, th, fit_mode=fit_mode)
 
     def amostrar_cor_borda(self, page_index: int) -> tuple[int, int, int]:

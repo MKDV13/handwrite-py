@@ -127,12 +127,49 @@ export function createPdfRegionsEditor({
     toggleOverlayBtn,
     overlayEl,
     exportBtn,
+    thumbsRailEl,
+    adjPanelEl,
+    rotCcwBtn,
+    rotCwBtn,
+    rotBadgeEl,
+    fitOverrideSelectEl,
+    cropTopInputEl,
+    cropBottomInputEl,
+    cropLeftInputEl,
+    cropRightInputEl,
+    autoCleanBtn,
+    whitePointSliderEl,
+    whitePointValEl,
+    blackPointSliderEl,
+    blackPointValEl,
+    grayscaleChkEl,
+    despeckleChkEl,
+    adjApplyAllBtn,
+    adjResetBtn,
   } = elements;
+
+  const DEFAULT_PAGE_ADJ = {
+    rotation_deg: 0,
+    fit_mode: null,
+    crop_top: 0,
+    crop_bottom: 0,
+    crop_left: 0,
+    crop_right: 0,
+    white_point: 255,
+    black_point: 0,
+    grayscale: false,
+    despeckle: false,
+  };
+  const THUMB_DRAG_MIME = "text/x-handwrite-page";
 
   let docInfo = null; // { name, path, is_pdf, page_count, has_mixed_sizes, pages }
   let currentPage = 0;
   let lastPageMetrics = null;
   let regions = [];
+  let pageAdjustments = {};
+  let thumbsSeq = 0;
+  let lastThumbs = [];
+  let draggedPageIdx = null;
   let selectedId = null;
   let showBoxes = true;
   let overflowIds = new Set();
@@ -143,6 +180,287 @@ export function createPdfRegionsEditor({
   let previewTimer = null;
   let renderSeq = 0;
   let lastSelection = { start: 0, end: 0 };
+
+  function normalizePageAdj(raw) {
+    if (!raw || typeof raw !== "object") return { ...DEFAULT_PAGE_ADJ };
+    const rotRaw = Number.parseInt(raw.rotation_deg ?? 0, 10) || 0;
+    const rotNorm = ((rotRaw % 360) + 360) % 360;
+    const rot = [0, 90, 180, 270].includes(rotNorm) ? rotNorm : 0;
+    const fitRaw = raw.fit_mode ? String(raw.fit_mode).trim().toLowerCase() : "";
+    const fitMode = ["contain", "cover", "stretch"].includes(fitRaw) ? fitRaw : null;
+    let ct = clamp(Number.parseFloat(raw.crop_top ?? 0) || 0, 0, 0.45);
+    let cb = clamp(Number.parseFloat(raw.crop_bottom ?? 0) || 0, 0, 0.45);
+    let cl = clamp(Number.parseFloat(raw.crop_left ?? 0) || 0, 0, 0.45);
+    let cr = clamp(Number.parseFloat(raw.crop_right ?? 0) || 0, 0, 0.45);
+    if (ct + cb >= 0.9) {
+      const s = 0.89 / (ct + cb);
+      ct *= s;
+      cb *= s;
+    }
+    if (cl + cr >= 0.9) {
+      const s = 0.89 / (cl + cr);
+      cl *= s;
+      cr *= s;
+    }
+    const wp = Math.round(clamp(Number.parseFloat(raw.white_point ?? 255) || 255, 180, 255));
+    let bp = Math.round(clamp(Number.parseFloat(raw.black_point ?? 0) || 0, 0, 120));
+    if (bp >= wp - 20) bp = Math.max(0, wp - 21);
+    return {
+      rotation_deg: rot,
+      fit_mode: fitMode,
+      crop_top: Math.round(ct * 10000) / 10000,
+      crop_bottom: Math.round(cb * 10000) / 10000,
+      crop_left: Math.round(cl * 10000) / 10000,
+      crop_right: Math.round(cr * 10000) / 10000,
+      white_point: wp,
+      black_point: bp,
+      grayscale: Boolean(raw.grayscale),
+      despeckle: Boolean(raw.despeckle),
+    };
+  }
+
+  function isAdjActive(adj) {
+    if (!adj) return false;
+    const n = normalizePageAdj(adj);
+    return (
+      n.rotation_deg !== 0 ||
+      n.fit_mode !== null ||
+      n.crop_top > 0 ||
+      n.crop_bottom > 0 ||
+      n.crop_left > 0 ||
+      n.crop_right > 0 ||
+      n.white_point < 255 ||
+      n.black_point > 0 ||
+      n.grayscale ||
+      n.despeckle
+    );
+  }
+
+  function getPageAdj(pageIdx = currentPage) {
+    return normalizePageAdj(pageAdjustments[String(pageIdx)]);
+  }
+
+  function setPageAdj(pageIdx, nextAdj) {
+    const norm = normalizePageAdj(nextAdj);
+    const key = String(pageIdx);
+    if (isAdjActive(norm)) {
+      pageAdjustments[key] = norm;
+    } else {
+      delete pageAdjustments[key];
+    }
+  }
+
+  function normalizeAdjMap(rawMap) {
+    const out = {};
+    if (!rawMap || typeof rawMap !== "object") return out;
+    for (const [k, v] of Object.entries(rawMap)) {
+      const idx = Number.parseInt(k, 10);
+      if (!Number.isInteger(idx) || idx < 0) continue;
+      const norm = normalizePageAdj(v);
+      if (isAdjActive(norm)) {
+        out[String(idx)] = norm;
+      }
+    }
+    return out;
+  }
+
+  function remapAdjAfterMove(fromIdx, toIdx) {
+    const next = {};
+    for (const [k, v] of Object.entries(pageAdjustments)) {
+      const idx = Number.parseInt(k, 10);
+      if (!Number.isInteger(idx) || idx < 0) continue;
+      let target = idx;
+      if (idx === fromIdx) {
+        target = toIdx;
+      } else if (fromIdx < toIdx && idx > fromIdx && idx <= toIdx) {
+        target = idx - 1;
+      } else if (fromIdx > toIdx && idx >= toIdx && idx < fromIdx) {
+        target = idx + 1;
+      }
+      next[String(target)] = v;
+    }
+    pageAdjustments = next;
+  }
+
+  function remapAdjAfterDelete(delIdx) {
+    const next = {};
+    for (const [k, v] of Object.entries(pageAdjustments)) {
+      const idx = Number.parseInt(k, 10);
+      if (!Number.isInteger(idx) || idx < 0 || idx === delIdx) continue;
+      next[String(idx > delIdx ? idx - 1 : idx)] = v;
+    }
+    pageAdjustments = next;
+  }
+
+  function syncAdjustmentsUi() {
+    const hasDoc = Boolean(docInfo);
+    adjPanelEl?.classList.toggle("is-hidden", !hasDoc);
+    if (!hasDoc) return;
+    const adj = getPageAdj(currentPage);
+    if (rotBadgeEl) rotBadgeEl.textContent = `${adj.rotation_deg}°`;
+    if (fitOverrideSelectEl) fitOverrideSelectEl.value = adj.fit_mode || "";
+    if (cropTopInputEl) cropTopInputEl.value = String(Math.round(adj.crop_top * 100));
+    if (cropBottomInputEl) cropBottomInputEl.value = String(Math.round(adj.crop_bottom * 100));
+    if (cropLeftInputEl) cropLeftInputEl.value = String(Math.round(adj.crop_left * 100));
+    if (cropRightInputEl) cropRightInputEl.value = String(Math.round(adj.crop_right * 100));
+    if (whitePointSliderEl) whitePointSliderEl.value = String(adj.white_point);
+    if (whitePointValEl) whitePointValEl.textContent = String(adj.white_point);
+    if (blackPointSliderEl) blackPointSliderEl.value = String(adj.black_point);
+    if (blackPointValEl) blackPointValEl.textContent = String(adj.black_point);
+    if (grayscaleChkEl) grayscaleChkEl.checked = Boolean(adj.grayscale);
+    if (despeckleChkEl) despeckleChkEl.checked = Boolean(adj.despeckle);
+  }
+
+  function renderThumbnailsRail() {
+    if (!thumbsRailEl) return;
+    const active = Boolean(isModeActive?.() && docInfo && docInfo.page_count > 0);
+    thumbsRailEl.classList.toggle("is-hidden", !active);
+    if (!active) {
+      thumbsRailEl.replaceChildren();
+      return;
+    }
+
+    const total = docInfo.page_count;
+    const frag = document.createDocumentFragment();
+    for (let pIdx = 0; pIdx < total; pIdx += 1) {
+      const card = document.createElement("div");
+      card.className = "thumb-card";
+      if (pIdx === currentPage) card.classList.add("is-active");
+      card.setAttribute("role", "listitem");
+      card.setAttribute("draggable", total > 1 ? "true" : "false");
+      card.setAttribute("aria-label", t("thumbs.pageAria", { page: pIdx + 1 }));
+      card.title = total > 1 ? t("thumbs.dragHint") : t("thumbs.pageAria", { page: pIdx + 1 });
+      card.dataset.pageIndex = String(pIdx);
+
+      const thumbData = lastThumbs.find((item) => item.page_index === pIdx);
+      if (thumbData?.data_url) {
+        const img = document.createElement("img");
+        img.className = "thumb-card-img";
+        img.src = thumbData.data_url;
+        img.alt = t("thumbs.pageAria", { page: pIdx + 1 });
+        img.draggable = false;
+        card.appendChild(img);
+      } else {
+        const ph = document.createElement("div");
+        ph.className = "thumb-card-img";
+        card.appendChild(ph);
+      }
+
+      const badges = document.createElement("div");
+      badges.className = "thumb-card-badges";
+      const regCount = getPageRegions(pIdx).length;
+      if (regCount > 0) {
+        const b = document.createElement("span");
+        b.className = "thumb-badge";
+        b.textContent = String(regCount);
+        b.title = t("thumbs.regionsBadge", { count: regCount });
+        badges.appendChild(b);
+      }
+      if (isAdjActive(pageAdjustments[String(pIdx)])) {
+        const ba = document.createElement("span");
+        ba.className = "thumb-badge is-adj";
+        ba.textContent = "✦";
+        ba.title = t("thumbs.adjustedBadge");
+        badges.appendChild(ba);
+      }
+      if (badges.childNodes.length > 0) {
+        card.appendChild(badges);
+      }
+
+      const label = document.createElement("span");
+      label.className = "thumb-card-label";
+      label.textContent = String(pIdx + 1);
+      card.appendChild(label);
+
+      card.addEventListener("click", () => {
+        if (pIdx !== currentPage) goToPage(pIdx);
+      });
+
+      card.addEventListener("dragstart", (e) => {
+        if (total <= 1) {
+          e.preventDefault();
+          return;
+        }
+        draggedPageIdx = pIdx;
+        card.classList.add("is-dragging");
+        try {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData(THUMB_DRAG_MIME, String(pIdx));
+        } catch (_err) {
+          // ignore
+        }
+        e.stopPropagation();
+      });
+
+      card.addEventListener("dragend", () => {
+        draggedPageIdx = null;
+        card.classList.remove("is-dragging");
+        for (const el of thumbsRailEl.querySelectorAll(".is-drop-target")) {
+          el.classList.remove("is-drop-target");
+        }
+      });
+
+      card.addEventListener("dragover", (e) => {
+        const types = Array.from(e.dataTransfer?.types || []);
+        if (!types.includes(THUMB_DRAG_MIME) && draggedPageIdx === null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        if (draggedPageIdx !== null && draggedPageIdx !== pIdx) {
+          card.classList.add("is-drop-target");
+        }
+      });
+
+      card.addEventListener("dragleave", () => {
+        card.classList.remove("is-drop-target");
+      });
+
+      card.addEventListener("drop", (e) => {
+        const types = Array.from(e.dataTransfer?.types || []);
+        if (!types.includes(THUMB_DRAG_MIME) && draggedPageIdx === null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        card.classList.remove("is-drop-target");
+        let fromIdx = draggedPageIdx;
+        if (fromIdx === null) {
+          const raw = e.dataTransfer?.getData(THUMB_DRAG_MIME);
+          const parsed = Number.parseInt(raw, 10);
+          if (Number.isInteger(parsed)) fromIdx = parsed;
+        }
+        draggedPageIdx = null;
+        if (fromIdx !== null && fromIdx !== pIdx) {
+          movePageTo(fromIdx, pIdx);
+        }
+      });
+
+      frag.appendChild(card);
+    }
+    thumbsRailEl.replaceChildren(frag);
+  }
+
+  async function refreshThumbnails() {
+    const a = api();
+    if (!a || !docInfo || typeof a.get_pdf_regions_thumbnails !== "function") {
+      lastThumbs = [];
+      renderThumbnailsRail();
+      return;
+    }
+    if (!isModeActive?.()) {
+      renderThumbnailsRail();
+      return;
+    }
+    const reqId = ++thumbsSeq;
+    try {
+      const res = await a.get_pdf_regions_thumbnails(160, pageAdjustments);
+      if (reqId !== thumbsSeq) return;
+      if (res?.ok && Array.isArray(res.thumbnails)) {
+        lastThumbs = res.thumbnails;
+        renderThumbnailsRail();
+      }
+    } catch (_err) {
+      // keep existing rail gracefully
+    }
+  }
 
   function hasOpenModal() {
     if (isAnyModalOpen?.()) return true;
@@ -400,6 +718,8 @@ export function createPdfRegionsEditor({
     renderRegionsList();
     renderOverlayBoxes();
     renderDetailCard(options);
+    syncAdjustmentsUi();
+    renderThumbnailsRail();
   }
 
   function schedulePreviewRender() {
@@ -702,6 +1022,7 @@ export function createPdfRegionsEditor({
     overflowIds = new Set();
     if (!keepRegions) {
       regions = [];
+      pageAdjustments = {};
       selectedId = null;
       nextRegionSeq = 1;
       nextLabelSeq = 1;
@@ -711,18 +1032,24 @@ export function createPdfRegionsEditor({
     }
     syncAllUi({ forceSyncInputs: true });
     emitPageMetrics();
+    refreshThumbnails();
     if (!isModeActive?.()) return;
     const settings = getRenderSettings?.() || {};
     const usingTargetSize =
       settings.page_size_preset && settings.page_size_preset !== "original";
-    if (!usingTargetSize && res.page_image) {
+    const hasCurrentAdj = isAdjActive(pageAdjustments[String(currentPage)]);
+    if (!usingTargetSize && !hasCurrentAdj && res.page_image) {
       preview.setSingleImage(res.page_image, {
         pageIndex: currentPage,
         totalPages: docInfo.page_count,
         forceFit: true,
       });
     }
-    if (usingTargetSize || (keepRegions && getPageRegions(currentPage).some((r) => r.text.trim()))) {
+    if (
+      usingTargetSize ||
+      hasCurrentAdj ||
+      (keepRegions && getPageRegions(currentPage).some((r) => r.text.trim()))
+    ) {
       await renderCurrentPagePreview({ forceFit: true });
     }
   }
@@ -849,28 +1176,29 @@ export function createPdfRegionsEditor({
     }
   }
 
-  async function moveCurrentPage(delta) {
+  async function movePageTo(fromIdx, toIdxRaw) {
     const a = api();
     if (!a || !docInfo || typeof a.move_pdf_regions_page !== "function") return false;
-    const fromIdx = currentPage;
-    const toIdx = clamp(fromIdx + delta, 0, Math.max(0, docInfo.page_count - 1));
-    if (toIdx === fromIdx) return false;
+    const srcIdx = clamp(Number.parseInt(fromIdx, 10) || 0, 0, Math.max(0, docInfo.page_count - 1));
+    const toIdx = clamp(Number.parseInt(toIdxRaw, 10) || 0, 0, Math.max(0, docInfo.page_count - 1));
+    if (toIdx === srcIdx) return false;
     try {
-      const res = await a.move_pdf_regions_page(fromIdx, toIdx);
+      const res = await a.move_pdf_regions_page(srcIdx, toIdx);
       if (!res?.ok || !res.document) {
         showToast(res?.error || t("common.error"), "error");
         return false;
       }
-      // Remap region page indices to match the new page order
+      // Remap region page indices and per-page adjustments to match the new page order
       for (const reg of regions) {
-        if (reg.page === fromIdx) {
+        if (reg.page === srcIdx) {
           reg.page = toIdx;
-        } else if (fromIdx < toIdx && reg.page > fromIdx && reg.page <= toIdx) {
+        } else if (srcIdx < toIdx && reg.page > srcIdx && reg.page <= toIdx) {
           reg.page -= 1;
-        } else if (fromIdx > toIdx && reg.page >= toIdx && reg.page < fromIdx) {
+        } else if (srcIdx > toIdx && reg.page >= toIdx && reg.page < srcIdx) {
           reg.page += 1;
         }
       }
+      remapAdjAfterMove(srcIdx, toIdx);
       await applyLoadedDocumentResponse(res, {
         keepRegions: true,
         targetPage: toIdx,
@@ -882,6 +1210,11 @@ export function createPdfRegionsEditor({
       showToast(err?.message || t("common.error"), "error");
       return false;
     }
+  }
+
+  async function moveCurrentPage(delta) {
+    if (!docInfo) return false;
+    return movePageTo(currentPage, currentPage + delta);
   }
 
   async function deleteCurrentPage() {
@@ -907,6 +1240,7 @@ export function createPdfRegionsEditor({
       for (const reg of regions) {
         if (reg.page > delIdx) reg.page -= 1;
       }
+      remapAdjAfterDelete(delIdx);
       const nextIdx = Math.min(delIdx, Math.max(0, res.document.page_count - 1));
       await applyLoadedDocumentResponse(res, {
         keepRegions: true,
@@ -996,7 +1330,8 @@ export function createPdfRegionsEditor({
           settings.page_width_mm ?? null,
           settings.page_height_mm ?? null,
           settings.page_orientation || "portrait",
-          settings.page_fit_mode || "contain"
+          settings.page_fit_mode || "contain",
+          pageAdjustments
         );
         if (reqId !== renderSeq || !isModeActive?.()) return;
         if (!resBase?.ok) {
@@ -1024,6 +1359,7 @@ export function createPdfRegionsEditor({
         mode: "pdf_regions",
         page_index: currentPage,
         regions,
+        page_adjustments: pageAdjustments,
         pdf_document: docInfo,
       };
       const res = await a.render_pdf_regions_preview(payload);
@@ -1092,6 +1428,7 @@ export function createPdfRegionsEditor({
         ...settings,
         mode: "pdf_regions",
         regions,
+        page_adjustments: pageAdjustments,
         pdf_document: docInfo,
       };
       const res = await a.export_pdf_regions(payload, dlg.path);
@@ -1106,7 +1443,16 @@ export function createPdfRegionsEditor({
       overflowIds = new Set(ovList);
       syncAllUi();
 
-      if (ovList.length > 0) {
+      if (res.booklet) {
+        showToast(
+          t("booklet.exportedToast", {
+            sheets: res.booklet_sheets || 0,
+            pages: res.booklet_pages || 0,
+            blanks: res.booklet_blank_pages || 0,
+          }),
+          ovList.length > 0 ? "warning" : "success"
+        );
+      } else if (ovList.length > 0) {
         showToast(
           t("toast.pdfExportedOverflow", {
             pages: res.num_pages,
@@ -1307,6 +1653,7 @@ export function createPdfRegionsEditor({
   function getProjectData() {
     return {
       regions: regions.map((r) => ({ ...r })),
+      page_adjustments: { ...pageAdjustments },
       pdf_document: docInfo
         ? {
             name: docInfo.name,
@@ -1326,6 +1673,8 @@ export function createPdfRegionsEditor({
 
     const rawRegions = Array.isArray(projectState?.regions) ? projectState.regions : [];
     regions = rawRegions.map((r, idx) => normalizeRegionFromBackend(r, `r_${idx + 1}`));
+    pageAdjustments = normalizeAdjMap(projectState?.page_adjustments);
+    lastThumbs = [];
     nextRegionSeq = 1;
     nextLabelSeq = 1;
     syncSequenceCounters();
@@ -1354,7 +1703,9 @@ export function createPdfRegionsEditor({
     emitPageMetrics();
 
     if (isModeActive?.()) {
-      if (docInfo && pdfDocInfo?.page_image) {
+      if (docInfo) refreshThumbnails();
+      const hasFirstAdj = isAdjActive(pageAdjustments["0"]);
+      if (docInfo && !hasFirstAdj && pdfDocInfo?.page_image) {
         preview.setSingleImage(pdfDocInfo.page_image, {
           pageIndex: 0,
           totalPages: docInfo.page_count,
@@ -1363,6 +1714,8 @@ export function createPdfRegionsEditor({
         if (samePage.some((r) => r.text.trim())) {
           return renderCurrentPagePreview({ forceFit: true });
         }
+      } else if (docInfo && hasFirstAdj) {
+        return renderCurrentPagePreview({ forceFit: true });
       } else if (!docInfo) {
         preview.clear(t("regions.emptyPreview"), "regions.emptyPreview");
       }
@@ -1391,6 +1744,103 @@ export function createPdfRegionsEditor({
 
   deletePageBtn?.addEventListener("click", () => {
     deleteCurrentPage();
+  });
+
+  function updateCurrentPageAdj(patch, { refreshThumbs = true } = {}) {
+    if (!docInfo) return;
+    const next = { ...getPageAdj(currentPage), ...patch };
+    setPageAdj(currentPage, next);
+    syncAdjustmentsUi();
+    renderThumbnailsRail();
+    onChange?.();
+    schedulePreviewRender();
+    if (refreshThumbs) refreshThumbnails();
+  }
+
+  rotCcwBtn?.addEventListener("click", () => {
+    const cur = getPageAdj(currentPage).rotation_deg;
+    updateCurrentPageAdj({ rotation_deg: (cur + 270) % 360 });
+  });
+
+  rotCwBtn?.addEventListener("click", () => {
+    const cur = getPageAdj(currentPage).rotation_deg;
+    updateCurrentPageAdj({ rotation_deg: (cur + 90) % 360 });
+  });
+
+  fitOverrideSelectEl?.addEventListener("change", () => {
+    const val = String(fitOverrideSelectEl.value || "").trim().toLowerCase();
+    updateCurrentPageAdj({ fit_mode: val || null }, { refreshThumbs: false });
+  });
+
+  for (const [el, key] of [
+    [cropTopInputEl, "crop_top"],
+    [cropBottomInputEl, "crop_bottom"],
+    [cropLeftInputEl, "crop_left"],
+    [cropRightInputEl, "crop_right"],
+  ]) {
+    el?.addEventListener("change", () => {
+      const pct = clamp(Number.parseFloat(el.value) || 0, 0, 45);
+      updateCurrentPageAdj({ [key]: pct / 100 });
+    });
+  }
+
+  whitePointSliderEl?.addEventListener("input", () => {
+    const wp = Math.round(clamp(Number.parseFloat(whitePointSliderEl.value) || 255, 180, 255));
+    if (whitePointValEl) whitePointValEl.textContent = String(wp);
+    updateCurrentPageAdj({ white_point: wp }, { refreshThumbs: false });
+  });
+  whitePointSliderEl?.addEventListener("change", () => refreshThumbnails());
+
+  blackPointSliderEl?.addEventListener("input", () => {
+    const bp = Math.round(clamp(Number.parseFloat(blackPointSliderEl.value) || 0, 0, 120));
+    if (blackPointValEl) blackPointValEl.textContent = String(bp);
+    updateCurrentPageAdj({ black_point: bp }, { refreshThumbs: false });
+  });
+  blackPointSliderEl?.addEventListener("change", () => refreshThumbnails());
+
+  grayscaleChkEl?.addEventListener("change", () => {
+    updateCurrentPageAdj({ grayscale: Boolean(grayscaleChkEl.checked) });
+  });
+
+  despeckleChkEl?.addEventListener("change", () => {
+    updateCurrentPageAdj({ despeckle: Boolean(despeckleChkEl.checked) });
+  });
+
+  autoCleanBtn?.addEventListener("click", () => {
+    updateCurrentPageAdj({
+      white_point: 222,
+      black_point: 24,
+      grayscale: true,
+      despeckle: true,
+    });
+    showToast(t("pageAdj.autoCleanToast"), "success");
+  });
+
+  adjApplyAllBtn?.addEventListener("click", () => {
+    if (!docInfo) return;
+    const cur = getPageAdj(currentPage);
+    const active = isAdjActive(cur);
+    for (let i = 0; i < docInfo.page_count; i += 1) {
+      if (active) {
+        pageAdjustments[String(i)] = { ...cur };
+      } else {
+        delete pageAdjustments[String(i)];
+      }
+    }
+    syncAllUi();
+    onChange?.();
+    refreshThumbnails();
+    showToast(t("pageAdj.appliedAllToast"), "success");
+  });
+
+  adjResetBtn?.addEventListener("click", () => {
+    if (!docInfo) return;
+    delete pageAdjustments[String(currentPage)];
+    syncAllUi();
+    onChange?.();
+    schedulePreviewRender();
+    refreshThumbnails();
+    showToast(t("pageAdj.resetToast"), "info");
   });
 
   toggleOverlayBtn?.addEventListener("click", () => {
@@ -1530,6 +1980,7 @@ export function createPdfRegionsEditor({
     activate: () => {
       syncAllUi();
       if (docInfo) {
+        refreshThumbnails();
         renderCurrentPagePreview({ forceFit: true });
       } else {
         preview.clear(t("regions.emptyPreview"), "regions.emptyPreview");
@@ -1539,9 +1990,11 @@ export function createPdfRegionsEditor({
       clearTimeout(previewTimer);
       previewTimer = null;
       renderSeq += 1;
+      thumbsSeq += 1;
       preview.setLoading(false);
       finishInteraction();
       syncOverlayVisibility();
+      thumbsRailEl?.classList.add("is-hidden");
     },
     loadDocumentFromDialog,
     loadDocumentFromPath,
@@ -1550,7 +2003,9 @@ export function createPdfRegionsEditor({
     loadDocumentsFromBase64,
     appendDocumentsFromDialog,
     moveCurrentPage,
+    movePageTo,
     deleteCurrentPage,
+    refreshThumbnails,
     goToPage,
     renderCurrentPagePreview,
     exportFilledPdf,

@@ -34,6 +34,20 @@ from urllib.parse import unquote, urlparse
 from PIL import Image
 
 from handwrite import __version__  # noqa: F401
+from handwrite.artbook import (
+    BOOKLET_BLANK_POSITIONS,  # noqa: F401
+    BOOKLET_DIRECTIONS,  # noqa: F401
+    BOOKLET_SHEET_PRESETS,  # noqa: F401
+    DEFAULT_BOOKLET_CONFIG,  # noqa: F401
+    DEFAULT_PAGE_ADJUSTMENT,  # noqa: F401
+    PAGE_ROTATIONS,  # noqa: F401
+    ajuste_ativo,  # noqa: F401
+    calcular_ordem_livreto,  # noqa: F401
+    impor_pdf_livreto,  # noqa: F401
+    normalizar_ajuste_pagina,  # noqa: F401
+    normalizar_config_booklet,  # noqa: F401
+    normalizar_mapa_ajustes_paginas,  # noqa: F401
+)
 
 from handwrite.extractor import (
     _ler_imagem_bgr,

@@ -6,6 +6,14 @@ import pymupdf
 from PIL import ImageDraw
 
 import handwrite.renderer as _renderer
+from handwrite.artbook import (
+    ajuste_ativo,
+    ajuste_requer_raster_pixels,
+    aplicar_ajustes_imagem_pagina,
+    mapear_crop_visual_para_origem,
+    normalizar_ajuste_pagina,
+    normalizar_mapa_ajustes_paginas,
+)
 from handwrite.renderer import (
     Any,
     DOCUMENT_EXPORT_DPI,
@@ -136,6 +144,23 @@ def _aplicar_valign_regiao(
     return shifted
 
 
+def _calcular_dims_visuais_pagina(
+    orig_w: float,
+    orig_h: float,
+    adj: dict[str, Any] | None,
+) -> tuple[float, float]:
+    """Retorna (w_visual, h_visual) apos rotacao CW e recorte visual."""
+    if not adj:
+        return max(1.0, float(orig_w)), max(1.0, float(orig_h))
+    rot = int(adj["rotation_deg"]) % 360
+    swapped = rot in (90, 270)
+    bw = float(orig_h) if swapped else float(orig_w)
+    bh = float(orig_w) if swapped else float(orig_h)
+    fw = max(1e-4, 1.0 - float(adj["crop_left"]) - float(adj["crop_right"]))
+    fh = max(1e-4, 1.0 - float(adj["crop_top"]) - float(adj["crop_bottom"]))
+    return max(1.0, bw * fw), max(1.0, bh * fh)
+
+
 def _inserir_fundo_lossless_pdf(
     out_page: Any,
     handle: Any,
@@ -144,23 +169,77 @@ def _inserir_fundo_lossless_pdf(
     pg_h_pt: float,
     target_mm: tuple[float, float] | None,
     fit_mode_eff: str,
+    *,
+    page_adj: dict[str, Any] | None = None,
+    export_dpi: int = DOCUMENT_EXPORT_DPI,
 ) -> None:
     """Insere pagina PDF vetorial ou imagem com pixels nativos sem rasterizar/downscale."""
+    adj_norm = normalizar_ajuste_pagina(page_adj) if page_adj else None
+    has_adj = bool(adj_norm and ajuste_ativo(adj_norm))
+    needs_px = bool(adj_norm and ajuste_requer_raster_pixels(adj_norm))
+    rot = int(adj_norm["rotation_deg"]) % 360 if adj_norm else 0
+    pymupdf_rot = (-rot) % 360
+    swapped = rot in (90, 270)
+    crop_vis = (
+        (
+            float(adj_norm["crop_left"]),
+            float(adj_norm["crop_top"]),
+            float(adj_norm["crop_right"]),
+            float(adj_norm["crop_bottom"]),
+        )
+        if adj_norm
+        else (0.0, 0.0, 0.0, 0.0)
+    )
+
+    if handle.is_pdf and needs_px and adj_norm is not None:
+        clean_dpi = max(int(export_dpi), DOCUMENT_EXPORT_DPI)
+        tw_clean = max(1, int(round(pg_w_pt * float(clean_dpi) / 72.0)))
+        th_clean = max(1, int(round(pg_h_pt * float(clean_dpi) / 72.0)))
+        cleaned = handle.rasterizar_ajustado(
+            p_idx,
+            tw_clean,
+            th_clean,
+            fit_mode=fit_mode_eff,
+            adjustment=adj_norm,
+        )
+        buf = io.BytesIO()
+        try:
+            cleaned.save(buf, format="PNG")
+            out_page.insert_image(
+                out_page.rect, stream=buf.getvalue(), keep_proportion=False
+            )
+        finally:
+            buf.close()
+            cleaned.close()
+        return
+
     if handle.is_pdf:
-        src_rect = handle.pdf_doc[p_idx].rect
+        raw_rect = handle.pdf_doc[p_idx].rect
+        if has_adj and any(c > 0.0 for c in crop_vis):
+            ol, ot, or_, ob = mapear_crop_visual_para_origem(*crop_vis, rot)
+            sx0 = raw_rect.x0 + raw_rect.width * ol
+            sy0 = raw_rect.y0 + raw_rect.height * ot
+            sx1 = raw_rect.x0 + raw_rect.width * (1.0 - or_)
+            sy1 = raw_rect.y0 + raw_rect.height * (1.0 - ob)
+            base_rect = pymupdf.Rect(
+                sx0, sy0, max(sx0 + 1.0, sx1), max(sy0 + 1.0, sy1)
+            )
+        else:
+            base_rect = raw_rect
+
+        vis_src_w = float(base_rect.height) if swapped else float(base_rect.width)
+        vis_src_h = float(base_rect.width) if swapped else float(base_rect.height)
+
         if target_mm is None:
             geom = {
                 "dest_rect": (0.0, 0.0, pg_w_pt, pg_h_pt),
-                "src_clip": (0.0, 0.0, float(src_rect.width), float(src_rect.height)),
+                "src_clip": (0.0, 0.0, vis_src_w, vis_src_h),
                 "keep_proportion": False,
             }
+            clip_r = base_rect
         else:
             geom = calcular_geometria_encaixe(
-                float(src_rect.width),
-                float(src_rect.height),
-                pg_w_pt,
-                pg_h_pt,
-                fit_mode_eff,
+                vis_src_w, vis_src_h, pg_w_pt, pg_h_pt, fit_mode_eff
             )
             dx0, dy0, dx1, dy1 = geom["dest_rect"]
             if fit_mode_eff == "contain" and (
@@ -173,75 +252,104 @@ def _inserir_fundo_lossless_pdf(
                         fill=(b_rgb[0] / 255.0, b_rgb[1] / 255.0, b_rgb[2] / 255.0),
                         color=None,
                     )
-        cx0, cy0, cx1, cy1 = geom["src_clip"]
-        clip_r = pymupdf.Rect(
-            src_rect.x0 + cx0, src_rect.y0 + cy0, src_rect.x0 + cx1, src_rect.y0 + cy1
-        )
+            if fit_mode_eff == "cover":
+                vx0, vy0, vx1, vy1 = geom["src_clip"]
+                vcl = max(0.0, vx0 / max(1e-6, vis_src_w))
+                vct = max(0.0, vy0 / max(1e-6, vis_src_h))
+                vcr = max(0.0, (vis_src_w - vx1) / max(1e-6, vis_src_w))
+                vcb = max(0.0, (vis_src_h - vy1) / max(1e-6, vis_src_h))
+                col, cot, cor, cob = mapear_crop_visual_para_origem(
+                    vcl, vct, vcr, vcb, rot
+                )
+                cx0 = base_rect.x0 + base_rect.width * col
+                cy0 = base_rect.y0 + base_rect.height * cot
+                cx1 = base_rect.x0 + base_rect.width * (1.0 - cor)
+                cy1 = base_rect.y0 + base_rect.height * (1.0 - cob)
+                clip_r = pymupdf.Rect(
+                    cx0, cy0, max(cx0 + 1e-3, cx1), max(cy0 + 1e-3, cy1)
+                )
+            else:
+                clip_r = base_rect
+
         out_page.show_pdf_page(
             pymupdf.Rect(*geom["dest_rect"]),
             handle.pdf_doc,
             p_idx,
+            rotate=pymupdf_rot,
             keep_proportion=bool(geom["keep_proportion"]),
             clip=clip_r,
         )
         return
 
-    base_img = handle.base_img
-    assert base_img is not None
-    orig_w, orig_h = base_img.size
-    if target_mm is None:
+    raw_img = handle.base_img
+    assert raw_img is not None
+    owns_img = False
+    if has_adj and adj_norm is not None:
+        base_img = aplicar_ajustes_imagem_pagina(
+            raw_img, adj_norm, aplicar_geometria=True
+        )
+        owns_img = True
+    else:
+        base_img = raw_img
+
+    try:
+        orig_w, orig_h = base_img.size
+        if target_mm is None:
+            buf = io.BytesIO()
+            try:
+                base_img.save(buf, format="PNG")
+                out_page.insert_image(
+                    out_page.rect, stream=buf.getvalue(), keep_proportion=False
+                )
+            finally:
+                buf.close()
+            return
+
+        geom = calcular_geometria_encaixe(
+            float(orig_w), float(orig_h), pg_w_pt, pg_h_pt, fit_mode_eff
+        )
+        if fit_mode_eff == "cover":
+            cx0, cy0, cx1, cy1 = geom["src_clip"]
+            ix0 = max(0, min(orig_w - 1, int(round(cx0))))
+            iy0 = max(0, min(orig_h - 1, int(round(cy0))))
+            ix1 = max(ix0 + 1, min(orig_w, int(round(cx1))))
+            iy1 = max(iy0 + 1, min(orig_h, int(round(cy1))))
+            cropped = base_img.crop((ix0, iy0, ix1, iy1))
+            buf = io.BytesIO()
+            try:
+                cropped.save(buf, format="PNG")
+                out_page.insert_image(
+                    out_page.rect, stream=buf.getvalue(), keep_proportion=False
+                )
+            finally:
+                buf.close()
+                cropped.close()
+            return
+
+        if fit_mode_eff == "contain":
+            dx0, dy0, dx1, dy1 = geom["dest_rect"]
+            if dx0 > 0.5 or dy0 > 0.5 or dx1 < pg_w_pt - 0.5 or dy1 < pg_h_pt - 0.5:
+                b_rgb = _amostrar_cor_borda_papel(base_img)
+                if b_rgb != (255, 255, 255):
+                    out_page.draw_rect(
+                        out_page.rect,
+                        fill=(b_rgb[0] / 255.0, b_rgb[1] / 255.0, b_rgb[2] / 255.0),
+                        color=None,
+                    )
+
         buf = io.BytesIO()
         try:
             base_img.save(buf, format="PNG")
             out_page.insert_image(
-                out_page.rect, stream=buf.getvalue(), keep_proportion=False
+                pymupdf.Rect(*geom["dest_rect"]),
+                stream=buf.getvalue(),
+                keep_proportion=bool(geom["keep_proportion"]),
             )
         finally:
             buf.close()
-        return
-
-    geom = calcular_geometria_encaixe(
-        float(orig_w), float(orig_h), pg_w_pt, pg_h_pt, fit_mode_eff
-    )
-    if fit_mode_eff == "cover":
-        cx0, cy0, cx1, cy1 = geom["src_clip"]
-        ix0 = max(0, min(orig_w - 1, int(round(cx0))))
-        iy0 = max(0, min(orig_h - 1, int(round(cy0))))
-        ix1 = max(ix0 + 1, min(orig_w, int(round(cx1))))
-        iy1 = max(iy0 + 1, min(orig_h, int(round(cy1))))
-        cropped = base_img.crop((ix0, iy0, ix1, iy1))
-        buf = io.BytesIO()
-        try:
-            cropped.save(buf, format="PNG")
-            out_page.insert_image(
-                out_page.rect, stream=buf.getvalue(), keep_proportion=False
-            )
-        finally:
-            buf.close()
-            cropped.close()
-        return
-
-    if fit_mode_eff == "contain":
-        dx0, dy0, dx1, dy1 = geom["dest_rect"]
-        if dx0 > 0.5 or dy0 > 0.5 or dx1 < pg_w_pt - 0.5 or dy1 < pg_h_pt - 0.5:
-            b_rgb = _amostrar_cor_borda_papel(base_img)
-            if b_rgb != (255, 255, 255):
-                out_page.draw_rect(
-                    out_page.rect,
-                    fill=(b_rgb[0] / 255.0, b_rgb[1] / 255.0, b_rgb[2] / 255.0),
-                    color=None,
-                )
-
-    buf = io.BytesIO()
-    try:
-        base_img.save(buf, format="PNG")
-        out_page.insert_image(
-            pymupdf.Rect(*geom["dest_rect"]),
-            stream=buf.getvalue(),
-            keep_proportion=bool(geom["keep_proportion"]),
-        )
     finally:
-        buf.close()
+        if owns_img:
+            base_img.close()
 
 
 def _renderizar_regiao_lossless_em_pagina(
@@ -442,6 +550,7 @@ def renderizar_lista_pdf_regioes(
     page_fit_mode: str = "contain",
     export_quality: str = "lossless",
     scan_effect_scope: str = "ink_only",
+    page_adjustments: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Renderiza regioes manuscritas sobre todas (ou uma) pagina de um PDF ou imagem."""
     escala = _validate_finite_float(escala, "escala", positive=True)
@@ -451,6 +560,7 @@ def renderizar_lista_pdf_regioes(
     parse_hex_color(cor_hex)
     micro_norm = _normalizar_micro_variacao(micro_variacao)
     regioes_norm = normalizar_regioes(regioes)
+    adj_map = normalizar_mapa_ajustes_paginas(page_adjustments)
 
     fit_mode_eff = str(page_fit_mode or "contain").strip().lower()
     if fit_mode_eff not in PAGE_FIT_MODES:
@@ -527,6 +637,9 @@ def renderizar_lista_pdf_regioes(
             for p_idx in target_pages:
                 p_meta = pages_info[p_idx]
                 page_regions = regioes_por_pagina.get(p_idx, [])
+                raw_p_adj = adj_map.get(str(p_idx))
+                p_adj = normalizar_ajuste_pagina(raw_p_adj) if raw_p_adj else None
+                eff_fit_mode = str((p_adj and p_adj["fit_mode"]) or fit_mode_eff)
                 if target_mm is not None:
                     tw_mm, th_mm = target_mm
                     w_pt = mm_to_pt(tw_mm)
@@ -534,10 +647,18 @@ def renderizar_lista_pdf_regioes(
                     page_w_300 = mm_to_px(tw_mm, DOCUMENT_EXPORT_DPI)
                     page_h_300 = mm_to_px(th_mm, DOCUMENT_EXPORT_DPI)
                 else:
-                    w_pt = float(p_meta["width_pt"])
-                    h_pt = float(p_meta["height_pt"])
-                    page_w_300 = max(1, int(p_meta["width_px_300"]))
-                    page_h_300 = max(1, int(p_meta["height_px_300"]))
+                    w_pt, h_pt = _calcular_dims_visuais_pagina(
+                        float(p_meta["width_pt"]),
+                        float(p_meta["height_pt"]),
+                        p_adj,
+                    )
+                    w_300_f, h_300_f = _calcular_dims_visuais_pagina(
+                        float(p_meta["width_px_300"]),
+                        float(p_meta["height_px_300"]),
+                        p_adj,
+                    )
+                    page_w_300 = max(1, int(round(w_300_f)))
+                    page_h_300 = max(1, int(round(h_300_f)))
                 pg_size = (float(w_pt), float(h_pt))
 
                 # Caminho A: Exportacao vetorial/lossless direta em PyMuPDF.
@@ -550,7 +671,9 @@ def renderizar_lista_pdf_regioes(
                         pg_size[0],
                         pg_size[1],
                         target_mm,
-                        fit_mode_eff,
+                        eff_fit_mode,
+                        page_adj=p_adj,
+                        export_dpi=dpi,
                     )
                     needs_line_detect = any(
                         reg["text"].strip()
@@ -565,10 +688,16 @@ def renderizar_lista_pdf_regioes(
                                 ref_w_px = mm_to_px(target_mm[0], 150)
                                 ref_h_px = mm_to_px(target_mm[1], 150)
                                 ref_rgb = handle.rasterizar_ajustado(
-                                    p_idx, ref_w_px, ref_h_px, fit_mode_eff
+                                    p_idx,
+                                    ref_w_px,
+                                    ref_h_px,
+                                    eff_fit_mode,
+                                    adjustment=p_adj,
                                 )
                             else:
-                                ref_rgb, _, _ = handle.rasterizar(p_idx, 150)
+                                ref_rgb, _, _ = handle.rasterizar(
+                                    p_idx, 150, adjustment=p_adj
+                                )
                         for r_idx, reg in page_regions:
                             r_meta, r_aus, r_ov = _renderizar_regiao_lossless_em_pagina(
                                 out_page,
@@ -611,10 +740,12 @@ def renderizar_lista_pdf_regioes(
                     tw_px = mm_to_px(target_mm[0], dpi)
                     th_px = mm_to_px(target_mm[1], dpi)
                     page_rgb = handle.rasterizar_ajustado(
-                        p_idx, tw_px, th_px, fit_mode_eff
+                        p_idx, tw_px, th_px, eff_fit_mode, adjustment=p_adj
                     )
                 else:
-                    page_rgb, _, _ = handle.rasterizar(p_idx, dpi)
+                    page_rgb, _, _ = handle.rasterizar(
+                        p_idx, dpi, adjustment=p_adj
+                    )
 
                 camada_tinta_page: Image.Image | None = None
                 final_page_img: Image.Image | None = None

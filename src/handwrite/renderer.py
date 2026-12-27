@@ -20,7 +20,7 @@ import numpy as np
 from PIL import Image, ImageOps
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.utils import ImageReader  # noqa: F401
-from reportlab.pdfgen.canvas import Canvas
+from reportlab.pdfgen.canvas import Canvas  # noqa: F401
 
 from handwrite.latex import (
     AlignedToken,  # noqa: F401
@@ -61,6 +61,8 @@ from handwrite.markup import (
 from handwrite.paper import (
     DOCUMENT_EXPORT_DPI,
     ESCALA_PAUTA_REF,
+    EXPORT_QUALITY_DPI,  # noqa: F401
+    EXPORT_QUALITY_PROFILES,
     MARGIN_BOTTOM_PX,
     MARGIN_LEFT_PX,
     MARGIN_RIGHT_PX,
@@ -71,14 +73,20 @@ from handwrite.paper import (
     PAGE_ORIENTATIONS,
     PAGE_SIZE_PRESETS,
     PAGE_W_PX,
+    SCAN_EFFECT_SCOPES,  # noqa: F401
+    _amostrar_cor_borda_papel,  # noqa: F401
     _carregar_fundo_personalizado,
     _criar_pagina_a4,
+    _salvar_pdf_atomico,
+    abrir_documento_completo,  # noqa: F401
     abrir_documento_raster,  # noqa: F401
     ajustar_imagem_para_pagina,  # noqa: F401
+    calcular_geometria_encaixe,  # noqa: F401
     detectar_pautas_regiao,  # noqa: F401
     inspecionar_documento_paginas,
     mm_to_pt,
     mm_to_px,
+    normalizar_qualidade_exportacao,
     pt_to_mm,  # noqa: F401
     resolver_dimensoes_pagina_alvo,
 )
@@ -88,7 +96,10 @@ from handwrite.profiles import (
     is_unc_path,
 )
 from handwrite.projects import normalizar_regioes  # noqa: F401
-from handwrite.scanner import _finalizar_pagina_escaneada
+from handwrite.scanner import (
+    _finalizar_pagina_escaneada,
+    _finalizar_tinta_escaneada,  # noqa: F401
+)
 from handwrite.renderer_items import (
     RenderItemContext,
     _preparar_item,
@@ -1108,8 +1119,13 @@ def renderizar_texto(
     page_height_mm: float | None = None,
     page_orientation: str = "portrait",
     page_fit_mode: str = "contain",
+    export_quality: str = "lossless",
 ) -> dict[str, Any]:
     """Renderiza arquivo .txt UTF-8 (ou segmentos coloridos) para PNGs e PDF."""
+    import pymupdf
+
+    quality_cfg = normalizar_qualidade_exportacao(export_quality=export_quality)
+    quality_eff = quality_cfg["export_quality"]
     render_info: dict[str, Any] = {}
     if segmentos is not None:
         paginas, ausentes = renderizar_paginas(
@@ -1192,13 +1208,51 @@ def renderizar_texto(
             with contextlib.suppress(Exception):
                 pagina_img.close()
 
-    pdf = Canvas(str(pdf_out), pagesize=page_sizes_pt[0] if page_sizes_pt else A4)
-    pdf.setTitle("handwrite-py - Texto renderizado")
-    for png_path, (pg_w_pt, pg_h_pt) in zip(png_outs, page_sizes_pt, strict=False):
-        pdf.setPageSize((pg_w_pt, pg_h_pt))
-        pdf.drawImage(str(png_path), 0, 0, width=pg_w_pt, height=pg_h_pt)
-        pdf.showPage()
-    pdf.save()
+    out_pdf_doc = pymupdf.Document()
+    try:
+        out_pdf_doc.set_metadata({"title": "handwrite-py - Texto renderizado"})
+        for png_path, (pg_w_pt, pg_h_pt) in zip(
+            png_outs, page_sizes_pt, strict=False
+        ):
+            out_page = out_pdf_doc.new_page(width=pg_w_pt, height=pg_h_pt)
+            if quality_eff == "web":
+                with Image.open(png_path) as src_im:
+                    rgb_web = src_im.convert("RGB")
+                    try:
+                        scale_web = 200.0 / float(DOCUMENT_EXPORT_DPI)
+                        tw_web = max(1, int(round(rgb_web.width * scale_web)))
+                        th_web = max(1, int(round(rgb_web.height * scale_web)))
+                        resized_web = rgb_web.resize(
+                            (tw_web, th_web), resample=Image.Resampling.LANCZOS
+                        )
+                        buf_web = io.BytesIO()
+                        try:
+                            resized_web.save(
+                                buf_web,
+                                format="JPEG",
+                                quality=88,
+                                optimize=True,
+                                subsampling=0,
+                            )
+                            out_page.insert_image(
+                                out_page.rect,
+                                stream=buf_web.getvalue(),
+                                keep_proportion=False,
+                            )
+                        finally:
+                            buf_web.close()
+                            resized_web.close()
+                    finally:
+                        rgb_web.close()
+            else:
+                out_page.insert_image(
+                    out_page.rect,
+                    filename=str(png_path),
+                    keep_proportion=False,
+                )
+        _salvar_pdf_atomico(out_pdf_doc, pdf_out)
+    finally:
+        out_pdf_doc.close()
 
     return {
         "pdf": str(pdf_out),
@@ -1413,6 +1467,13 @@ def main(argv: list[str] | None = None) -> int:
         choices=list(PAGE_FIT_MODES),
         help="Modo de ajuste da folha de fundo: contain, cover ou stretch.",
     )
+    parser.add_argument(
+        "--qualidade",
+        dest="export_quality",
+        default="lossless",
+        choices=list(EXPORT_QUALITY_PROFILES),
+        help="Perfil de qualidade do PDF exportado: lossless, print_600, standard_300 ou web.",
+    )
     args = parser.parse_args(argv)
     renderizar_texto(
         texto_path=args.texto,
@@ -1437,6 +1498,7 @@ def main(argv: list[str] | None = None) -> int:
         page_height_mm=args.page_height_mm,
         page_orientation=args.page_orientation,
         page_fit_mode=args.page_fit_mode,
+        export_quality=args.export_quality,
     )
     return 0
 

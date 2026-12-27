@@ -10,6 +10,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+from handwrite.artbook import (
+    DEFAULT_BOOKLET_CONFIG,
+    normalizar_config_booklet,
+    normalizar_mapa_ajustes_paginas,
+)
 from handwrite.markup import (
     FIGURE_MAX_BYTES,
     MAX_PROJECT_FIGURES,
@@ -17,7 +22,7 @@ from handwrite.markup import (
     open_validated_figure_bytes,
     validate_figure_id,
 )
-from handwrite.paper import normalizar_config_pagina
+from handwrite.paper import normalizar_config_pagina, normalizar_qualidade_exportacao
 from handwrite.profiles import (
     _validate_finite_float,
     _validate_strict_int,
@@ -50,6 +55,10 @@ DEFAULT_PROJECT_STATE: dict[str, Any] = {
     "page_height_mm": 297.0,
     "page_orientation": "portrait",
     "page_fit_mode": "contain",
+    "export_quality": "lossless",
+    "scan_effect_scope": "ink_only",
+    "page_adjustments": {},
+    **DEFAULT_BOOKLET_CONFIG,
     "escala": 0.68,
     "espacamento": 0.85,
     "latex": True,
@@ -1111,6 +1120,30 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
             "page_fit_mode", DEFAULT_PROJECT_STATE["page_fit_mode"]
         ),
     )
+    quality_cfg = normalizar_qualidade_exportacao(
+        export_quality=state.get(
+            "export_quality", DEFAULT_PROJECT_STATE["export_quality"]
+        ),
+        scan_effect_scope=state.get(
+            "scan_effect_scope", DEFAULT_PROJECT_STATE["scan_effect_scope"]
+        ),
+    )
+    booklet_cfg = normalizar_config_booklet(
+        booklet_mode=state.get("booklet_mode", DEFAULT_PROJECT_STATE["booklet_mode"]),
+        booklet_direction=state.get(
+            "booklet_direction", DEFAULT_PROJECT_STATE["booklet_direction"]
+        ),
+        booklet_sheet=state.get(
+            "booklet_sheet", DEFAULT_PROJECT_STATE["booklet_sheet"]
+        ),
+        booklet_blank_position=state.get(
+            "booklet_blank_position", DEFAULT_PROJECT_STATE["booklet_blank_position"]
+        ),
+        booklet_fold_guide=state.get(
+            "booklet_fold_guide", DEFAULT_PROJECT_STATE["booklet_fold_guide"]
+        ),
+    )
+    page_adjustments = normalizar_mapa_ajustes_paginas(state.get("page_adjustments"))
 
     return {
         "schema_version": PROJECT_SCHEMA_VERSION,
@@ -1124,6 +1157,9 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
         "pauta_mm": pauta_mm,
         "fundo_personalizado": fundo_personalizado,
         **page_cfg,
+        **quality_cfg,
+        "page_adjustments": page_adjustments,
+        **booklet_cfg,
         "escala": escala,
         "espacamento": espacamento,
         "latex": bool(state.get("latex", DEFAULT_PROJECT_STATE["latex"])),

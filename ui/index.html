@@ -235,6 +235,86 @@
                   <button id="btn-page-delete" class="btn btn-sm btn-danger-ghost" type="button" data-i18n="regions.deletePage" data-i18n-title="regions.deletePageTitle" title="Remover a página atual do documento">Remover pág.</button>
                 </div>
 
+                <details id="page-adjustments-panel" class="page-adjustments-panel is-hidden">
+                  <summary class="page-adjustments-summary" data-i18n="pageAdj.summary">Ajustes da página &amp; Limpeza de scan</summary>
+                  <div class="page-adjustments-body">
+                    <div class="page-adj-row">
+                      <span class="page-adj-label" data-i18n="pageAdj.rotationLabel">Rotação</span>
+                      <div class="page-adj-rot-group">
+                        <button id="btn-page-rot-ccw" class="btn btn-sm" type="button" title="Girar 90° anti-horário" data-i18n-title="pageAdj.rotCcwTitle">↺ -90°</button>
+                        <span id="page-rot-badge" class="page-rot-badge">0°</span>
+                        <button id="btn-page-rot-cw" class="btn btn-sm" type="button" title="Girar 90° horário" data-i18n-title="pageAdj.rotCwTitle">↻ +90°</button>
+                      </div>
+                    </div>
+
+                    <label class="page-adj-field">
+                      <span class="page-adj-label" data-i18n="pageAdj.fitLabel">Ajuste desta página</span>
+                      <select id="select-page-fit-override" class="select">
+                        <option value="" data-i18n="pageAdj.fitInherit">Usar padrão global</option>
+                        <option value="contain" data-i18n="pageSize.fitContain">Conter (sem cortar)</option>
+                        <option value="cover" data-i18n="pageSize.fitCover">Preencher (cortar excesso)</option>
+                        <option value="stretch" data-i18n="pageSize.fitStretch">Esticar (forçar L × A)</option>
+                      </select>
+                    </label>
+
+                    <div class="page-adj-section">
+                      <span class="page-adj-label" data-i18n="pageAdj.cropLabel">Recorte de bordas (%)</span>
+                      <div class="page-crop-grid">
+                        <label class="page-crop-field">
+                          <span data-i18n="pageAdj.cropTop">Topo</span>
+                          <input id="input-crop-top" class="input page-crop-input" type="number" min="0" max="45" step="1" value="0" />
+                        </label>
+                        <label class="page-crop-field">
+                          <span data-i18n="pageAdj.cropBottom">Base</span>
+                          <input id="input-crop-bottom" class="input page-crop-input" type="number" min="0" max="45" step="1" value="0" />
+                        </label>
+                        <label class="page-crop-field">
+                          <span data-i18n="pageAdj.cropLeft">Esq.</span>
+                          <input id="input-crop-left" class="input page-crop-input" type="number" min="0" max="45" step="1" value="0" />
+                        </label>
+                        <label class="page-crop-field">
+                          <span data-i18n="pageAdj.cropRight">Dir.</span>
+                          <input id="input-crop-right" class="input page-crop-input" type="number" min="0" max="45" step="1" value="0" />
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="page-adj-section">
+                      <div class="page-adj-row">
+                        <span class="page-adj-label" data-i18n="pageAdj.scanCleanTitle">Limpeza de scan</span>
+                        <button id="btn-scan-clean-auto" class="btn btn-sm" type="button" data-i18n="pageAdj.autoClean">Auto limpar</button>
+                      </div>
+                      <div class="sub-slider-block">
+                        <div class="slider-header">
+                          <label class="control-label control-sub-label" for="slider-white-point" data-i18n="pageAdj.whitePoint">Ponto branco</label>
+                          <span id="val-white-point" class="slider-value">255</span>
+                        </div>
+                        <input id="slider-white-point" class="range" type="range" min="180" max="255" step="1" value="255" />
+                      </div>
+                      <div class="sub-slider-block">
+                        <div class="slider-header">
+                          <label class="control-label control-sub-label" for="slider-black-point" data-i18n="pageAdj.blackPoint">Ponto preto</label>
+                          <span id="val-black-point" class="slider-value">0</span>
+                        </div>
+                        <input id="slider-black-point" class="range" type="range" min="0" max="120" step="1" value="0" />
+                      </div>
+                      <label class="check-row">
+                        <input id="chk-page-grayscale" type="checkbox" />
+                        <span data-i18n="pageAdj.grayscale">Escala de cinza</span>
+                      </label>
+                      <label class="check-row">
+                        <input id="chk-page-despeckle" type="checkbox" />
+                        <span data-i18n="pageAdj.despeckle">Remover ruído claro</span>
+                      </label>
+                    </div>
+
+                    <div class="page-adj-actions">
+                      <button id="btn-page-adj-apply-all" class="btn btn-sm" type="button" data-i18n="pageAdj.applyAll">Aplicar a todas</button>
+                      <button id="btn-page-adj-reset" class="btn btn-sm btn-danger-ghost" type="button" data-i18n="pageAdj.reset">Resetar página</button>
+                    </div>
+                  </div>
+                </details>
+
                 <div class="regions-list-header">
                   <span class="toolbar-label" data-i18n="regions.listTitle">Regiões da página</span>
                   <span id="regions-page-count-badge" class="regions-count-badge">0</span>
@@ -397,6 +477,52 @@
                 </div>
 
                 <div class="control-block">
+                  <label class="control-label" for="select-export-quality" data-i18n="exportQuality.label">Qualidade da exportação</label>
+                  <select id="select-export-quality" class="select">
+                    <option value="lossless" data-i18n="exportQuality.lossless">Original / Sem perda (Recomendado)</option>
+                    <option value="print_600" data-i18n="exportQuality.print600">Gráfica / Mangá (600 DPI)</option>
+                    <option value="standard_300" data-i18n="exportQuality.standard300">Padrão (300 DPI)</option>
+                    <option value="web" data-i18n="exportQuality.web">Web / Discord (Leve)</option>
+                  </select>
+                </div>
+
+                <div class="control-block booklet-block">
+                  <label class="check-row">
+                    <input id="chk-booklet-mode" type="checkbox" />
+                    <span data-i18n="booklet.toggle">Exportar como livreto (2 por folha)</span>
+                  </label>
+                  <div id="booklet-options-block" class="booklet-options-block is-hidden">
+                    <label class="booklet-field">
+                      <span class="control-label control-sub-label" data-i18n="booklet.directionLabel">Leitura</span>
+                      <select id="select-booklet-direction" class="select">
+                        <option value="ltr" data-i18n="booklet.directionLtr">Ocidental (esq → dir)</option>
+                        <option value="rtl" data-i18n="booklet.directionRtl">Mangá (dir → esq)</option>
+                      </select>
+                    </label>
+                    <label class="booklet-field">
+                      <span class="control-label control-sub-label" data-i18n="booklet.sheetLabel">Folha de impressão</span>
+                      <select id="select-booklet-sheet" class="select">
+                        <option value="auto" data-i18n="booklet.sheetAuto">Auto (2× largura)</option>
+                        <option value="a4_landscape" data-i18n="booklet.sheetA4">A4 Paisagem</option>
+                        <option value="a3_landscape" data-i18n="booklet.sheetA3">A3 Paisagem</option>
+                        <option value="letter_landscape" data-i18n="booklet.sheetLetter">Carta Paisagem</option>
+                      </select>
+                    </label>
+                    <label class="booklet-field">
+                      <span class="control-label control-sub-label" data-i18n="booklet.blankLabel">Páginas em branco</span>
+                      <select id="select-booklet-blank" class="select">
+                        <option value="before_back_cover" data-i18n="booklet.blankBeforeBack">Antes da contracapa</option>
+                        <option value="end" data-i18n="booklet.blankEnd">No final</option>
+                      </select>
+                    </label>
+                    <label class="check-row">
+                      <input id="chk-booklet-fold-guide" type="checkbox" checked />
+                      <span data-i18n="booklet.foldGuide">Marcas sutis de dobra</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="control-block">
                   <div class="slider-header">
                     <label class="control-label" for="slider-scale" data-i18n="write.scaleLabel">Tamanho da letra</label>
                     <span id="val-scale" class="slider-value">0.68</span>
@@ -444,6 +570,13 @@
                       <input id="chk-escaneado" type="checkbox" checked />
                       <span data-i18n="write.optScanned">Modo folha escaneada</span>
                     </label>
+                    <div id="scan-scope-control" class="sub-slider-block is-hidden">
+                      <label class="control-label control-sub-label" for="select-scan-scope" data-i18n="scanScope.label">Aplicar efeito em</label>
+                      <select id="select-scan-scope" class="select">
+                        <option value="ink_only" data-i18n="scanScope.inkOnly">Apenas na tinta (preservar arte)</option>
+                        <option value="full_page" data-i18n="scanScope.fullPage">Folha inteira (simular scan)</option>
+                      </select>
+                    </div>
                     <label class="check-row">
                       <input id="chk-centralizar" type="checkbox" checked />
                       <span data-i18n="write.optCenterEq">Centralizar equações em bloco</span>
@@ -507,6 +640,8 @@
                   <span data-i18n="preview.rendering">Renderizando...</span>
                 </div>
               </div>
+
+              <div id="regions-thumbs-rail" class="regions-thumbs-rail is-hidden" role="list"></div>
 
               <div class="preview-footer">
                 <span id="preview-status-time">—</span>
@@ -868,7 +1003,7 @@
                     <div class="settings-row-info">
                       <span class="settings-row-title" data-i18n="settings.updatesTitle">Atualizações</span>
                       <span class="settings-row-desc">
-                        <span id="settings-app-version">v1.4.0</span>
+                        <span id="settings-app-version">v1.4.1</span>
                         <span id="settings-update-status" class="update-status-inline"></span>
                       </span>
                       <div id="settings-update-progress-wrap" class="is-hidden" style="margin-top: 8px; max-width: 340px;">

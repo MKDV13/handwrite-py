@@ -1,0 +1,370 @@
+"""Testes de regressao para Lote B: livreto, ajustes por pagina, limpeza de scan e miniaturas."""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+import pymupdf
+import pytest
+from PIL import Image
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+SRC_DIR = ROOT_DIR / "src"
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from handwrite.artbook import (  # noqa: E402
+    DEFAULT_PAGE_ADJUSTMENT,
+    calcular_ordem_livreto,
+    impor_pdf_livreto,
+    normalizar_ajuste_pagina,
+    normalizar_mapa_ajustes_paginas,
+)
+from handwrite.bridge import HandwriteBridge  # noqa: E402
+from handwrite.paper import abrir_documento_completo, mm_to_pt  # noqa: E402
+from handwrite.profiles import _resolve_demo_dir  # noqa: E402
+from handwrite.projects import load_project, save_project  # noqa: E402
+from handwrite.renderer_pdf_regions import renderizar_lista_pdf_regioes  # noqa: E402
+
+
+def _criar_pdf_vetorial_quadrantes(path: Path, *, num_pages: int = 1) -> Path:
+    """Cria PDF vetorial com 4 quadrantes coloridos e texto vetorial em cada pagina."""
+    doc = pymupdf.Document()
+    try:
+        for i in range(num_pages):
+            page = doc.new_page(width=200.0, height=300.0)
+            # TL=vermelho, TR=verde, BL=azul, BR=amarelo
+            page.draw_rect(pymupdf.Rect(0, 0, 100, 150), color=None, fill=(1, 0, 0))
+            page.draw_rect(pymupdf.Rect(100, 0, 200, 150), color=None, fill=(0, 1, 0))
+            page.draw_rect(pymupdf.Rect(0, 150, 100, 300), color=None, fill=(0, 0, 1))
+            page.draw_rect(pymupdf.Rect(100, 150, 200, 300), color=None, fill=(1, 1, 0))
+            page.insert_text(pymupdf.Point(20, 40), f"PAGINA {i + 1}", fontsize=14, color=(0, 0, 0))
+        doc.save(str(path))
+    finally:
+        doc.close()
+    return path
+
+
+def _quadrantes_dominantes(img_rgb: Image.Image) -> tuple[str, str, str, str]:
+    """Classifica a cor dominante (R/G/B/Y) em cada quadrante (TL, TR, BL, BR)."""
+    arr = np.asarray(img_rgb.convert("RGB"), dtype=np.int16)
+    h, w = arr.shape[:2]
+    coords = [
+        (h // 4, w // 4),
+        (h // 4, (3 * w) // 4),
+        ((3 * h) // 4, w // 4),
+        ((3 * h) // 4, (3 * w) // 4),
+    ]
+    out: list[str] = []
+    for y, x in coords:
+        r, g, b = int(arr[y, x, 0]), int(arr[y, x, 1]), int(arr[y, x, 2])
+        if r > 180 and g > 180 and b < 80:
+            out.append("Y")
+        elif r > 180 and g < 80 and b < 80:
+            out.append("R")
+        elif g > 180 and r < 80 and b < 80:
+            out.append("G")
+        elif b > 180 and r < 80 and g < 80:
+            out.append("B")
+        else:
+            out.append(f"?({r},{g},{b})")
+    return (out[0], out[1], out[2], out[3])
+
+
+@pytest.mark.parametrize(
+    ("num_pages", "expected_faces", "expected_blanks"),
+    [
+        (4, [(3, 0), (1, 2)], 0),
+        (5, [(4, 0), (1, None), (None, 2), (3, None)], 3),
+        (8, [(7, 0), (1, 6), (5, 2), (3, 4)], 0),
+        (13, [(12, 0), (1, None), (None, 2), (3, None), (11, 4), (5, 10), (9, 6), (7, 8)], 3),
+        (16, [(15, 0), (1, 14), (13, 2), (3, 12), (11, 4), (5, 10), (9, 6), (7, 8)], 0),
+    ],
+)
+def test_calcular_ordem_livreto_ltr_before_back_cover(
+    num_pages: int,
+    expected_faces: list[tuple[int | None, int | None]],
+    expected_blanks: int,
+) -> None:
+    faces = calcular_ordem_livreto(
+        num_pages, direction="ltr", blank_position="before_back_cover"
+    )
+    assert faces == expected_faces
+    flat = [p for pair in faces for p in pair]
+    assert flat.count(None) == expected_blanks
+    assert sorted(p for p in flat if p is not None) == list(range(num_pages))
+
+
+def test_calcular_ordem_livreto_rtl_e_end() -> None:
+    faces_rtl = calcular_ordem_livreto(4, direction="rtl")
+    assert faces_rtl == [(0, 3), (2, 1)]
+
+    faces_end = calcular_ordem_livreto(5, direction="ltr", blank_position="end")
+    assert faces_end[0] == (None, 0)
+    assert (4, 3) in faces_end or (3, 4) in faces_end
+    flat = [p for pair in faces_end for p in pair]
+    assert flat.count(None) == 3
+
+
+def test_impor_pdf_livreto_preserva_vetores_e_dimensoes(tmp_path: Path) -> None:
+    src = _criar_pdf_vetorial_quadrantes(tmp_path / "origem_5p.pdf", num_pages=5)
+    dst = tmp_path / "livreto_a4.pdf"
+
+    info = impor_pdf_livreto(
+        src,
+        dst,
+        direction="ltr",
+        sheet_preset="a4_landscape",
+        blank_position="before_back_cover",
+        fold_guide=True,
+    )
+
+    assert info["source_pages"] == 5
+    assert info["booklet_pages"] == 4
+    assert info["physical_sheets"] == 2
+    assert info["blank_pages"] == 3
+    assert dst.is_file()
+
+    with pymupdf.open(str(dst)) as doc:
+        assert len(doc) == 4
+        exp_w = mm_to_pt(297.0)
+        exp_h = mm_to_pt(210.0)
+        for p in doc:
+            assert abs(p.rect.width - exp_w) < 0.5
+            assert abs(p.rect.height - exp_h) < 0.5
+        # Face 0 (frente folha 1): pagina 5 na esquerda, pagina 1 na direita
+        txt0 = doc[0].get_text()
+        assert "PAGINA 5" in txt0
+        assert "PAGINA 1" in txt0
+        # Garante que o texto permaneceu vetorial (extraivel por area)
+        words_l = doc[0].get_text(clip=pymupdf.Rect(0, 0, exp_w / 2, exp_h))
+        words_r = doc[0].get_text(clip=pymupdf.Rect(exp_w / 2, 0, exp_w, exp_h))
+        assert "PAGINA 5" in words_l
+        assert "PAGINA 1" in words_r
+
+
+@pytest.mark.parametrize("rot_deg", [90, 180, 270])
+def test_paridade_rotacao_cw_lossless_vs_preview(tmp_path: Path, rot_deg: int) -> None:
+    src = _criar_pdf_vetorial_quadrantes(tmp_path / "quad.pdf", num_pages=1)
+    out_pdf = tmp_path / f"rot_{rot_deg}.pdf"
+    adj = {"0": {"rotation_deg": rot_deg}}
+
+    res = renderizar_lista_pdf_regioes(
+        documento=src,
+        regioes=[],
+        dir_glifos=_resolve_demo_dir(ROOT_DIR),
+        saida_pdf=out_pdf,
+        export_quality="lossless",
+        page_adjustments=adj,
+        retornar_paginas=False,
+    )
+    assert res["pdf"] == str(out_pdf)
+
+    # Verifica dimensoes e quadrantes do PDF exportado (lossless show_pdf_page)
+    with pymupdf.open(str(out_pdf)) as doc:
+        page = doc[0]
+        if rot_deg in (90, 270):
+            assert abs(page.rect.width - 300.0) < 0.5
+            assert abs(page.rect.height - 200.0) < 0.5
+        else:
+            assert abs(page.rect.width - 200.0) < 0.5
+            assert abs(page.rect.height - 300.0) < 0.5
+        pix = page.get_pixmap(colorspace=pymupdf.csRGB, alpha=False)
+        img_exp = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+    # Verifica paridade exata com preview rasterizar_ajustado
+    with abrir_documento_completo(src) as handle:
+        tw, th = (300, 200) if rot_deg in (90, 270) else (200, 300)
+        img_prev = handle.rasterizar_ajustado(
+            0, tw, th, fit_mode="contain", adjustment=adj["0"]
+        )
+
+    assert _quadrantes_dominantes(img_exp) == _quadrantes_dominantes(img_prev)
+    img_exp.close()
+    img_prev.close()
+
+
+def test_recorte_e_limpeza_scan_preservam_pagina_vizinha_vetorial(tmp_path: Path) -> None:
+    src = tmp_path / "scan_2p.pdf"
+    doc = pymupdf.Document()
+    try:
+        # Pagina 0: papel amarelado (240, 232, 210) + traco cinza escuro (40, 40, 40) + ponto claro (200)
+        p0 = doc.new_page(width=200.0, height=200.0)
+        p0.draw_rect(
+            p0.rect,
+            color=None,
+            fill=(240 / 255.0, 232 / 255.0, 210 / 255.0),
+        )
+        p0.draw_rect(
+            pymupdf.Rect(70, 70, 130, 130),
+            color=None,
+            fill=(40 / 255.0, 40 / 255.0, 40 / 255.0),
+        )
+        # Pagina 1: texto vetorial intacto
+        p1 = doc.new_page(width=200.0, height=200.0)
+        p1.insert_text(pymupdf.Point(20, 60), "VETORIAL INTACTO", fontsize=12)
+        doc.save(str(src))
+    finally:
+        doc.close()
+
+    out_pdf = tmp_path / "limpo.pdf"
+    adj = {
+        "0": {
+            "crop_top": 0.1,
+            "crop_left": 0.1,
+            "white_point": 220,
+            "black_point": 30,
+            "grayscale": True,
+            "despeckle": True,
+        }
+    }
+    renderizar_lista_pdf_regioes(
+        documento=src,
+        regioes=[],
+        dir_glifos=_resolve_demo_dir(ROOT_DIR),
+        saida_pdf=out_pdf,
+        export_quality="lossless",
+        page_adjustments=adj,
+        retornar_paginas=False,
+    )
+
+    with pymupdf.open(str(out_pdf)) as out_doc:
+        assert len(out_doc) == 2
+        # Pagina 0 recortada 10% top e left -> 180x180
+        assert abs(out_doc[0].rect.width - 180.0) < 0.5
+        assert abs(out_doc[0].rect.height - 180.0) < 0.5
+        pix0 = out_doc[0].get_pixmap(colorspace=pymupdf.csRGB, alpha=False)
+        arr0 = np.frombuffer(pix0.samples, dtype=np.uint8).reshape(
+            pix0.height, pix0.width, 3
+        )
+        # Canto (papel amarelado) virou branco puro
+        assert tuple(int(v) for v in arr0[5, 5]) == (255, 255, 255)
+        # Traco central escureceu bastante
+        assert int(arr0[arr0.shape[0] // 2, arr0.shape[1] // 2, 0]) <= 30
+        # Pagina 1 permaneceu 100% vetorial
+        assert "VETORIAL INTACTO" in out_doc[1].get_text()
+
+
+def test_normalizacao_ajuste_e_roundtrip_hwpy(tmp_path: Path) -> None:
+    adj_clamped = normalizar_ajuste_pagina(
+        {"crop_top": 0.6, "crop_bottom": 0.6, "white_point": 150, "black_point": 140}
+    )
+    assert adj_clamped["crop_top"] + adj_clamped["crop_bottom"] < 0.9
+    assert adj_clamped["white_point"] == 180
+    assert adj_clamped["black_point"] < adj_clamped["white_point"] - 20
+
+    assert normalizar_mapa_ajustes_paginas({"0": dict(DEFAULT_PAGE_ADJUSTMENT)}) == {}
+
+    # Round-trip .hwpy com novos campos
+    hwpy_path = tmp_path / "artbook.hwpy"
+    save_project(
+        hwpy_path,
+        {
+            "mode": "pdf_regions",
+            "page_adjustments": {"1": {"rotation_deg": 90, "grayscale": True}},
+            "booklet_mode": True,
+            "booklet_direction": "rtl",
+            "booklet_sheet": "a3_landscape",
+            "booklet_blank_position": "end",
+            "booklet_fold_guide": False,
+        },
+    )
+    loaded = load_project(hwpy_path)
+    assert loaded["booklet_mode"] is True
+    assert loaded["booklet_direction"] == "rtl"
+    assert loaded["booklet_sheet"] == "a3_landscape"
+    assert loaded["booklet_blank_position"] == "end"
+    assert loaded["booklet_fold_guide"] is False
+    assert loaded["page_adjustments"]["1"]["rotation_deg"] == 90
+    assert loaded["page_adjustments"]["1"]["grayscale"] is True
+
+    # Compatibilidade legado (sem campos novos)
+    legacy_path = tmp_path / "legacy.hwpy"
+    legacy_path.write_text('{"schema_version": "1.0", "segments": [["Oi", "#141414"]]}', encoding="utf-8")
+    leg = load_project(legacy_path)
+    assert leg["booklet_mode"] is False
+    assert leg["booklet_direction"] == "ltr"
+    assert leg["page_adjustments"] == {}
+
+
+def test_bridge_thumbnails_e_export_booklet_ambos_modos(tmp_path: Path) -> None:
+    bridge = HandwriteBridge(base_dir=tmp_path)
+    src = _criar_pdf_vetorial_quadrantes(tmp_path / "doc_4p.pdf", num_pages=4)
+
+    loaded = bridge.load_pdf_regions_document(str(src))
+    assert loaded["ok"] is True
+
+    thumbs = bridge.get_pdf_regions_thumbnails(
+        max_dim=140, page_adjustments={"0": {"rotation_deg": 90}}
+    )
+    assert thumbs["ok"] is True
+    assert thumbs["page_count"] == 4
+    assert thumbs["thumbnails"][0]["adjusted"] is True
+    assert thumbs["thumbnails"][0]["rotation_deg"] == 90
+    assert thumbs["thumbnails"][0]["data_url"].startswith("data:image/jpeg;base64,")
+    assert thumbs["thumbnails"][0]["width"] > thumbs["thumbnails"][0]["height"]
+    assert thumbs["thumbnails"][1]["adjusted"] is False
+
+    # Export pdf_regions com booklet=True
+    out_reg = tmp_path / "out_regions_booklet.pdf"
+    res_reg = bridge.export_pdf_regions(
+        {
+            "profile": "demo",
+            "regions": [],
+            "booklet_mode": True,
+            "booklet_direction": "ltr",
+            "booklet_sheet": "a4_landscape",
+            "booklet_fold_guide": True,
+        },
+        output_path=str(out_reg),
+    )
+    assert res_reg["ok"] is True
+    assert res_reg["booklet"] is True
+    assert res_reg["booklet_sheets"] == 1
+    assert res_reg["booklet_pages"] == 2
+    assert res_reg["booklet_blank_pages"] == 0
+    assert out_reg.is_file()
+
+    # Export modo continuous com booklet=True
+    out_cont = tmp_path / "out_cont_booklet.pdf"
+    res_cont = bridge.export_pdf(
+        {
+            "mode": "continuous",
+            "profile": "demo",
+            "segments": [["Linha de teste para livreto", "#141414"]],
+            "modo_escaneado": False,
+            "booklet_mode": True,
+            "booklet_direction": "rtl",
+            "booklet_sheet": "auto",
+        },
+        output_path=str(out_cont),
+    )
+    assert res_cont["ok"] is True
+    assert res_cont["booklet"] is True
+    assert res_cont["pngs"] == []
+    assert res_cont["booklet_pages"] >= 2
+    assert out_cont.is_file()
+
+
+def test_i18n_paridade_e_seguranca_js() -> None:
+    locales_dir = Path("ui/js/locales")
+    key_re = re.compile(r'^\s*"([^"]+)":', re.MULTILINE)
+    sets: dict[str, set[str]] = {}
+    for code in ("pt-BR", "en", "es", "ru", "fr"):
+        text = (locales_dir / f"{code}.js").read_text(encoding="utf-8")
+        sets[code] = set(key_re.findall(text))
+
+    base = sets["pt-BR"]
+    for code, keys in sets.items():
+        assert keys == base, f"Chaves divergentes em {code}: missing={base - keys}, extra={keys - base}"
+
+    forbidden = ("Promise.all", "Promise.race", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write")
+    for js_path in ("ui/js/app.js", "ui/js/pdf_regions.js", "ui/js/project_io.js"):
+        src = Path(js_path).read_text(encoding="utf-8")
+        for token in forbidden:
+            assert token not in src, f"Token proibido '{token}' encontrado em {js_path}"

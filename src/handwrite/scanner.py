@@ -229,7 +229,7 @@ def _finalizar_pagina_escaneada(
         try:
             rotated_pil = comp_pil.rotate(
                 angle_deg,
-                resample=Image.Resampling.BILINEAR,
+                resample=Image.Resampling.BICUBIC,
                 expand=False,
                 fillcolor=border_value,
             )
@@ -245,7 +245,7 @@ def _finalizar_pagina_escaneada(
         comp_u8,
         matriz,
         (can_w, can_h),
-        flags=cv2.INTER_LINEAR,
+        flags=cv2.INTER_CUBIC,
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=border_value,
     )
@@ -256,3 +256,63 @@ def _finalizar_pagina_escaneada(
         return rotated_pil.convert("RGBA")
     finally:
         rotated_pil.close()
+
+
+def _finalizar_tinta_escaneada(
+    camada_tinta: Image.Image,
+    rng: random.Random,
+    *,
+    dpi: int = DOCUMENT_EXPORT_DPI,
+) -> Image.Image:
+    """Aplica absorcao e micro-textura organica apenas na camada RGBA da tinta."""
+    w, h = camada_tinta.size
+    if w <= 0 or h <= 0:
+        return camada_tinta.copy()
+
+    src_rgba = camada_tinta if camada_tinta.mode == "RGBA" else camada_tinta.convert("RGBA")
+    owns_src = src_rgba is not camada_tinta
+    try:
+        arr = np.array(src_rgba, dtype=np.uint8, copy=True)
+    finally:
+        if owns_src:
+            src_rgba.close()
+
+    alpha_u8 = arr[:, :, 3]
+    if not np.any(alpha_u8):
+        return Image.fromarray(arr, mode="RGBA")
+
+    oversize = w >= _OPENCV_MAX_DIM or h >= _OPENCV_MAX_DIM
+    dpi_scale = max(36.0, float(dpi)) / float(DOCUMENT_EXPORT_DPI)
+    ink_k = max(3, int(round(3.0 * dpi_scale)) | 1)
+    ink_sigma = max(0.10, 0.38 * dpi_scale)
+
+    alpha_f = alpha_u8.astype(np.float32) / np.float32(255.0)
+    if not oversize:
+        alpha_blur = cv2.GaussianBlur(alpha_f, (ink_k, ink_k), ink_sigma)
+        alpha_f = alpha_f * np.float32(0.85) + alpha_blur * np.float32(0.15)
+        del alpha_blur
+
+    np_rng = np.random.default_rng(rng.randrange(0, 2**32))
+    coarse_h = max(4, int(round(h / max(1.0, 3.0 * dpi_scale))))
+    coarse_w = max(4, int(round(w / max(1.0, 3.0 * dpi_scale))))
+    coarse = np_rng.normal(1.0, 0.045, size=(coarse_h, coarse_w)).astype(np.float32)
+    if oversize:
+        tex_pil = Image.fromarray(coarse, mode="F")
+        del coarse
+        try:
+            resized = tex_pil.resize((w, h), resample=Image.Resampling.BILINEAR)
+            tex_pil.close()
+            tex_pil = resized
+            tex = np.array(tex_pil, dtype=np.float32, copy=True)
+        finally:
+            tex_pil.close()
+    else:
+        tex = cv2.resize(coarse, (w, h), interpolation=cv2.INTER_LINEAR)
+        del coarse
+    np.clip(tex, 0.88, 1.06, out=tex)
+
+    # Preserva pixels originalmente transparentes em zero absoluto.
+    mask_ink = alpha_u8 > 0
+    alpha_out = np.where(mask_ink, np.clip(alpha_f * tex, 0.0, 1.0), 0.0)
+    arr[:, :, 3] = np.clip(np.rint(alpha_out * 255.0), 0, 255).astype(np.uint8)
+    return Image.fromarray(arr, mode="RGBA")

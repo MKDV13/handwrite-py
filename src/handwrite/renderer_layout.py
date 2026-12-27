@@ -1196,6 +1196,7 @@ def _preparar_linha_com_estilos_core(
     escala_linha,
     *,
     forcar_centralizar=False,
+    text_align="left",
     margin_left_x,
     usable_w,
     centralizar_equacoes,
@@ -1240,7 +1241,12 @@ def _preparar_linha_com_estilos_core(
         preparados_local.append((item_tok, i_ops, adv))
         prev_alto_local = eh_alto
 
-    if forcar_centralizar or (eh_bloco_flag and centralizar_equacoes):
+    eff_align = (
+        "center"
+        if (forcar_centralizar or (eh_bloco_flag and centralizar_equacoes))
+        else str(text_align or "left").strip().lower()
+    )
+    if eff_align in ("center", "right"):
         cur_rel = 0.0
         ink_min: float | None = None
         ink_max: float | None = None
@@ -1256,12 +1262,17 @@ def _preparar_linha_com_estilos_core(
             ink_max = cur_rel
         largura_eq = ink_max - ink_min
         if largura_eq < usable_w:
-            x_ini = margin_left_x + (usable_w - largura_eq) / 2.0
-            if eh_bloco_flag and not forcar_centralizar and ritmo_humano:
-                x_ini += (
-                    rng.choice((-1.0, 1.0)) * rng.uniform(8.0, 18.0) * dpi_scale
-                    + margem_drift
-                )
+            if eff_align == "center":
+                x_ini = margin_left_x + (usable_w - largura_eq) / 2.0
+                if eh_bloco_flag and not forcar_centralizar and ritmo_humano:
+                    x_ini += (
+                        rng.choice((-1.0, 1.0)) * rng.uniform(8.0, 18.0) * dpi_scale
+                        + margem_drift
+                    )
+            else:
+                x_ini = margin_left_x + usable_w - largura_eq
+                if ritmo_humano and not eh_bloco_flag:
+                    x_ini += margem_drift
             x_ini = max(
                 margin_left_x,
                 min(x_ini, margin_left_x + usable_w - largura_eq),

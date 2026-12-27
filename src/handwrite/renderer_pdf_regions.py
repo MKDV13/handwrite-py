@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import math
+
+from PIL import ImageDraw
+
 import handwrite.renderer as _renderer
 from handwrite.renderer import (
     A4,
@@ -11,6 +15,7 @@ from handwrite.renderer import (
     Image,
     ImageReader,
     MICRO_VARIACAO_DEFAULT,
+    PAGE_FIT_MODES,
     Path,
     _carregar_glifos,
     _fechar_cache_glifos,
@@ -20,14 +25,19 @@ from handwrite.renderer import (
     _validate_finite_float,
     _validate_strict_int,
     abrir_documento_raster,
+    ajustar_imagem_para_pagina,
     contextlib,
     detectar_pautas_regiao,
     hashlib,
     io,
+    mm_to_pt,
+    mm_to_px,
     normalizar_regioes,
     np,
     parse_hex_color,
+    pt_to_mm,
     random,
+    resolver_dimensoes_pagina_alvo,
 )
 
 
@@ -112,6 +122,11 @@ def renderizar_lista_pdf_regioes(
     saida_pdf: str | Path | None = None,
     filename: str | None = None,
     retornar_paginas: bool = True,
+    page_size_preset: str = "original",
+    page_width_mm: float | None = None,
+    page_height_mm: float | None = None,
+    page_orientation: str = "portrait",
+    page_fit_mode: str = "contain",
 ) -> dict[str, Any]:
     """Renderiza regioes manuscritas sobre todas (ou uma) pagina de um PDF ou imagem."""
     escala = _validate_finite_float(escala, "escala", positive=True)
@@ -121,6 +136,19 @@ def renderizar_lista_pdf_regioes(
     parse_hex_color(cor_hex)
     micro_norm = _normalizar_micro_variacao(micro_variacao)
     regioes_norm = normalizar_regioes(regioes)
+
+    fit_mode_eff = str(page_fit_mode or "contain").strip().lower()
+    if fit_mode_eff not in PAGE_FIT_MODES:
+        raise ValueError(
+            f"Modo de ajuste de pagina invalido: {page_fit_mode!r}. "
+            f"Use: {', '.join(PAGE_FIT_MODES)}."
+        )
+    target_mm = resolver_dimensoes_pagina_alvo(
+        page_size_preset=page_size_preset,
+        page_width_mm=page_width_mm,
+        page_height_mm=page_height_mm,
+        page_orientation=page_orientation,
+    )
 
     regioes_por_pagina: dict[int, list[tuple[int, dict[str, Any]]]] = {}
     for r_idx, reg in enumerate(regioes_norm):
@@ -169,15 +197,42 @@ def renderizar_lista_pdf_regioes(
                 target_pages = list(range(page_count))
 
             for p_idx in target_pages:
-                page_rgb, w_pt, h_pt = rasterizar_fn(p_idx, dpi)
+                p_meta = pages_info[p_idx]
+                if target_mm is not None:
+                    target_w_mm, target_h_mm = target_mm
+                    target_w_pt = mm_to_pt(target_w_mm)
+                    target_h_pt = mm_to_pt(target_h_mm)
+                    target_w_px = mm_to_px(target_w_mm, dpi)
+                    target_h_px = mm_to_px(target_h_mm, dpi)
+                    target_w_300 = mm_to_px(target_w_mm, DOCUMENT_EXPORT_DPI)
+                    target_h_300 = mm_to_px(target_h_mm, DOCUMENT_EXPORT_DPI)
+                    orig_w_pt = max(1.0, float(p_meta["width_pt"]))
+                    orig_h_pt = max(1.0, float(p_meta["height_pt"]))
+                    scale_up = max(target_w_pt / orig_w_pt, target_h_pt / orig_h_pt)
+                    raster_dpi = (
+                        min(600, max(int(dpi), int(math.ceil(float(dpi) * scale_up))))
+                        if scale_up > 1.02
+                        else int(dpi)
+                    )
+                    raw_rgb, _, _ = rasterizar_fn(p_idx, raster_dpi)
+                    try:
+                        page_rgb = ajustar_imagem_para_pagina(
+                            raw_rgb, target_w_px, target_h_px, fit_mode=fit_mode_eff
+                        )
+                    finally:
+                        raw_rgb.close()
+                    w_pt, h_pt = target_w_pt, target_h_pt
+                    page_w_300, page_h_300 = target_w_300, target_h_300
+                else:
+                    page_rgb, w_pt, h_pt = rasterizar_fn(p_idx, dpi)
+                    page_w_300 = max(1, int(p_meta["width_px_300"]))
+                    page_h_300 = max(1, int(p_meta["height_px_300"]))
+
                 camada_tinta_page: Image.Image | None = None
                 final_page_img: Image.Image | None = None
                 appended_page = False
                 try:
                     page_w, page_h = page_rgb.size
-                    p_meta = pages_info[p_idx]
-                    page_w_300 = max(1, int(p_meta["width_px_300"]))
-                    page_h_300 = max(1, int(p_meta["height_px_300"]))
 
                     camada_tinta_page = (
                         Image.new("RGBA", (page_w, page_h), (0, 0, 0, 0))
@@ -210,6 +265,16 @@ def renderizar_lista_pdf_regioes(
                             else float(escala)
                         )
                         reg_pauta_mm = reg["espacamento_linha_mm"]
+                        reg_align = str(reg.get("align") or "left")
+                        reg_valign = str(reg.get("valign") or "top")
+                        reg_bg_fill = str(reg.get("bg_fill") or "transparent")
+
+                        if reg_bg_fill == "white":
+                            draw_bg = ImageDraw.Draw(page_rgb)
+                            draw_bg.rectangle(
+                                [x0, y0, max(x0, x1 - 1), max(y0, y1 - 1)],
+                                fill=(255, 255, 255),
+                            )
 
                         if not reg["text"].strip():
                             regions_meta.append(
@@ -227,7 +292,7 @@ def renderizar_lista_pdf_regioes(
 
                         baselines_300: list[float] | None = None
                         detected_lines = 0
-                        if reg_pauta_mm is None:
+                        if reg_pauta_mm is None and reg_bg_fill != "white":
                             crop_rgb = page_rgb.crop((x0, y0, x1, y1))
                             try:
                                 lh_fb_local = max(
@@ -275,12 +340,43 @@ def renderizar_lista_pdf_regioes(
                             pasta_imagens=pasta_imagens,
                             _box_size=(box_w_300, box_h_300),
                             _box_baselines=baselines_300,
+                            _box_align=reg_align,
                             _preloaded_glyphs=preloaded_glyphs,
                             _transparent_canvas=True,
                             _box_meta_out=box_meta,
                         )
 
                         region_rgba = reg_pages[0]
+                        is_overflow = bool(box_meta.get("overflow", False))
+                        if reg_valign in ("middle", "bottom") and not is_overflow:
+                            bbox_ink = region_rgba.getbbox()
+                            if bbox_ink is not None:
+                                ink_h = bbox_ink[3] - bbox_ink[1]
+                                if 0 < ink_h < box_h_300:
+                                    if reg_valign == "middle":
+                                        target_top = (box_h_300 - ink_h) // 2
+                                    else:
+                                        target_top = max(
+                                            0,
+                                            box_h_300
+                                            - ink_h
+                                            - int(round(min(8.0, box_h_300 * 0.03))),
+                                        )
+                                    if target_top != bbox_ink[1]:
+                                        shifted = Image.new(
+                                            "RGBA",
+                                            (box_w_300, box_h_300),
+                                            (0, 0, 0, 0),
+                                        )
+                                        strip = region_rgba.crop(
+                                            (0, bbox_ink[1], box_w_300, bbox_ink[3])
+                                        )
+                                        try:
+                                            shifted.paste(strip, (0, target_top))
+                                        finally:
+                                            strip.close()
+                                        region_rgba.close()
+                                        region_rgba = shifted
                         try:
                             if region_rgba.size != (box_w, box_h):
                                 resized_rgba = region_rgba.resize(
@@ -311,7 +407,6 @@ def renderizar_lista_pdf_regioes(
                         finally:
                             region_rgba.close()
 
-                        is_overflow = bool(box_meta.get("overflow", False))
                         if is_overflow:
                             overflow_ids.append(reg["id"])
                         ausentes_total.update(reg_ausentes)
@@ -414,6 +509,9 @@ def renderizar_lista_pdf_regioes(
         "page_indices": target_pages,
         "page_count": page_count,
         "page_sizes_pt": page_sizes_pt,
+        "page_sizes_mm": [
+            (round(pt_to_mm(w), 2), round(pt_to_mm(h), 2)) for w, h in page_sizes_pt
+        ],
         "regions_meta": regions_meta,
         "overflow_ids": overflow_ids,
         "caracteres_ausentes": sorted(ausentes_total),

@@ -30,6 +30,8 @@ def _finalizar_pagina_escaneada(
     fundo_base: Image.Image | None = None,
     *,
     dpi: int = DOCUMENT_EXPORT_DPI,
+    margin_left_px: float | None = None,
+    margin_bottom_px: float | None = None,
 ) -> Image.Image:
     """Compoe papel off-white (ou fundo personalizado), pauta, tinta multiply, textura e micro-rotacao."""
     oversize = can_w >= _OPENCV_MAX_DIM or can_h >= _OPENCV_MAX_DIM
@@ -42,10 +44,19 @@ def _finalizar_pagina_escaneada(
 
     sx = can_w / float(PAGE_W_PX)
     sy = can_h / float(PAGE_H_PX)
-    margin_bottom = float(MARGIN_BOTTOM_PX) * sy
-    x_start = int(round(120 * sx))
-    x_end = can_w - int(round(120 * sx))
-    margin_x = int(round((MARGIN_LEFT_PX - 20) * sx))
+    margin_bottom = (
+        float(margin_bottom_px)
+        if margin_bottom_px is not None
+        else float(MARGIN_BOTTOM_PX) * sy
+    )
+    if margin_left_px is not None:
+        x_start = max(12, int(round(float(margin_left_px) * 0.4)))
+        x_end = max(x_start + 1, can_w - x_start)
+        margin_x = max(12, int(round(float(margin_left_px) - 20.0)))
+    else:
+        x_start = int(round(120 * sx))
+        x_end = can_w - int(round(120 * sx))
+        margin_x = int(round((MARGIN_LEFT_PX - 20) * sx))
 
     if fundo_base is not None:
         base_rgb = fundo_base.convert("RGB")

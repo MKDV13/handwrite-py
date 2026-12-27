@@ -28,6 +28,10 @@ function normalizeHex(raw) {
   return null;
 }
 
+const REGION_ALIGNS = new Set(["left", "center", "right"]);
+const REGION_VALIGNS = new Set(["top", "middle", "bottom"]);
+const REGION_BG_FILLS = new Set(["transparent", "white"]);
+
 function normalizeRegionFromBackend(raw, fallbackId = "r_1") {
   const id = String(raw?.id || fallbackId).trim() || fallbackId;
   const label = String(raw?.label || id).trim().slice(0, 80) || id;
@@ -47,6 +51,9 @@ function normalizeRegionFromBackend(raw, fallbackId = "r_1") {
     lineRaw !== null && lineRaw !== undefined && String(lineRaw).trim() !== ""
       ? Number.parseFloat(lineRaw)
       : null;
+  const alignRaw = String(raw?.align || "left").trim().toLowerCase();
+  const valignRaw = String(raw?.valign || "top").trim().toLowerCase();
+  const bgFillRaw = String(raw?.bg_fill || "transparent").trim().toLowerCase();
 
   return {
     id,
@@ -63,6 +70,9 @@ function normalizeRegionFromBackend(raw, fallbackId = "r_1") {
       Number.isFinite(espacamentoLinhaMm) && espacamentoLinhaMm > 0
         ? espacamentoLinhaMm
         : null,
+    align: REGION_ALIGNS.has(alignRaw) ? alignRaw : "left",
+    valign: REGION_VALIGNS.has(valignRaw) ? valignRaw : "top",
+    bg_fill: REGION_BG_FILLS.has(bgFillRaw) ? bgFillRaw : "transparent",
   };
 }
 
@@ -83,7 +93,9 @@ export function createPdfRegionsEditor({
   api,
   preview,
   showToast,
+  confirmAction = null,
   onChange,
+  onPageMetrics = null,
   getRenderSettings,
   isModeActive,
   onInvalidHex = null,
@@ -91,6 +103,11 @@ export function createPdfRegionsEditor({
 }) {
   const {
     loadDocBtn,
+    appendPagesBtn,
+    pageOpsBarEl,
+    movePagePrevBtn,
+    movePageNextBtn,
+    deletePageBtn,
     docNameEl,
     countBadgeEl,
     regionsListEl,
@@ -102,6 +119,9 @@ export function createPdfRegionsEditor({
     colorSelectEl,
     scaleInputEl,
     lineMmInputEl,
+    alignSelectEl,
+    valignSelectEl,
+    bgFillSelectEl,
     overflowAlertEl,
     textInputEl,
     toggleOverlayBtn,
@@ -109,8 +129,9 @@ export function createPdfRegionsEditor({
     exportBtn,
   } = elements;
 
-  let docInfo = null; // { name, path, is_pdf, page_count }
+  let docInfo = null; // { name, path, is_pdf, page_count, has_mixed_sizes, pages }
   let currentPage = 0;
+  let lastPageMetrics = null;
   let regions = [];
   let selectedId = null;
   let showBoxes = true;
@@ -173,14 +194,43 @@ export function createPdfRegionsEditor({
   }
 
   function updateDocLabel() {
-    if (!docNameEl) return;
-    if (docInfo?.name) {
-      docNameEl.textContent = docInfo.name;
-      docNameEl.title = docInfo.path || docInfo.name;
-    } else {
-      docNameEl.textContent = t("regions.noDoc");
-      docNameEl.title = "";
+    if (docNameEl) {
+      if (docInfo?.name) {
+        docNameEl.textContent = docInfo.name;
+        docNameEl.title = docInfo.path || docInfo.name;
+      } else {
+        docNameEl.textContent = t("regions.noDoc");
+        docNameEl.title = "";
+      }
     }
+    const hasDoc = Boolean(docInfo);
+    const total = docInfo?.page_count || 0;
+    appendPagesBtn?.classList.toggle("is-hidden", !hasDoc);
+    pageOpsBarEl?.classList.toggle("is-hidden", !hasDoc);
+    if (movePagePrevBtn) movePagePrevBtn.disabled = !hasDoc || currentPage <= 0;
+    if (movePageNextBtn)
+      movePageNextBtn.disabled = !hasDoc || currentPage >= total - 1;
+    if (deletePageBtn) deletePageBtn.disabled = !hasDoc || total <= 1;
+  }
+
+  function emitPageMetrics(widthMm = null, heightMm = null) {
+    if (widthMm !== null && heightMm !== null) {
+      lastPageMetrics = {
+        width_mm: Number(widthMm),
+        height_mm: Number(heightMm),
+        has_mixed_sizes: Boolean(docInfo?.has_mixed_sizes),
+      };
+    } else if (docInfo?.pages && docInfo.pages[currentPage]) {
+      const p = docInfo.pages[currentPage];
+      lastPageMetrics = {
+        width_mm: Number(p.width_mm ?? (p.width_pt * 25.4) / 72),
+        height_mm: Number(p.height_mm ?? (p.height_pt * 25.4) / 72),
+        has_mixed_sizes: Boolean(docInfo?.has_mixed_sizes),
+      };
+    } else if (!docInfo) {
+      lastPageMetrics = null;
+    }
+    onPageMetrics?.(lastPageMetrics);
   }
 
   function updateToggleOverlayButton() {
@@ -225,6 +275,15 @@ export function createPdfRegionsEditor({
     if (lineMmInputEl && (forceSyncInputs || document.activeElement !== lineMmInputEl)) {
       lineMmInputEl.value =
         reg.espacamento_linha_mm !== null ? String(reg.espacamento_linha_mm) : "";
+    }
+    if (alignSelectEl) {
+      alignSelectEl.value = reg.align || "left";
+    }
+    if (valignSelectEl) {
+      valignSelectEl.value = reg.valign || "top";
+    }
+    if (bgFillSelectEl) {
+      bgFillSelectEl.value = reg.bg_fill || "transparent";
     }
     if (textInputEl && (forceSyncInputs || document.activeElement !== textInputEl)) {
       textInputEl.value = reg.text;
@@ -619,18 +678,27 @@ export function createPdfRegionsEditor({
     window.addEventListener("blur", () => finishInteraction());
   }
 
-  async function applyLoadedDocumentResponse(res, { keepRegions = false } = {}) {
+  function buildDocInfoFromMeta(doc) {
+    return {
+      name: doc.name,
+      path: doc.path,
+      is_pdf: Boolean(doc.is_pdf),
+      page_count: Number(doc.page_count || 1),
+      has_mixed_sizes: Boolean(doc.has_mixed_sizes),
+      pages: Array.isArray(doc.pages) ? doc.pages : [],
+    };
+  }
+
+  async function applyLoadedDocumentResponse(
+    res,
+    { keepRegions = false, targetPage = 0 } = {}
+  ) {
     clearTimeout(previewTimer);
     previewTimer = null;
     renderSeq += 1;
     preview.setLoading(false);
-    docInfo = {
-      name: res.document.name,
-      path: res.document.path,
-      is_pdf: Boolean(res.document.is_pdf),
-      page_count: Number(res.document.page_count || 1),
-    };
-    currentPage = 0;
+    docInfo = buildDocInfoFromMeta(res.document);
+    currentPage = clamp(Number(targetPage) || 0, 0, Math.max(0, docInfo.page_count - 1));
     overflowIds = new Set();
     if (!keepRegions) {
       regions = [];
@@ -638,28 +706,39 @@ export function createPdfRegionsEditor({
       nextRegionSeq = 1;
       nextLabelSeq = 1;
     } else {
-      const samePage = getPageRegions(0);
+      const samePage = getPageRegions(currentPage);
       selectedId = samePage.length > 0 ? samePage[0].id : null;
     }
     syncAllUi({ forceSyncInputs: true });
+    emitPageMetrics();
     if (!isModeActive?.()) return;
-    if (res.page_image) {
+    const settings = getRenderSettings?.() || {};
+    const usingTargetSize =
+      settings.page_size_preset && settings.page_size_preset !== "original";
+    if (!usingTargetSize && res.page_image) {
       preview.setSingleImage(res.page_image, {
-        pageIndex: 0,
+        pageIndex: currentPage,
         totalPages: docInfo.page_count,
         forceFit: true,
       });
     }
-    if (keepRegions && getPageRegions(0).some((r) => r.text.trim())) {
+    if (usingTargetSize || (keepRegions && getPageRegions(currentPage).some((r) => r.text.trim()))) {
       await renderCurrentPagePreview({ forceFit: true });
     }
   }
 
   async function loadDocumentFromDialog() {
     const a = api();
-    if (!a || typeof a.load_pdf_regions_document !== "function") return false;
+    if (!a) return false;
+    const loadFn =
+      typeof a.load_pdf_regions_documents === "function"
+        ? () => a.load_pdf_regions_documents()
+        : typeof a.load_pdf_regions_document === "function"
+          ? () => a.load_pdf_regions_document()
+          : null;
+    if (!loadFn) return false;
     try {
-      const res = await a.load_pdf_regions_document();
+      const res = await loadFn();
       if (res?.cancelled) return false;
       if (!res?.ok || !res.document) {
         showToast(res?.error || t("common.error"), "error");
@@ -673,6 +752,170 @@ export function createPdfRegionsEditor({
           pages: res.document.page_count,
         }),
         "success"
+      );
+      return true;
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+      return false;
+    }
+  }
+
+  async function loadDocumentsFromPaths(paths) {
+    const a = api();
+    if (!a || !Array.isArray(paths) || paths.length === 0) return false;
+    if (paths.length === 1) return loadDocumentFromPath(paths[0]);
+    if (typeof a.load_pdf_regions_documents !== "function") {
+      return loadDocumentFromPath(paths[0]);
+    }
+    try {
+      const res = await a.load_pdf_regions_documents(paths);
+      if (!res?.ok || !res.document) {
+        showToast(res?.error || t("common.error"), "error");
+        return false;
+      }
+      await applyLoadedDocumentResponse(res, { keepRegions: false });
+      onChange?.();
+      showToast(
+        t("toast.pdfDocLoaded", {
+          name: res.document.name,
+          pages: res.document.page_count,
+        }),
+        "success"
+      );
+      return true;
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+      return false;
+    }
+  }
+
+  async function loadDocumentsFromBase64(files) {
+    const a = api();
+    if (!a || !Array.isArray(files) || files.length === 0) return false;
+    if (files.length === 1) {
+      return loadDocumentFromBase64(files[0].name, files[0].data_b64);
+    }
+    if (typeof a.load_pdf_regions_documents_base64 !== "function") {
+      return loadDocumentFromBase64(files[0].name, files[0].data_b64);
+    }
+    try {
+      const res = await a.load_pdf_regions_documents_base64(files);
+      if (!res?.ok || !res.document) {
+        showToast(res?.error || t("common.error"), "error");
+        return false;
+      }
+      await applyLoadedDocumentResponse(res, { keepRegions: false });
+      onChange?.();
+      showToast(
+        t("toast.pdfDocLoaded", {
+          name: res.document.name,
+          pages: res.document.page_count,
+        }),
+        "success"
+      );
+      return true;
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+      return false;
+    }
+  }
+
+  async function appendDocumentsFromDialog() {
+    const a = api();
+    if (!a || typeof a.append_pdf_regions_documents !== "function") return false;
+    try {
+      const res = await a.append_pdf_regions_documents();
+      if (res?.cancelled) return false;
+      if (!res?.ok || !res.document) {
+        showToast(res?.error || t("common.error"), "error");
+        return false;
+      }
+      const nextIdx = Number.isInteger(res.added_start_page)
+        ? res.added_start_page
+        : Math.max(0, (res.document.page_count || 1) - 1);
+      await applyLoadedDocumentResponse(res, {
+        keepRegions: true,
+        targetPage: nextIdx,
+      });
+      onChange?.();
+      showToast(
+        t("regions.pagesAppendedToast", { pages: res.document.page_count }),
+        "success"
+      );
+      return true;
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+      return false;
+    }
+  }
+
+  async function moveCurrentPage(delta) {
+    const a = api();
+    if (!a || !docInfo || typeof a.move_pdf_regions_page !== "function") return false;
+    const fromIdx = currentPage;
+    const toIdx = clamp(fromIdx + delta, 0, Math.max(0, docInfo.page_count - 1));
+    if (toIdx === fromIdx) return false;
+    try {
+      const res = await a.move_pdf_regions_page(fromIdx, toIdx);
+      if (!res?.ok || !res.document) {
+        showToast(res?.error || t("common.error"), "error");
+        return false;
+      }
+      // Remap region page indices to match the new page order
+      for (const reg of regions) {
+        if (reg.page === fromIdx) {
+          reg.page = toIdx;
+        } else if (fromIdx < toIdx && reg.page > fromIdx && reg.page <= toIdx) {
+          reg.page -= 1;
+        } else if (fromIdx > toIdx && reg.page >= toIdx && reg.page < fromIdx) {
+          reg.page += 1;
+        }
+      }
+      await applyLoadedDocumentResponse(res, {
+        keepRegions: true,
+        targetPage: toIdx,
+      });
+      onChange?.();
+      showToast(t("regions.pageMovedToast", { page: toIdx + 1 }), "success");
+      return true;
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+      return false;
+    }
+  }
+
+  async function deleteCurrentPage() {
+    const a = api();
+    if (!a || !docInfo || docInfo.page_count <= 1) return false;
+    if (typeof a.delete_pdf_regions_page !== "function") return false;
+    const pageRegs = getPageRegions(currentPage);
+    if (pageRegs.length > 0 && typeof confirmAction === "function") {
+      const confirmed = await confirmAction(
+        t("regions.deletePageConfirmTitle"),
+        t("regions.deletePageConfirm", { page: currentPage + 1 })
+      );
+      if (!confirmed) return false;
+    }
+    const delIdx = currentPage;
+    try {
+      const res = await a.delete_pdf_regions_page(delIdx);
+      if (!res?.ok || !res.document) {
+        showToast(res?.error || t("common.error"), "error");
+        return false;
+      }
+      regions = regions.filter((r) => r.page !== delIdx);
+      for (const reg of regions) {
+        if (reg.page > delIdx) reg.page -= 1;
+      }
+      const nextIdx = Math.min(delIdx, Math.max(0, res.document.page_count - 1));
+      await applyLoadedDocumentResponse(res, {
+        keepRegions: true,
+        targetPage: nextIdx,
+      });
+      onChange?.();
+      showToast(
+        t("regions.pageDeletedToast", { pages: res.document.page_count }),
+        "info"
       );
       return true;
     } catch (err) {
@@ -745,7 +988,16 @@ export function createPdfRegionsEditor({
     preview.setLoading(true);
     try {
       if (!hasContent && typeof a.get_pdf_regions_page === "function") {
-        const resBase = await a.get_pdf_regions_page(currentPage);
+        const resBase = await a.get_pdf_regions_page(
+          currentPage,
+          120,
+          null,
+          settings.page_size_preset || "original",
+          settings.page_width_mm ?? null,
+          settings.page_height_mm ?? null,
+          settings.page_orientation || "portrait",
+          settings.page_fit_mode || "contain"
+        );
         if (reqId !== renderSeq || !isModeActive?.()) return;
         if (!resBase?.ok) {
           showToast(resBase?.error || t("common.error"), "error");
@@ -762,6 +1014,7 @@ export function createPdfRegionsEditor({
           totalPages: docInfo.page_count,
           forceFit,
         });
+        emitPageMetrics(resBase.page_width_mm ?? null, resBase.page_height_mm ?? null);
         syncAllUi();
         return;
       }
@@ -796,6 +1049,7 @@ export function createPdfRegionsEditor({
         missing: res.ausentes || [],
         forceFit,
       });
+      emitPageMetrics(res.page_width_mm ?? null, res.page_height_mm ?? null);
       syncAllUi();
     } catch (err) {
       if (reqId !== renderSeq || !isModeActive?.()) return;
@@ -1079,12 +1333,7 @@ export function createPdfRegionsEditor({
     currentPage = 0;
 
     if (pdfDocInfo?.document && !pdfDocInfo.missing) {
-      docInfo = {
-        name: pdfDocInfo.document.name,
-        path: pdfDocInfo.document.path,
-        is_pdf: Boolean(pdfDocInfo.document.is_pdf),
-        page_count: Number(pdfDocInfo.document.page_count || 1),
-      };
+      docInfo = buildDocInfoFromMeta(pdfDocInfo.document);
     } else if (projectState?.pdf_document) {
       docInfo = null;
       if (pdfDocInfo?.missing) {
@@ -1102,6 +1351,7 @@ export function createPdfRegionsEditor({
     const samePage = getPageRegions(0);
     selectedId = samePage.length > 0 ? samePage[0].id : null;
     syncAllUi({ forceSyncInputs: true });
+    emitPageMetrics();
 
     if (isModeActive?.()) {
       if (docInfo && pdfDocInfo?.page_image) {
@@ -1125,6 +1375,22 @@ export function createPdfRegionsEditor({
 
   loadDocBtn?.addEventListener("click", () => {
     loadDocumentFromDialog();
+  });
+
+  appendPagesBtn?.addEventListener("click", () => {
+    appendDocumentsFromDialog();
+  });
+
+  movePagePrevBtn?.addEventListener("click", () => {
+    moveCurrentPage(-1);
+  });
+
+  movePageNextBtn?.addEventListener("click", () => {
+    moveCurrentPage(1);
+  });
+
+  deletePageBtn?.addEventListener("click", () => {
+    deleteCurrentPage();
   });
 
   toggleOverlayBtn?.addEventListener("click", () => {
@@ -1200,6 +1466,33 @@ export function createPdfRegionsEditor({
     schedulePreviewRender();
   });
 
+  alignSelectEl?.addEventListener("change", () => {
+    const reg = getSelectedRegion();
+    if (!reg) return;
+    const next = String(alignSelectEl.value || "left").toLowerCase();
+    reg.align = REGION_ALIGNS.has(next) ? next : "left";
+    onChange?.();
+    schedulePreviewRender();
+  });
+
+  valignSelectEl?.addEventListener("change", () => {
+    const reg = getSelectedRegion();
+    if (!reg) return;
+    const next = String(valignSelectEl.value || "top").toLowerCase();
+    reg.valign = REGION_VALIGNS.has(next) ? next : "top";
+    onChange?.();
+    schedulePreviewRender();
+  });
+
+  bgFillSelectEl?.addEventListener("change", () => {
+    const reg = getSelectedRegion();
+    if (!reg) return;
+    const next = String(bgFillSelectEl.value || "transparent").toLowerCase();
+    reg.bg_fill = REGION_BG_FILLS.has(next) ? next : "transparent";
+    onChange?.();
+    schedulePreviewRender();
+  });
+
   textInputEl?.addEventListener("input", () => {
     const reg = getSelectedRegion();
     if (!reg) return;
@@ -1253,6 +1546,11 @@ export function createPdfRegionsEditor({
     loadDocumentFromDialog,
     loadDocumentFromPath,
     loadDocumentFromBase64,
+    loadDocumentsFromPaths,
+    loadDocumentsFromBase64,
+    appendDocumentsFromDialog,
+    moveCurrentPage,
+    deleteCurrentPage,
     goToPage,
     renderCurrentPagePreview,
     exportFilledPdf,
@@ -1265,6 +1563,7 @@ export function createPdfRegionsEditor({
     replacePlainText,
     getProjectData,
     loadProjectData,
+    getLastPageMetrics: () => lastPageMetrics,
     refreshLabels: () => syncAllUi(),
   };
 }

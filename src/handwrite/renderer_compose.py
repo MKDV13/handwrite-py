@@ -90,6 +90,8 @@ class RenderPageContext:
     _preparar_figura_para_multiply: Callable[..., Any]
     _tokenizar_styled_chars: Callable[..., Any]
     _quebrar_paragrafo_tokens: Callable[..., Any]
+    text_align: str = "left"
+    custom_page_margins: bool = False
 
 
 def _desenhar_ops(
@@ -113,6 +115,16 @@ def _nova_pagina(ctx: RenderPageContext) -> Image.Image:
         return Image.new("RGBA", (ctx.can_w, ctx.can_h), (0, 0, 0, 0))
     if ctx.fundo_base_img is not None:
         return ctx.fundo_base_img.convert("RGBA")
+    if ctx.custom_page_margins:
+        return ctx._criar_pagina_a4(
+            ctx.pauta,
+            ctx.first_baseline_y,
+            ctx.line_height_px,
+            ctx.can_w,
+            ctx.can_h,
+            margin_left_px=ctx.margin_left_x,
+            margin_bottom_px=ctx.margin_bottom_px,
+        )
     return ctx._criar_pagina_a4(
         ctx.pauta,
         ctx.first_baseline_y,
@@ -228,6 +240,7 @@ def _preparar_linha_com_estilos(
         eh_bloco,
         escala_linha,
         forcar_centralizar=forcar_centralizar,
+        text_align=ctx.text_align,
         margin_left_x=ctx.margin_left_x,
         usable_w=ctx.usable_w,
         centralizar_equacoes=ctx.centralizar_equacoes,

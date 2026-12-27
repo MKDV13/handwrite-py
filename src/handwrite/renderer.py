@@ -65,12 +65,22 @@ from handwrite.paper import (
     MARGIN_LEFT_PX,
     MARGIN_RIGHT_PX,
     MARGIN_TOP_PX,
+    MM_PER_INCH,
+    PAGE_FIT_MODES,
     PAGE_H_PX,
+    PAGE_ORIENTATIONS,
+    PAGE_SIZE_PRESETS,
     PAGE_W_PX,
     _carregar_fundo_personalizado,
     _criar_pagina_a4,
     abrir_documento_raster,  # noqa: F401
+    ajustar_imagem_para_pagina,  # noqa: F401
     detectar_pautas_regiao,  # noqa: F401
+    inspecionar_documento_paginas,
+    mm_to_pt,
+    mm_to_px,
+    pt_to_mm,  # noqa: F401
+    resolver_dimensoes_pagina_alvo,
 )
 from handwrite.profiles import (
     _validate_finite_float,
@@ -496,6 +506,11 @@ def renderizar_paginas(
     micro_variacao: float = MICRO_VARIACAO_DEFAULT,
     figuras: dict[str, Any] | list[dict[str, Any]] | None = None,
     pasta_imagens: str | Path | None = None,
+    page_size_preset: str | None = None,
+    page_width_mm: float | None = None,
+    page_height_mm: float | None = None,
+    page_orientation: str = "portrait",
+    page_fit_mode: str = "contain",
 ) -> tuple[list[Image.Image], list[str]]:
     """Renderiza texto em memoria para uma lista de paginas PIL RGBA."""
     return _renderizar_paginas_core(
@@ -519,6 +534,11 @@ def renderizar_paginas(
         micro_variacao=micro_variacao,
         figuras=figuras,
         pasta_imagens=pasta_imagens,
+        page_size_preset=page_size_preset,
+        page_width_mm=page_width_mm,
+        page_height_mm=page_height_mm,
+        page_orientation=page_orientation,
+        page_fit_mode=page_fit_mode,
     )
 
 
@@ -553,9 +573,15 @@ def _renderizar_paginas_core(
     micro_variacao: float = MICRO_VARIACAO_DEFAULT,
     figuras: dict[str, Any] | list[dict[str, Any]] | None = None,
     pasta_imagens: str | Path | None = None,
+    page_size_preset: str | None = None,
+    page_width_mm: float | None = None,
+    page_height_mm: float | None = None,
+    page_orientation: str = "portrait",
+    page_fit_mode: str = "contain",
     *,
     _box_size: tuple[int, int] | None = None,
     _box_baselines: list[float] | None = None,
+    _box_align: str = "left",
     _preloaded_glyphs: tuple[
         dict[str, Any], dict[str, list[tuple[dict[str, Any], Image.Image]]]
     ]
@@ -610,8 +636,14 @@ def _renderizar_paginas_core(
             cache=cache,
             figuras=figuras,
             pasta_imagens=pasta_imagens,
+            page_size_preset=page_size_preset,
+            page_width_mm=page_width_mm,
+            page_height_mm=page_height_mm,
+            page_orientation=page_orientation,
+            page_fit_mode=page_fit_mode,
             _box_size=_box_size,
             _box_baselines=_box_baselines,
+            _box_align=_box_align,
             _transparent_canvas=_transparent_canvas,
             _box_meta_out=_box_meta_out,
             _recursos=recursos,
@@ -654,8 +686,14 @@ def _renderizar_paginas_core_impl(
     cache: dict[str, list[tuple[dict[str, Any], Image.Image]]],
     figuras: dict[str, Any] | list[dict[str, Any]] | None,
     pasta_imagens: str | Path | None,
+    page_size_preset: str | None,
+    page_width_mm: float | None,
+    page_height_mm: float | None,
+    page_orientation: str,
+    page_fit_mode: str,
     _box_size: tuple[int, int] | None,
     _box_baselines: list[float] | None,
+    _box_align: str,
     _transparent_canvas: bool,
     _box_meta_out: dict[str, Any] | None,
     _recursos: dict[str, Any],
@@ -663,6 +701,7 @@ def _renderizar_paginas_core_impl(
 
     box_mode = _box_size is not None
     blend_transparent = bool(modo_escaneado or _transparent_canvas)
+    px_per_mm_300 = float(DOCUMENT_EXPORT_DPI) / MM_PER_INCH
 
     meta_can_w, meta_can_h = [
         int(v) for v in meta.get("canonical_size_px", [PAGE_W_PX, PAGE_H_PX])
@@ -672,6 +711,8 @@ def _renderizar_paginas_core_impl(
 
     fundo_base_img: Image.Image | None = None
     baselines_custom: list[float] | None = None
+    page_size_pt: tuple[float, float] | None = None
+    custom_page_margins = False
 
     if box_mode:
         assert _box_size is not None
@@ -680,7 +721,7 @@ def _renderizar_paginas_core_impl(
         if pauta_mm is not None:
             if float(pauta_mm) <= 0:
                 raise ValueError("pauta_mm deve ser maior que zero.")
-            line_height_px = max(18.0, float(pauta_mm) * (PAGE_H_PX / 297.0))
+            line_height_px = max(18.0, float(pauta_mm) * px_per_mm_300)
         else:
             line_height_px = max(20.0, cell_height_px * 0.92 * escala)
 
@@ -705,23 +746,74 @@ def _renderizar_paginas_core_impl(
         margin_bottom_px = pad_bottom
         dpi_scale = 1.0
     else:
-        can_w, can_h = meta_can_w, meta_can_h
+        target_mm = resolver_dimensoes_pagina_alvo(
+            page_size_preset=page_size_preset,
+            page_width_mm=page_width_mm,
+            page_height_mm=page_height_mm,
+            page_orientation=page_orientation,
+        )
+        fit_mode_eff = str(page_fit_mode or "contain").strip().lower()
+        if fit_mode_eff not in PAGE_FIT_MODES:
+            raise ValueError(
+                f"Modo de ajuste de pagina invalido: {page_fit_mode!r}. "
+                f"Use: {', '.join(PAGE_FIT_MODES)}."
+            )
+
+        if target_mm is not None:
+            target_w_mm, target_h_mm = target_mm
+            can_w = mm_to_px(target_w_mm, DOCUMENT_EXPORT_DPI)
+            can_h = mm_to_px(target_h_mm, DOCUMENT_EXPORT_DPI)
+            page_size_pt = (mm_to_pt(target_w_mm), mm_to_pt(target_h_mm))
+            custom_page_margins = True
+            dpi_scale = float(meta_can_w) / float(PAGE_W_PX)
+        else:
+            can_w, can_h = meta_can_w, meta_can_h
+            dpi_scale = can_w / float(PAGE_W_PX)
+
         if pauta_mm is not None:
             if float(pauta_mm) <= 0:
                 raise ValueError("pauta_mm deve ser maior que zero.")
-            line_height_px = max(24.0, float(pauta_mm) * (can_h / 297.0))
+            line_height_px = max(24.0, float(pauta_mm) * px_per_mm_300)
         else:
             line_height_px = max(24.0, cell_height_px * 0.92 * ESCALA_PAUTA_REF)
 
         if fundo_personalizado is not None:
-            fundo_base_img, baselines_custom, x_esq, x_dir = (
-                _carregar_fundo_personalizado(
-                    Path(fundo_personalizado),
-                    can_w,
-                    can_h,
-                    line_height_fallback=line_height_px,
+            fundo_path = Path(fundo_personalizado)
+            if target_mm is not None:
+                fundo_base_img, baselines_custom, x_esq, x_dir = (
+                    _carregar_fundo_personalizado(
+                        fundo_path,
+                        can_w,
+                        can_h,
+                        line_height_fallback=line_height_px,
+                        fit_mode=fit_mode_eff,
+                    )
                 )
-            )
+            elif fundo_path.suffix.lower() == ".pdf":
+                pdf_info = inspecionar_documento_paginas(fundo_path)
+                p0 = pdf_info["pages"][0]
+                pdf_w_300 = max(1, int(p0["width_px_300"]))
+                pdf_h_300 = max(1, int(p0["height_px_300"]))
+                page_size_pt = (float(p0["width_pt"]), float(p0["height_pt"]))
+                fundo_base_img, baselines_custom, x_esq, x_dir = (
+                    _carregar_fundo_personalizado(
+                        fundo_path,
+                        pdf_w_300,
+                        pdf_h_300,
+                        line_height_fallback=line_height_px,
+                        fit_mode=None,
+                    )
+                )
+                dpi_scale = float(meta_can_w) / float(PAGE_W_PX)
+            else:
+                fundo_base_img, baselines_custom, x_esq, x_dir = (
+                    _carregar_fundo_personalizado(
+                        fundo_path,
+                        can_w,
+                        can_h,
+                        line_height_fallback=line_height_px,
+                    )
+                )
             _recursos["fundo"] = fundo_base_img
             can_w, can_h = fundo_base_img.size
             if len(baselines_custom) >= 2:
@@ -733,21 +825,30 @@ def _renderizar_paginas_core_impl(
                 )
                 if step_med_custom >= 24.0:
                     line_height_px = step_med_custom
-            sx = can_w / float(PAGE_W_PX)
             sy = can_h / float(PAGE_H_PX)
             margin_left_x = float(x_esq)
             usable_w = max(100.0, float(x_dir) - float(x_esq))
+            margin_top_px = float(MARGIN_TOP_PX) * sy
+            margin_bottom_px = float(MARGIN_BOTTOM_PX) * sy
         else:
-            sx = can_w / float(PAGE_W_PX)
-            sy = can_h / float(PAGE_H_PX)
-            margin_left_x = float(MARGIN_LEFT_PX) * sx
-            usable_w = max(
-                100.0, float(can_w) - margin_left_x - float(MARGIN_RIGHT_PX) * sx
-            )
+            if target_mm is not None:
+                m_scale_x = min(1.0, can_w / float(PAGE_W_PX))
+                m_scale_y = min(1.0, can_h / float(PAGE_H_PX))
+                margin_left_x = float(MARGIN_LEFT_PX) * m_scale_x
+                margin_right_px = float(MARGIN_RIGHT_PX) * m_scale_x
+                margin_top_px = float(MARGIN_TOP_PX) * m_scale_y
+                margin_bottom_px = float(MARGIN_BOTTOM_PX) * m_scale_y
+            else:
+                sx = can_w / float(PAGE_W_PX)
+                sy = can_h / float(PAGE_H_PX)
+                margin_left_x = float(MARGIN_LEFT_PX) * sx
+                margin_right_px = float(MARGIN_RIGHT_PX) * sx
+                margin_top_px = float(MARGIN_TOP_PX) * sy
+                margin_bottom_px = float(MARGIN_BOTTOM_PX) * sy
+            usable_w = max(100.0, float(can_w) - margin_left_x - margin_right_px)
 
-        dpi_scale = sx
-        margin_top_px = float(MARGIN_TOP_PX) * sy
-        margin_bottom_px = float(MARGIN_BOTTOM_PX) * sy
+        if target_mm is None and page_size_pt is None and (can_w, can_h) == (PAGE_W_PX, PAGE_H_PX):
+            page_size_pt = A4
 
     larguras_todas = [item["largura"] for lista in cache.values() for item, _ in lista]
     ref_char_w = (
@@ -937,12 +1038,17 @@ def _renderizar_paginas_core_impl(
         _preparar_figura_para_multiply=_preparar_figura_para_multiply,
         _tokenizar_styled_chars=_tokenizar_styled_chars,
         _quebrar_paragrafo_tokens=_quebrar_paragrafo_tokens,
+        text_align=_box_align if box_mode else "left",
+        custom_page_margins=custom_page_margins,
     )
     compose_render_lines(compose_ctx, linhas_render)
     paginas = compose_ctx.paginas
     box_overflow = compose_ctx.box_overflow
     box_max_y_ink = compose_ctx.box_max_y_ink
     box_max_x_ink = compose_ctx.box_max_x_ink
+
+    if info_out is not None and page_size_pt is not None:
+        info_out["page_size_pt"] = page_size_pt
 
     if _box_meta_out is not None:
         _box_meta_out["overflow"] = bool(box_overflow)
@@ -968,6 +1074,8 @@ def _renderizar_paginas_core_impl(
                     scan_rng,
                     fundo_base=fundo_base_img,
                     dpi=DOCUMENT_EXPORT_DPI,
+                    margin_left_px=margin_left_x if custom_page_margins else None,
+                    margin_bottom_px=margin_bottom_px if custom_page_margins else None,
                 )
             finally:
                 camada_tinta.close()
@@ -995,8 +1103,14 @@ def renderizar_texto(
     micro_variacao: float = MICRO_VARIACAO_DEFAULT,
     figuras: dict[str, Any] | list[dict[str, Any]] | None = None,
     pasta_imagens: str | Path | None = None,
+    page_size_preset: str | None = None,
+    page_width_mm: float | None = None,
+    page_height_mm: float | None = None,
+    page_orientation: str = "portrait",
+    page_fit_mode: str = "contain",
 ) -> dict[str, Any]:
-    """Renderiza arquivo .txt UTF-8 (ou segmentos coloridos) para PNGs e PDF A4."""
+    """Renderiza arquivo .txt UTF-8 (ou segmentos coloridos) para PNGs e PDF."""
+    render_info: dict[str, Any] = {}
     if segmentos is not None:
         paginas, ausentes = renderizar_paginas(
             texto="",
@@ -1014,9 +1128,15 @@ def renderizar_texto(
             pauta_mm=pauta_mm,
             fundo_personalizado=fundo_personalizado,
             pular_primeira_linha=pular_primeira_linha,
+            info_out=render_info,
             micro_variacao=micro_variacao,
             figuras=figuras,
             pasta_imagens=pasta_imagens,
+            page_size_preset=page_size_preset,
+            page_width_mm=page_width_mm,
+            page_height_mm=page_height_mm,
+            page_orientation=page_orientation,
+            page_fit_mode=page_fit_mode,
         )
     else:
         if texto_path is None:
@@ -1037,17 +1157,28 @@ def renderizar_texto(
             pauta_mm=pauta_mm,
             fundo_personalizado=fundo_personalizado,
             pular_primeira_linha=pular_primeira_linha,
+            info_out=render_info,
             micro_variacao=micro_variacao,
             figuras=figuras,
             pasta_imagens=pasta_imagens,
+            page_size_preset=page_size_preset,
+            page_width_mm=page_width_mm,
+            page_height_mm=page_height_mm,
+            page_orientation=page_orientation,
+            page_fit_mode=page_fit_mode,
         )
 
+    explicit_page_pt = render_info.get("page_size_pt")
     pdf_out, png_outs = _resolver_caminhos_saida(saida_path, len(paginas))
     page_sizes_pt: list[tuple[float, float]] = []
     try:
         for pagina_img, png_path in zip(paginas, png_outs, strict=False):
             pw, ph = pagina_img.size
-            if (pw, ph) == (PAGE_W_PX, PAGE_H_PX):
+            if explicit_page_pt is not None:
+                page_sizes_pt.append(
+                    (float(explicit_page_pt[0]), float(explicit_page_pt[1]))
+                )
+            elif (pw, ph) == (PAGE_W_PX, PAGE_H_PX):
                 page_sizes_pt.append(A4)
             else:
                 page_sizes_pt.append((pw * 72.0 / 300.0, ph * 72.0 / 300.0))
@@ -1247,6 +1378,41 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Diretorio permitido para resolver tags de bloco [img:nome_arquivo].",
     )
+    parser.add_argument(
+        "--pagina",
+        dest="page_size_preset",
+        default="original",
+        choices=list(PAGE_SIZE_PRESETS.keys()),
+        help="Preset de tamanho fisico da pagina (padrao: original).",
+    )
+    parser.add_argument(
+        "--largura-mm",
+        dest="page_width_mm",
+        type=float,
+        default=None,
+        help="Largura personalizada da pagina em mm (usado com --pagina custom).",
+    )
+    parser.add_argument(
+        "--altura-mm",
+        dest="page_height_mm",
+        type=float,
+        default=None,
+        help="Altura personalizada da pagina em mm (usado com --pagina custom).",
+    )
+    parser.add_argument(
+        "--orientacao",
+        dest="page_orientation",
+        default="portrait",
+        choices=list(PAGE_ORIENTATIONS),
+        help="Orientacao da pagina: portrait ou landscape.",
+    )
+    parser.add_argument(
+        "--ajuste-fundo",
+        dest="page_fit_mode",
+        default="contain",
+        choices=list(PAGE_FIT_MODES),
+        help="Modo de ajuste da folha de fundo: contain, cover ou stretch.",
+    )
     args = parser.parse_args(argv)
     renderizar_texto(
         texto_path=args.texto,
@@ -1266,6 +1432,11 @@ def main(argv: list[str] | None = None) -> int:
         pular_primeira_linha=args.pular_primeira_linha,
         micro_variacao=args.micro_variacao,
         pasta_imagens=args.pasta_imagens,
+        page_size_preset=args.page_size_preset,
+        page_width_mm=args.page_width_mm,
+        page_height_mm=args.page_height_mm,
+        page_orientation=args.page_orientation,
+        page_fit_mode=args.page_fit_mode,
     )
     return 0
 

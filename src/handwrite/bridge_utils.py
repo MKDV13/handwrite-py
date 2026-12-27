@@ -6,6 +6,7 @@ from handwrite.bridge import (
     Any,
     DEFAULT_PROJECT_STATE,
     OPEN_IN_OS_SAFE_EXTS,
+    PAGE_SIZE_PRESETS,
     PAPER_PRESETS,
     PROJECT_SCHEMA_VERSION,
     Path,
@@ -369,6 +370,9 @@ class BridgeUtilsMixin:
                     "default_profile": default_profile,
                     "paper_presets": [
                         {"label": k, **v} for k, v in PAPER_PRESETS.items()
+                    ],
+                    "page_size_presets": [
+                        {"id": k, **v} for k, v in PAGE_SIZE_PRESETS.items()
                     ],
                     "defaults": dict(DEFAULT_PROJECT_STATE),
                 }

@@ -17,6 +17,7 @@ from handwrite.markup import (
     open_validated_figure_bytes,
     validate_figure_id,
 )
+from handwrite.paper import normalizar_config_pagina
 from handwrite.profiles import (
     _validate_finite_float,
     _validate_strict_int,
@@ -26,6 +27,9 @@ from handwrite.profiles import (
 
 PROJECT_SCHEMA_VERSION = "1.0"
 PROJECT_MODES: tuple[str, ...] = ("continuous", "pdf_regions")
+REGION_ALIGNS: tuple[str, ...] = ("left", "center", "right")
+REGION_VALIGNS: tuple[str, ...] = ("top", "middle", "bottom")
+REGION_BG_FILLS: tuple[str, ...] = ("transparent", "white")
 MAX_PROJECT_REGIONS = 250
 PDF_DOCUMENT_EMBED_MAX_BYTES = 15 * 1024 * 1024  # 15 MiB
 PROJECT_MAX_BYTES = 128 * 1024 * 1024  # 128 MiB
@@ -41,6 +45,11 @@ DEFAULT_PROJECT_STATE: dict[str, Any] = {
     "pauta": True,
     "pauta_mm": 7.0,
     "fundo_personalizado": None,
+    "page_size_preset": "original",
+    "page_width_mm": 210.0,
+    "page_height_mm": 297.0,
+    "page_orientation": "portrait",
+    "page_fit_mode": "contain",
     "escala": 0.68,
     "espacamento": 0.85,
     "latex": True,
@@ -858,6 +867,39 @@ def normalizar_regiao(
             )
         esp_out = round(max(2.0, min(60.0, esp_num)), 3)
 
+    align_raw = raw.get("align", "left")
+    align = (
+        str(align_raw).strip().lower()
+        if align_raw is not None and str(align_raw).strip()
+        else "left"
+    )
+    if align not in REGION_ALIGNS:
+        raise ValueError(
+            f"Alinhamento de regiao invalido: {align_raw!r}. Use: {', '.join(REGION_ALIGNS)}."
+        )
+
+    valign_raw = raw.get("valign", "top")
+    valign = (
+        str(valign_raw).strip().lower()
+        if valign_raw is not None and str(valign_raw).strip()
+        else "top"
+    )
+    if valign not in REGION_VALIGNS:
+        raise ValueError(
+            f"Alinhamento vertical de regiao invalido: {valign_raw!r}. Use: {', '.join(REGION_VALIGNS)}."
+        )
+
+    bg_fill_raw = raw.get("bg_fill", "transparent")
+    bg_fill = (
+        str(bg_fill_raw).strip().lower()
+        if bg_fill_raw is not None and str(bg_fill_raw).strip()
+        else "transparent"
+    )
+    if bg_fill not in REGION_BG_FILLS:
+        raise ValueError(
+            f"Preenchimento de fundo de regiao invalido: {bg_fill_raw!r}. Use: {', '.join(REGION_BG_FILLS)}."
+        )
+
     return {
         "id": reg_id,
         "label": label,
@@ -870,6 +912,9 @@ def normalizar_regiao(
         "cor_hex": cor_hex,
         "escala": escala_out,
         "espacamento_linha_mm": esp_out,
+        "align": align,
+        "valign": valign,
+        "bg_fill": bg_fill,
     }
 
 
@@ -1049,6 +1094,24 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
             f"Modo de projeto invalido: {mode_raw!r}. Use: {', '.join(PROJECT_MODES)}."
         )
 
+    page_cfg = normalizar_config_pagina(
+        page_size_preset=state.get(
+            "page_size_preset", DEFAULT_PROJECT_STATE["page_size_preset"]
+        ),
+        page_width_mm=state.get(
+            "page_width_mm", DEFAULT_PROJECT_STATE["page_width_mm"]
+        ),
+        page_height_mm=state.get(
+            "page_height_mm", DEFAULT_PROJECT_STATE["page_height_mm"]
+        ),
+        page_orientation=state.get(
+            "page_orientation", DEFAULT_PROJECT_STATE["page_orientation"]
+        ),
+        page_fit_mode=state.get(
+            "page_fit_mode", DEFAULT_PROJECT_STATE["page_fit_mode"]
+        ),
+    )
+
     return {
         "schema_version": PROJECT_SCHEMA_VERSION,
         "segments": segments,
@@ -1060,6 +1123,7 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
         "pauta": bool(state.get("pauta", DEFAULT_PROJECT_STATE["pauta"])),
         "pauta_mm": pauta_mm,
         "fundo_personalizado": fundo_personalizado,
+        **page_cfg,
         "escala": escala,
         "espacamento": espacamento,
         "latex": bool(state.get("latex", DEFAULT_PROJECT_STATE["latex"])),

@@ -53,9 +53,13 @@ from handwrite.paper import (
     DOCUMENT_MAX_PAGES,
     DOCUMENT_MAX_PIXELS,
     DOCUMENT_MAX_RASTER_DIM,
+    EXPORT_QUALITY_DPI,  # noqa: F401
+    EXPORT_QUALITY_PROFILES,  # noqa: F401
     PAGE_FIT_MODES,  # noqa: F401
     PAGE_ORIENTATIONS,  # noqa: F401
     PAGE_SIZE_PRESETS,  # noqa: F401
+    SCAN_EFFECT_SCOPES,  # noqa: F401
+    abrir_documento_completo,  # noqa: F401
     ajustar_imagem_para_pagina,  # noqa: F401
     anexar_arquivos_ao_pdf,  # noqa: F401
     calcular_escala_raster_pdf,
@@ -63,6 +67,7 @@ from handwrite.paper import (
     mm_to_px,  # noqa: F401
     montar_pdf_de_arquivos,  # noqa: F401
     normalizar_config_pagina,
+    normalizar_qualidade_exportacao,
     pt_to_mm,  # noqa: F401
     rasterizar_pagina_documento,  # noqa: F401
     remover_pagina_pdf,  # noqa: F401
@@ -109,7 +114,8 @@ from handwrite.renderer import (
 from handwrite.sheets import build_layout_for_sheet_type, gerar_folha
 
 PREVIEW_MAX_WIDTH_PX = 1100
-PREVIEW_JPEG_QUALITY = 88
+PDF_REGIONS_PREVIEW_MAX_WIDTH_PX = 1600
+PREVIEW_JPEG_QUALITY = 92
 PREVIEW_DEFAULT_MAX_PAGES = 10
 
 SUPPORTED_UI_LANGUAGES: tuple[str, ...] = ("pt-BR", "en", "es", "ru", "fr")
@@ -757,6 +763,14 @@ class HandwriteBridge(
                 "page_fit_mode", DEFAULT_PROJECT_STATE["page_fit_mode"]
             ),
         )
+        quality_cfg = normalizar_qualidade_exportacao(
+            export_quality=payload.get(
+                "export_quality", DEFAULT_PROJECT_STATE["export_quality"]
+            ),
+            scan_effect_scope=payload.get(
+                "scan_effect_scope", DEFAULT_PROJECT_STATE["scan_effect_scope"]
+            ),
+        )
 
         return {
             "texto": texto,
@@ -792,6 +806,7 @@ class HandwriteBridge(
             ),
             "figuras": self._resolve_render_figures(payload),
             **page_cfg,
+            "export_quality": quality_cfg["export_quality"],
         }
 
     # ------------------------------------------------------------------
@@ -807,6 +822,7 @@ class HandwriteBridge(
         t0 = time.perf_counter()
         try:
             params = self._parse_render_payload(payload)
+            params.pop("export_quality", None)
             if params["max_paginas"] is None:
                 params["max_paginas"] = PREVIEW_DEFAULT_MAX_PAGES
             elif int(params["max_paginas"]) <= 0:
@@ -876,15 +892,17 @@ class HandwriteBridge(
     # Preenchimento de Listas em PDF por Regioes
     # ------------------------------------------------------------------
     @staticmethod
-    def _encode_preview_image(img: Image.Image) -> tuple[str, int, int]:
-        """Codifica PIL Image em JPEG data URL com largura maxima PREVIEW_MAX_WIDTH_PX."""
+    def _encode_preview_image(
+        img: Image.Image, *, max_width: int = PREVIEW_MAX_WIDTH_PX
+    ) -> tuple[str, int, int]:
+        """Codifica PIL Image em JPEG data URL com largura maxima configuravel."""
         rgb = img.convert("RGB")
         try:
-            if rgb.width > PREVIEW_MAX_WIDTH_PX:
-                ratio = PREVIEW_MAX_WIDTH_PX / float(rgb.width)
+            if rgb.width > max_width:
+                ratio = max_width / float(rgb.width)
                 new_h = max(1, int(round(rgb.height * ratio)))
                 resized = rgb.resize(
-                    (PREVIEW_MAX_WIDTH_PX, new_h),
+                    (max_width, new_h),
                     resample=Image.Resampling.LANCZOS,
                 )
                 rgb.close()

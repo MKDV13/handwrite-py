@@ -41,6 +41,19 @@ PAGE_SIZE_MIN_MM = 50.0
 PAGE_SIZE_MAX_MM = 600.0
 PAGE_ORIENTATIONS: tuple[str, ...] = ("portrait", "landscape")
 PAGE_FIT_MODES: tuple[str, ...] = ("contain", "cover", "stretch")
+EXPORT_QUALITY_PROFILES: tuple[str, ...] = (
+    "lossless",
+    "print_600",
+    "standard_300",
+    "web",
+)
+SCAN_EFFECT_SCOPES: tuple[str, ...] = ("ink_only", "full_page")
+EXPORT_QUALITY_DPI: dict[str, int] = {
+    "lossless": 300,
+    "print_600": 600,
+    "standard_300": 300,
+    "web": 200,
+}
 PAGE_SIZE_PRESETS: dict[str, dict[str, Any]] = {
     "original": {"width_mm": None, "height_mm": None},
     "a4": {"width_mm": 210.0, "height_mm": 297.0},
@@ -181,6 +194,96 @@ def resolver_dimensoes_pagina_alvo(
     if cfg["page_size_preset"] == "original":
         return None
     return float(cfg["page_width_mm"]), float(cfg["page_height_mm"])
+
+
+def normalizar_qualidade_exportacao(
+    export_quality: Any = None,
+    scan_effect_scope: Any = None,
+) -> dict[str, str]:
+    """Valida e normaliza o perfil de qualidade de exportacao e escopo do efeito escaneado."""
+    quality = (
+        str(export_quality).strip().lower()
+        if export_quality is not None and str(export_quality).strip()
+        else "lossless"
+    )
+    if quality not in EXPORT_QUALITY_PROFILES:
+        raise ValueError(
+            f"Perfil de qualidade de exportacao invalido: {export_quality!r}. "
+            f"Use: {', '.join(EXPORT_QUALITY_PROFILES)}."
+        )
+
+    scope = (
+        str(scan_effect_scope).strip().lower()
+        if scan_effect_scope is not None and str(scan_effect_scope).strip()
+        else "ink_only"
+    )
+    if scope not in SCAN_EFFECT_SCOPES:
+        raise ValueError(
+            f"Escopo do efeito escaneado invalido: {scan_effect_scope!r}. "
+            f"Use: {', '.join(SCAN_EFFECT_SCOPES)}."
+        )
+
+    return {
+        "export_quality": quality,
+        "scan_effect_scope": scope,
+    }
+
+
+def calcular_geometria_encaixe(
+    orig_w: float,
+    orig_h: float,
+    target_w: float,
+    target_h: float,
+    fit_mode: str = "contain",
+) -> dict[str, Any]:
+    """Calcula retangulo de destino e recorte de origem para contain, cover ou stretch."""
+    mode = str(fit_mode or "contain").strip().lower()
+    if mode not in PAGE_FIT_MODES:
+        raise ValueError(
+            f"Modo de ajuste de pagina invalido: {fit_mode!r}. "
+            f"Use: {', '.join(PAGE_FIT_MODES)}."
+        )
+    ow = max(1e-6, float(orig_w))
+    oh = max(1e-6, float(orig_h))
+    tw = max(1e-6, float(target_w))
+    th = max(1e-6, float(target_h))
+
+    if mode == "stretch":
+        return {
+            "dest_rect": (0.0, 0.0, tw, th),
+            "src_clip": (0.0, 0.0, ow, oh),
+            "keep_proportion": False,
+            "scale_x": tw / ow,
+            "scale_y": th / oh,
+        }
+
+    if mode == "cover":
+        scale = max(tw / ow, th / oh)
+        crop_w = min(ow, tw / scale)
+        crop_h = min(oh, th / scale)
+        cx = max(0.0, (ow - crop_w) / 2.0)
+        cy = max(0.0, (oh - crop_h) / 2.0)
+        return {
+            "dest_rect": (0.0, 0.0, tw, th),
+            "src_clip": (cx, cy, cx + crop_w, cy + crop_h),
+            "keep_proportion": True,
+            "scale_x": scale,
+            "scale_y": scale,
+        }
+
+    # mode == "contain"
+    scale = min(tw / ow, th / oh)
+    eff_w = min(tw, ow * scale)
+    eff_h = min(th, oh * scale)
+    dx = (tw - eff_w) / 2.0
+    dy = (th - eff_h) / 2.0
+    return {
+        "dest_rect": (dx, dy, dx + eff_w, dy + eff_h),
+        "src_clip": (0.0, 0.0, ow, oh),
+        "keep_proportion": True,
+        "scale_x": scale,
+        "scale_y": scale,
+    }
 
 
 def _amostrar_cor_borda_papel(img_rgb: Image.Image) -> tuple[int, int, int]:
@@ -327,36 +430,70 @@ def _carregar_fundo_personalizado(
     fit_mode: str | None = None,
 ) -> tuple[Image.Image, list[float], float, float]:
     """Carrega PDF/imagem de folha pautada e detecta linhas e margens uteis."""
-    is_pdf, caminho_path, _, _ = _validar_documento_origem(caminho)
+    is_pdf, caminho_path, _, safe_name = _validar_documento_origem(caminho)
     assert caminho_path is not None
 
     if is_pdf:
-        fundo_rgb, _, _ = rasterizar_pagina_documento(
-            caminho_path,
-            page_index=0,
-            dpi=DOCUMENT_EXPORT_DPI,
-        )
+        if fit_mode is not None:
+            import pymupdf
+
+            try:
+                doc_ctx = pymupdf.open(str(caminho_path))
+            except Exception as exc:
+                raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
+            with doc_ctx as doc:
+                if getattr(doc, "needs_pass", False):
+                    raise ValueError(
+                        f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
+                    )
+                if len(doc) == 0:
+                    raise ValueError(
+                        f"O arquivo PDF '{safe_name}' nao possui paginas."
+                    )
+                fundo_rgb = _rasterizar_pagina_pdf_exata(
+                    doc[0], can_w, can_h, fit_mode=fit_mode
+                )
+            eff_w, eff_h = fundo_rgb.size
+        else:
+            fundo_rgb, _, _ = rasterizar_pagina_documento(
+                caminho_path,
+                page_index=0,
+                dpi=DOCUMENT_EXPORT_DPI,
+            )
+            if fundo_rgb.size != (can_w, can_h):
+                orig_w, orig_h = fundo_rgb.size
+                scale = min(
+                    can_w / float(max(1, orig_w)), can_h / float(max(1, orig_h))
+                )
+                eff_w = max(1, int(round(orig_w * scale)))
+                eff_h = max(1, int(round(orig_h * scale)))
+                resized = fundo_rgb.resize(
+                    (eff_w, eff_h), resample=Image.Resampling.LANCZOS
+                )
+                fundo_rgb.close()
+                fundo_rgb = resized
+            else:
+                eff_w, eff_h = can_w, can_h
     else:
         fundo_rgb = _abrir_imagem_rgb_plana(caminho_path)
-
-    if fit_mode is not None:
-        if fundo_rgb.size != (can_w, can_h):
-            adjusted = ajustar_imagem_para_pagina(
-                fundo_rgb, can_w, can_h, fit_mode=fit_mode
-            )
+        if fit_mode is not None:
+            if fundo_rgb.size != (can_w, can_h):
+                adjusted = ajustar_imagem_para_pagina(
+                    fundo_rgb, can_w, can_h, fit_mode=fit_mode
+                )
+                fundo_rgb.close()
+                fundo_rgb = adjusted
+            eff_w, eff_h = fundo_rgb.size
+        elif fundo_rgb.size != (can_w, can_h):
+            orig_w, orig_h = fundo_rgb.size
+            scale = min(can_w / float(max(1, orig_w)), can_h / float(max(1, orig_h)))
+            eff_w = max(1, int(round(orig_w * scale)))
+            eff_h = max(1, int(round(orig_h * scale)))
+            resized = fundo_rgb.resize((eff_w, eff_h), resample=Image.Resampling.LANCZOS)
             fundo_rgb.close()
-            fundo_rgb = adjusted
-        eff_w, eff_h = can_w, can_h
-    elif fundo_rgb.size != (can_w, can_h):
-        orig_w, orig_h = fundo_rgb.size
-        scale = min(can_w / float(max(1, orig_w)), can_h / float(max(1, orig_h)))
-        eff_w = max(1, int(round(orig_w * scale)))
-        eff_h = max(1, int(round(orig_h * scale)))
-        resized = fundo_rgb.resize((eff_w, eff_h), resample=Image.Resampling.LANCZOS)
-        fundo_rgb.close()
-        fundo_rgb = resized
-    else:
-        eff_w, eff_h = can_w, can_h
+            fundo_rgb = resized
+        else:
+            eff_w, eff_h = can_w, can_h
 
     arr_rgb = np.asarray(fundo_rgb, dtype=np.uint8)
     gray = cv2.cvtColor(arr_rgb, cv2.COLOR_RGB2GRAY)
@@ -764,14 +901,209 @@ def _validar_params_raster(page_index: int, dpi: int) -> tuple[int, int]:
     return int(page_index), int(dpi)
 
 
+def _limitar_alvo_raster(w: int, h: int) -> tuple[int, int]:
+    """Limita (w, h) de destino aos limites seguros de rasterizacao preservando proporcao."""
+    tw = max(1, int(w))
+    th = max(1, int(h))
+    scale = min(
+        1.0,
+        DOCUMENT_MAX_RASTER_DIM / float(max(tw, th)),
+        math.sqrt(DOCUMENT_MAX_PIXELS / float(max(1, tw * th))),
+    )
+    if scale >= 1.0:
+        return tw, th
+    return max(1, int(round(tw * scale))), max(1, int(round(th * scale)))
+
+
+def _rasterizar_pagina_pdf_exata(
+    page: Any,
+    target_w_px: int,
+    target_h_px: int,
+    fit_mode: str = "contain",
+) -> Image.Image:
+    """Rasteriza uma pagina PyMuPDF diretamente nas dimensoes alvo em uma unica passagem."""
+    import pymupdf
+
+    tw, th = _limitar_alvo_raster(target_w_px, target_h_px)
+    rect = page.rect
+    w_pt = max(1.0, float(rect.width))
+    h_pt = max(1.0, float(rect.height))
+    geom = calcular_geometria_encaixe(w_pt, h_pt, float(tw), float(th), fit_mode)
+    mode = str(fit_mode or "contain").strip().lower()
+
+    if mode == "cover":
+        cx0, cy0, cx1, cy1 = geom["src_clip"]
+        clip_rect = pymupdf.Rect(
+            rect.x0 + cx0, rect.y0 + cy0, rect.x0 + cx1, rect.y0 + cy1
+        )
+        sx = float(tw) / max(1e-6, cx1 - cx0)
+        sy = float(th) / max(1e-6, cy1 - cy0)
+        pix = page.get_pixmap(
+            matrix=pymupdf.Matrix(sx, sy),
+            clip=clip_rect,
+            colorspace=pymupdf.csRGB,
+            alpha=False,
+        )
+        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        img.load()
+        if img.size != (tw, th):
+            fixed = img.resize((tw, th), resample=Image.Resampling.LANCZOS)
+            img.close()
+            return fixed
+        return img
+
+    if mode == "stretch":
+        pix = page.get_pixmap(
+            matrix=pymupdf.Matrix(float(tw) / w_pt, float(th) / h_pt),
+            colorspace=pymupdf.csRGB,
+            alpha=False,
+        )
+        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        img.load()
+        if img.size != (tw, th):
+            fixed = img.resize((tw, th), resample=Image.Resampling.LANCZOS)
+            img.close()
+            return fixed
+        return img
+
+    # mode == "contain"
+    dx0, dy0, dx1, dy1 = geom["dest_rect"]
+    eff_w = max(1, min(tw, int(round(dx1 - dx0))))
+    eff_h = max(1, min(th, int(round(dy1 - dy0))))
+    pix = page.get_pixmap(
+        matrix=pymupdf.Matrix(float(eff_w) / w_pt, float(eff_h) / h_pt),
+        colorspace=pymupdf.csRGB,
+        alpha=False,
+    )
+    content = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    content.load()
+    if content.size != (eff_w, eff_h):
+        fixed = content.resize((eff_w, eff_h), resample=Image.Resampling.LANCZOS)
+        content.close()
+        content = fixed
+    if (eff_w, eff_h) == (tw, th):
+        return content
+
+    border_rgb = _amostrar_cor_borda_papel(content)
+    canvas = Image.new("RGB", (tw, th), border_rgb)
+    try:
+        canvas.paste(content, ((tw - eff_w) // 2, (th - eff_h) // 2))
+        return canvas
+    finally:
+        content.close()
+
+
+class DocumentoAberto:
+    """Handle unificado para PDF vetorial ou imagem nativa aberta uma unica vez."""
+
+    def __init__(
+        self,
+        *,
+        info: dict[str, Any],
+        is_pdf: bool,
+        safe_name: str,
+        pdf_doc: Any | None = None,
+        base_img: Image.Image | None = None,
+        w_300: int = 1,
+        h_300: int = 1,
+        w_pt: float = 1.0,
+        h_pt: float = 1.0,
+    ) -> None:
+        self.info = info
+        self.is_pdf = is_pdf
+        self._safe_name = safe_name
+        self.pdf_doc = pdf_doc
+        self.base_img = base_img
+        self._w_300 = w_300
+        self._h_300 = h_300
+        self._w_pt = w_pt
+        self._h_pt = h_pt
+
+    def rasterizar(self, page_index: int, target_dpi: int) -> tuple[Image.Image, float, float]:
+        p_idx, dpi_eff = _validar_params_raster(page_index, target_dpi)
+        if self.is_pdf:
+            assert self.pdf_doc is not None
+            return _rasterizar_pagina_pdf_doc(
+                self.pdf_doc, p_idx, dpi_eff, self._safe_name
+            )
+        if p_idx != 0:
+            raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")
+        assert self.base_img is not None
+        if dpi_eff == DOCUMENT_EXPORT_DPI:
+            target_w, target_h = self._w_300, self._h_300
+        else:
+            scale = dpi_eff / float(DOCUMENT_EXPORT_DPI)
+            target_w, target_h = _limitar_dimensao_canonica(
+                max(1, int(round(self._w_300 * scale))),
+                max(1, int(round(self._h_300 * scale))),
+            )
+        if self.base_img.size != (target_w, target_h):
+            out_img = self.base_img.resize(
+                (target_w, target_h), resample=Image.Resampling.LANCZOS
+            )
+        else:
+            out_img = self.base_img.copy()
+            out_img.load()
+        return out_img, self._w_pt, self._h_pt
+
+    def rasterizar_ajustado(
+        self,
+        page_index: int,
+        target_w_px: int,
+        target_h_px: int,
+        fit_mode: str = "contain",
+    ) -> Image.Image:
+        p_idx = int(page_index)
+        if isinstance(page_index, bool) or p_idx < 0:
+            raise ValueError("page_index deve ser um inteiro >= 0.")
+        if self.is_pdf:
+            assert self.pdf_doc is not None
+            n_pages = len(self.pdf_doc)
+            if p_idx >= n_pages:
+                raise IndexError(
+                    f"Pagina {p_idx} fora do intervalo (total: {n_pages})."
+                )
+            return _rasterizar_pagina_pdf_exata(
+                self.pdf_doc[p_idx], target_w_px, target_h_px, fit_mode=fit_mode
+            )
+        if p_idx != 0:
+            raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")
+        assert self.base_img is not None
+        tw, th = _limitar_alvo_raster(target_w_px, target_h_px)
+        return ajustar_imagem_para_pagina(self.base_img, tw, th, fit_mode=fit_mode)
+
+    def amostrar_cor_borda(self, page_index: int) -> tuple[int, int, int]:
+        if not self.is_pdf:
+            assert self.base_img is not None
+            return _amostrar_cor_borda_papel(self.base_img)
+        assert self.pdf_doc is not None
+        page = self.pdf_doc[int(page_index)]
+        rect = page.rect
+        max_pt = max(1.0, float(rect.width), float(rect.height))
+        scale = min(1.0, 240.0 / max_pt)
+        import pymupdf
+
+        pix = page.get_pixmap(
+            matrix=pymupdf.Matrix(scale, scale),
+            colorspace=pymupdf.csRGB,
+            alpha=False,
+        )
+        thumb = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        try:
+            thumb.load()
+            return _amostrar_cor_borda_papel(thumb)
+        finally:
+            thumb.close()
+
+
 @contextlib.contextmanager
-def abrir_documento_raster(
+def abrir_documento_completo(
     origem: str | Path | bytes,
     *,
     filename: str | None = None,
     max_bytes: int = DOCUMENT_MAX_BYTES,
-) -> Iterator[tuple[dict[str, Any], Callable[[int, int], tuple[Image.Image, float, float]]]]:
-    """Abre um PDF ou imagem uma unica vez e fornece (doc_info, rasterizar_fn(page_index, dpi))."""
+) -> Iterator[DocumentoAberto]:
+    """Abre um PDF ou imagem uma unica vez expondo acesso vetorial e raster em 1 passo."""
     is_pdf, caminho, raw_bytes, safe_name = _validar_documento_origem(
         origem, filename=filename, max_bytes=max_bytes
     )
@@ -791,12 +1123,12 @@ def abrir_documento_raster(
 
         with doc_ctx as doc:
             doc_info = _inspecionar_pdf_doc(doc, safe_name)
-
-            def _raster_pdf(page_index: int, target_dpi: int) -> tuple[Image.Image, float, float]:
-                p_idx, dpi_eff = _validar_params_raster(page_index, target_dpi)
-                return _rasterizar_pagina_pdf_doc(doc, p_idx, dpi_eff, safe_name)
-
-            yield doc_info, _raster_pdf
+            yield DocumentoAberto(
+                info=doc_info,
+                is_pdf=True,
+                safe_name=safe_name,
+                pdf_doc=doc,
+            )
         return
 
     src_img: Path | bytes = caminho if caminho is not None else (raw_bytes or b"")
@@ -829,30 +1161,32 @@ def abrir_documento_raster(
                 }
             ],
         }
-
-        def _raster_img(page_index: int, target_dpi: int) -> tuple[Image.Image, float, float]:
-            p_idx, dpi_eff = _validar_params_raster(page_index, target_dpi)
-            if p_idx != 0:
-                raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")
-            if dpi_eff == DOCUMENT_EXPORT_DPI:
-                target_w, target_h = w_300, h_300
-            else:
-                scale = dpi_eff / float(DOCUMENT_EXPORT_DPI)
-                target_w = max(1, int(round(w_300 * scale)))
-                target_h = max(1, int(round(h_300 * scale)))
-                target_w, target_h = _limitar_dimensao_canonica(target_w, target_h)
-            if base_img.size != (target_w, target_h):
-                out_img = base_img.resize(
-                    (target_w, target_h), resample=Image.Resampling.LANCZOS
-                )
-            else:
-                out_img = base_img.copy()
-                out_img.load()
-            return out_img, w_pt, h_pt
-
-        yield doc_info, _raster_img
+        yield DocumentoAberto(
+            info=doc_info,
+            is_pdf=False,
+            safe_name=safe_name,
+            base_img=base_img,
+            w_300=w_300,
+            h_300=h_300,
+            w_pt=w_pt,
+            h_pt=h_pt,
+        )
     finally:
         base_img.close()
+
+
+@contextlib.contextmanager
+def abrir_documento_raster(
+    origem: str | Path | bytes,
+    *,
+    filename: str | None = None,
+    max_bytes: int = DOCUMENT_MAX_BYTES,
+) -> Iterator[tuple[dict[str, Any], Callable[[int, int], tuple[Image.Image, float, float]]]]:
+    """Abre um PDF ou imagem uma unica vez e fornece (doc_info, rasterizar_fn(page_index, dpi))."""
+    with abrir_documento_completo(
+        origem, filename=filename, max_bytes=max_bytes
+    ) as handle:
+        yield handle.info, handle.rasterizar
 
 
 def inspecionar_documento_paginas(

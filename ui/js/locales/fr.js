@@ -392,4 +392,12 @@ export default {
     "regions.pageDeletedToast": "Page supprimée ({pages} restante(s)).",
     "regions.pagesAppendedToast": "Pages ajoutées (total : {pages}).",
     "regions.loadDocTitle": "Charger un ou plusieurs PDF / images (artbook ou BD)",
+    "exportQuality.label": "Qualité d’exportation",
+    "exportQuality.lossless": "Original / Sans perte (Recommandé)",
+    "exportQuality.print600": "Impression / Manga (600 DPI)",
+    "exportQuality.standard300": "Standard (300 DPI)",
+    "exportQuality.web": "Web / Discord (Léger)",
+    "scanScope.label": "Appliquer l’effet sur",
+    "scanScope.inkOnly": "Encre uniquement (préserver l’art)",
+    "scanScope.fullPage": "Page entière (simuler scan)",
   };

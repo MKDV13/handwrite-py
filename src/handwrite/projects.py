@@ -17,7 +17,7 @@ from handwrite.markup import (
     open_validated_figure_bytes,
     validate_figure_id,
 )
-from handwrite.paper import normalizar_config_pagina
+from handwrite.paper import normalizar_config_pagina, normalizar_qualidade_exportacao
 from handwrite.profiles import (
     _validate_finite_float,
     _validate_strict_int,
@@ -50,6 +50,8 @@ DEFAULT_PROJECT_STATE: dict[str, Any] = {
     "page_height_mm": 297.0,
     "page_orientation": "portrait",
     "page_fit_mode": "contain",
+    "export_quality": "lossless",
+    "scan_effect_scope": "ink_only",
     "escala": 0.68,
     "espacamento": 0.85,
     "latex": True,
@@ -1111,6 +1113,14 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
             "page_fit_mode", DEFAULT_PROJECT_STATE["page_fit_mode"]
         ),
     )
+    quality_cfg = normalizar_qualidade_exportacao(
+        export_quality=state.get(
+            "export_quality", DEFAULT_PROJECT_STATE["export_quality"]
+        ),
+        scan_effect_scope=state.get(
+            "scan_effect_scope", DEFAULT_PROJECT_STATE["scan_effect_scope"]
+        ),
+    )
 
     return {
         "schema_version": PROJECT_SCHEMA_VERSION,
@@ -1124,6 +1134,7 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
         "pauta_mm": pauta_mm,
         "fundo_personalizado": fundo_personalizado,
         **page_cfg,
+        **quality_cfg,
         "escala": escala,
         "espacamento": espacamento,
         "latex": bool(state.get("latex", DEFAULT_PROJECT_STATE["latex"])),

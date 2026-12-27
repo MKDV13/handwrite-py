@@ -397,6 +397,16 @@
                 </div>
 
                 <div class="control-block">
+                  <label class="control-label" for="select-export-quality" data-i18n="exportQuality.label">Qualidade da exportação</label>
+                  <select id="select-export-quality" class="select">
+                    <option value="lossless" data-i18n="exportQuality.lossless">Original / Sem perda (Recomendado)</option>
+                    <option value="print_600" data-i18n="exportQuality.print600">Gráfica / Mangá (600 DPI)</option>
+                    <option value="standard_300" data-i18n="exportQuality.standard300">Padrão (300 DPI)</option>
+                    <option value="web" data-i18n="exportQuality.web">Web / Discord (Leve)</option>
+                  </select>
+                </div>
+
+                <div class="control-block">
                   <div class="slider-header">
                     <label class="control-label" for="slider-scale" data-i18n="write.scaleLabel">Tamanho da letra</label>
                     <span id="val-scale" class="slider-value">0.68</span>
@@ -444,6 +454,13 @@
                       <input id="chk-escaneado" type="checkbox" checked />
                       <span data-i18n="write.optScanned">Modo folha escaneada</span>
                     </label>
+                    <div id="scan-scope-control" class="sub-slider-block is-hidden">
+                      <label class="control-label control-sub-label" for="select-scan-scope" data-i18n="scanScope.label">Aplicar efeito em</label>
+                      <select id="select-scan-scope" class="select">
+                        <option value="ink_only" data-i18n="scanScope.inkOnly">Apenas na tinta (preservar arte)</option>
+                        <option value="full_page" data-i18n="scanScope.fullPage">Folha inteira (simular scan)</option>
+                      </select>
+                    </div>
                     <label class="check-row">
                       <input id="chk-centralizar" type="checkbox" checked />
                       <span data-i18n="write.optCenterEq">Centralizar equações em bloco</span>
@@ -868,7 +885,7 @@
                     <div class="settings-row-info">
                       <span class="settings-row-title" data-i18n="settings.updatesTitle">Atualizações</span>
                       <span class="settings-row-desc">
-                        <span id="settings-app-version">v1.4.0</span>
+                        <span id="settings-app-version">v1.4.1</span>
                         <span id="settings-update-status" class="update-status-inline"></span>
                       </span>
                       <div id="settings-update-progress-wrap" class="is-hidden" style="margin-top: 8px; max-width: 340px;">

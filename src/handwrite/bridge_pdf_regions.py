@@ -7,7 +7,9 @@ from handwrite.bridge import (
     DEFAULT_PROJECT_STATE,
     DOCUMENT_DEFAULT_PREVIEW_DPI,
     DOCUMENT_EXPORT_DPI,
+    EXPORT_QUALITY_DPI,
     PDF_DOCUMENT_EMBED_MAX_BYTES,
+    PDF_REGIONS_PREVIEW_MAX_WIDTH_PX,
     Path,
     _err,
     _extract_single_path,
@@ -15,6 +17,7 @@ from handwrite.bridge import (
     _ok,
     _sanitize_dropped_filename,
     _validate_finite_float,
+    abrir_documento_completo,
     ajustar_imagem_para_pagina,
     anexar_arquivos_ao_pdf,
     base64,
@@ -24,6 +27,7 @@ from handwrite.bridge import (
     mm_to_px,
     montar_pdf_de_arquivos,
     normalizar_config_pagina,
+    normalizar_qualidade_exportacao,
     normalizar_regioes,
     pt_to_mm,
     rasterizar_pagina_documento,
@@ -427,7 +431,9 @@ class BridgePdfRegionsMixin:
                 dpi=DOCUMENT_DEFAULT_PREVIEW_DPI,
             )
             try:
-                data_url, out_w, out_h = self._encode_preview_image(img)
+                data_url, out_w, out_h = self._encode_preview_image(
+                    img, max_width=PDF_REGIONS_PREVIEW_MAX_WIDTH_PX
+                )
             finally:
                 img.close()
 
@@ -771,26 +777,10 @@ class BridgePdfRegionsMixin:
                 tw_mm, th_mm = target_mm
                 tw_px = mm_to_px(tw_mm, dpi_int)
                 th_px = mm_to_px(th_mm, dpi_int)
-                orig_w_pt = max(1.0, float(p_meta["width_pt"]))
-                orig_h_pt = max(1.0, float(p_meta["height_pt"]))
-                scale_up = max(
-                    (tw_mm * 72.0 / 25.4) / orig_w_pt,
-                    (th_mm * 72.0 / 25.4) / orig_h_pt,
-                )
-                raster_dpi = (
-                    min(600, max(dpi_int, int(math.ceil(float(dpi_int) * scale_up))))
-                    if scale_up > 1.02
-                    else dpi_int
-                )
-                raw_img, _, _ = rasterizar_pagina_documento(
-                    doc_path, page_index=p_idx, dpi=raster_dpi
-                )
-                try:
-                    img = ajustar_imagem_para_pagina(
-                        raw_img, tw_px, th_px, fit_mode=page_fit_mode
+                with abrir_documento_completo(doc_path) as handle:
+                    img = handle.rasterizar_ajustado(
+                        p_idx, tw_px, th_px, fit_mode=page_fit_mode
                     )
-                finally:
-                    raw_img.close()
                 eff_w_mm, eff_h_mm = round(tw_mm, 2), round(th_mm, 2)
             else:
                 img, _, _ = rasterizar_pagina_documento(
@@ -800,7 +790,9 @@ class BridgePdfRegionsMixin:
                 )
                 eff_w_mm, eff_h_mm = orig_w_mm, orig_h_mm
             try:
-                data_url, out_w, out_h = self._encode_preview_image(img)
+                data_url, out_w, out_h = self._encode_preview_image(
+                    img, max_width=PDF_REGIONS_PREVIEW_MAX_WIDTH_PX
+                )
             finally:
                 img.close()
             return _ok(
@@ -888,6 +880,14 @@ class BridgePdfRegionsMixin:
                 "page_fit_mode", DEFAULT_PROJECT_STATE["page_fit_mode"]
             ),
         )
+        quality_cfg = normalizar_qualidade_exportacao(
+            export_quality=payload.get(
+                "export_quality", DEFAULT_PROJECT_STATE["export_quality"]
+            ),
+            scan_effect_scope=payload.get(
+                "scan_effect_scope", DEFAULT_PROJECT_STATE["scan_effect_scope"]
+            ),
+        )
 
         return {
             "documento": doc_path,
@@ -913,6 +913,7 @@ class BridgePdfRegionsMixin:
             "seed": seed,
             "figuras": self._resolve_render_figures(payload),
             **page_cfg,
+            **quality_cfg,
         }
 
     def render_pdf_regions_preview(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -932,7 +933,9 @@ class BridgePdfRegionsMixin:
                 )
             img = res["pages"][0]
             try:
-                data_url, out_w, out_h = self._encode_preview_image(img)
+                data_url, out_w, out_h = self._encode_preview_image(
+                    img, max_width=PDF_REGIONS_PREVIEW_MAX_WIDTH_PX
+                )
             finally:
                 img.close()
 
@@ -1007,11 +1010,14 @@ class BridgePdfRegionsMixin:
                 destino_path = destino_path.with_name(f"{destino_path.name}.pdf")
 
             params = self._parse_pdf_regions_render_payload(payload)
+            export_dpi = EXPORT_QUALITY_DPI.get(
+                str(params.get("export_quality") or "lossless"), DOCUMENT_EXPORT_DPI
+            )
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
                 res = renderizar_lista_pdf_regioes(
                     **params,
-                    dpi=DOCUMENT_EXPORT_DPI,
+                    dpi=export_dpi,
                     page_index=None,
                     saida_pdf=destino_path,
                     retornar_paginas=False,

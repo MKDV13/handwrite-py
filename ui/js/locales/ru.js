@@ -392,4 +392,12 @@ export default {
     "regions.pageDeletedToast": "Страница удалена (осталось: {pages}).",
     "regions.pagesAppendedToast": "Страницы добавлены (всего: {pages}).",
     "regions.loadDocTitle": "Загрузить один или несколько PDF / изображений",
+    "exportQuality.label": "Качество экспорта",
+    "exportQuality.lossless": "Оригинал / Без потерь (рекомендуется)",
+    "exportQuality.print600": "Печать / Манга (600 DPI)",
+    "exportQuality.standard300": "Стандарт (300 DPI)",
+    "exportQuality.web": "Web / Discord (лёгкий)",
+    "scanScope.label": "Применить эффект к",
+    "scanScope.inkOnly": "Только чернила (сохранить арт)",
+    "scanScope.fullPage": "Весь лист (имитация скана)",
   };

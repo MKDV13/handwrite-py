@@ -82,7 +82,7 @@ async function initApp() {
   }
 
   const state = {
-    appVersion: initRes.app_version || initRes.app?.version || "1.4.0",
+    appVersion: initRes.app_version || initRes.app?.version || "1.4.1",
     updateInfo: null,
     baseDir: initRes.app?.base_dir || "",
     profiles: initRes.profiles || [],
@@ -95,6 +95,8 @@ async function initApp() {
     pageHeightMm: Number(initRes.defaults?.page_height_mm ?? 297),
     pageOrientation: initRes.defaults?.page_orientation || "portrait",
     pageFitMode: initRes.defaults?.page_fit_mode || "contain",
+    exportQuality: initRes.defaults?.export_quality || "lossless",
+    scanEffectScope: initRes.defaults?.scan_effect_scope || "ink_only",
     lastPdfPageMetrics: null,
     currentProjectPath: null,
     currentProjectDisplayName: null,
@@ -145,6 +147,9 @@ async function initApp() {
   const pageFitModeBlock = document.getElementById("page-fit-mode-block");
   const selectPageFitMode = document.getElementById("select-page-fit-mode");
   const pageSizeInfo = document.getElementById("page-size-info");
+  const selectExportQuality = document.getElementById("select-export-quality");
+  const scanScopeControl = document.getElementById("scan-scope-control");
+  const selectScanScope = document.getElementById("select-scan-scope");
   const sliderScale = document.getElementById("slider-scale");
   const valScale = document.getElementById("val-scale");
   const sliderSpacing = document.getElementById("slider-spacing");
@@ -292,6 +297,21 @@ async function initApp() {
       pageFitModeBlock.classList.toggle("is-hidden", !showFit);
     }
     updatePageSizeInfo();
+    syncExportQualityUI();
+  }
+
+  function syncExportQualityUI() {
+    if (selectExportQuality) {
+      selectExportQuality.value = state.exportQuality;
+    }
+    if (selectScanScope) {
+      selectScanScope.value = state.scanEffectScope;
+    }
+    if (scanScopeControl) {
+      const showScope =
+        state.writeMode === "pdf_regions" && Boolean(chkEscaneado.checked);
+      scanScopeControl.classList.toggle("is-hidden", !showScope);
+    }
   }
 
   function applyNamedPageSizePreset(presetId) {
@@ -514,6 +534,8 @@ async function initApp() {
         page_height_mm: state.pageHeightMm,
         page_orientation: state.pageOrientation,
         page_fit_mode: state.pageFitMode,
+        export_quality: state.exportQuality,
+        scan_effect_scope: state.scanEffectScope,
       };
     },
   });
@@ -889,6 +911,8 @@ async function initApp() {
       page_height_mm: state.pageHeightMm,
       page_orientation: state.pageOrientation,
       page_fit_mode: state.pageFitMode,
+      export_quality: state.exportQuality,
+      scan_effect_scope: state.scanEffectScope,
       escala: Number.parseFloat(sliderScale.value),
       espacamento: Number.parseFloat(sliderSpacing.value),
       latex: Boolean(chkLatex.checked),
@@ -1083,6 +1107,8 @@ async function initApp() {
     state.pageHeightMm = Number(projectState.page_height_mm ?? 297);
     state.pageOrientation = projectState.page_orientation || "portrait";
     state.pageFitMode = projectState.page_fit_mode || "contain";
+    state.exportQuality = projectState.export_quality || "lossless";
+    state.scanEffectScope = projectState.scan_effect_scope || "ink_only";
     syncPageSizeUI();
 
     const scale = Number(projectState.escala ?? 0.68);
@@ -1579,6 +1605,21 @@ async function initApp() {
     }
   });
 
+  selectExportQuality?.addEventListener("change", () => {
+    state.exportQuality = selectExportQuality.value || "lossless";
+    syncExportQualityUI();
+    markDirty();
+  });
+
+  selectScanScope?.addEventListener("change", () => {
+    state.scanEffectScope = selectScanScope.value || "ink_only";
+    syncExportQualityUI();
+    markDirty();
+    if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
+      pdfRegions.renderCurrentPagePreview({ forceFit: false });
+    }
+  });
+
   btnPickPaper.addEventListener("click", async () => {
     try {
       const res = await api.pick_paper_file();
@@ -1619,6 +1660,12 @@ async function initApp() {
     chk.addEventListener("change", () => {
       if (chk === chkRitmo) {
         syncMicroVariationUI();
+      }
+      if (chk === chkEscaneado) {
+        syncExportQualityUI();
+        if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
+          pdfRegions.renderCurrentPagePreview({ forceFit: false });
+        }
       }
       markDirty();
     });

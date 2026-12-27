@@ -82,7 +82,7 @@ async function initApp() {
   }
 
   const state = {
-    appVersion: initRes.app_version || initRes.app?.version || "1.4.1",
+    appVersion: initRes.app_version || initRes.app?.version || "1.4.2",
     updateInfo: null,
     baseDir: initRes.app?.base_dir || "",
     profiles: initRes.profiles || [],
@@ -136,6 +136,8 @@ async function initApp() {
   const btnOpenProject = document.getElementById("btn-open-project");
   const btnSaveProject = document.getElementById("btn-save-project");
   const btnExportPdf = document.getElementById("btn-export-pdf");
+  const btnExportPngs = document.getElementById("btn-export-pngs");
+  const btnExportCbz = document.getElementById("btn-export-cbz");
 
   const langButtons = Array.from(
     document.querySelectorAll(".segmented-btn[data-lang]")
@@ -552,7 +554,18 @@ async function initApp() {
       despeckleChkEl: document.getElementById("chk-page-despeckle"),
       adjApplyAllBtn: document.getElementById("btn-page-adj-apply-all"),
       adjResetBtn: document.getElementById("btn-page-adj-reset"),
+      autoFitBtn: document.getElementById("btn-autofit-region"),
+      presetSelectEl: document.getElementById("region-preset-select"),
+      applyPresetBtn: document.getElementById("btn-apply-region-preset"),
+      savePresetBtn: document.getElementById("btn-save-region-preset"),
+      deletePresetBtn: document.getElementById("btn-delete-region-preset"),
+      bgShapeSelectEl: document.getElementById("region-bg-shape-select"),
+      paddingInputEl: document.getElementById("region-padding-input"),
+      rotationInputEl: document.getElementById("region-rotation-input"),
+      outlinePxInputEl: document.getElementById("region-outline-px-input"),
+      outlineColorInputEl: document.getElementById("region-outline-color-input"),
     },
+    builtinRegionPresets: initRes.builtin_region_presets || [],
     api: getApi,
     preview,
     showToast,
@@ -987,6 +1000,7 @@ async function initApp() {
       seed: state.seed,
       figures: state.figures.map((fig) => fig.id),
       regions: regionsData.regions,
+      region_presets: regionsData.region_presets || [],
       page_adjustments: regionsData.page_adjustments || {},
       pdf_document: regionsData.pdf_document,
     };
@@ -1256,6 +1270,8 @@ async function initApp() {
     handleOpenProject,
     handleSaveProject,
     handleExportPdf,
+    handleExportPngs,
+    handleExportCbz,
   } = projectIo;
 
   function applySplitRatio(ratio, persist = false) {
@@ -1447,6 +1463,8 @@ async function initApp() {
   btnOpenProject.addEventListener("click", handleOpenProject);
   btnSaveProject.addEventListener("click", handleSaveProject);
   btnExportPdf.addEventListener("click", handleExportPdf);
+  btnExportPngs?.addEventListener("click", () => handleExportPngs(btnExportPngs));
+  btnExportCbz?.addEventListener("click", () => handleExportCbz(btnExportCbz));
   btnModeContinuous?.addEventListener("click", () => {
     if (state.writeMode === "continuous") return;
     setWriteMode("continuous");

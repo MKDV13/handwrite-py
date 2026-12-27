@@ -142,11 +142,77 @@ export function createProjectIo(context) {
     }
   }
 
+  async function handleExportPngs(btnEl = null) {
+    if (state.writeMode === "pdf_regions" && !pdfRegions.hasDocument()) {
+      showToast(t("toast.pdfRegionsNeedDoc"), "warning");
+      return;
+    }
+    if (btnEl) btnEl.disabled = true;
+    try {
+      const pick = await api.pick_export_folder();
+      if (!pick?.ok) {
+        showToast(pick?.error || t("common.error"), "error");
+        return;
+      }
+      if (pick.cancelled || !pick.path) return;
+      const res = await api.export_images_folder(buildProjectState(), pick.path);
+      if (!res?.ok) {
+        if (!res?.cancelled) {
+          showToast(res?.error || t("common.error"), "error");
+        }
+        return;
+      }
+      showToast(
+        t("comics.pngsExportedToast", { count: res.num_pages }),
+        (res.overflow_ids || []).length > 0 ? "warning" : "success"
+      );
+      if (res.dir) await api.open_in_os(res.dir);
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  async function handleExportCbz(btnEl = null) {
+    if (state.writeMode === "pdf_regions" && !pdfRegions.hasDocument()) {
+      showToast(t("toast.pdfRegionsNeedDoc"), "warning");
+      return;
+    }
+    if (btnEl) btnEl.disabled = true;
+    try {
+      const dlg = await api.save_cbz_dialog("quadrinho.cbz");
+      if (!dlg?.ok) {
+        showToast(dlg?.error || t("common.error"), "error");
+        return;
+      }
+      if (dlg.cancelled || !dlg.path) return;
+      const res = await api.export_cbz(buildProjectState(), dlg.path);
+      if (!res?.ok) {
+        if (!res?.cancelled) {
+          showToast(res?.error || t("common.error"), "error");
+        }
+        return;
+      }
+      showToast(
+        t("comics.cbzExportedToast", { pages: res.num_pages }),
+        (res.overflow_ids || []).length > 0 ? "warning" : "success"
+      );
+      if (res.parent_dir) await api.open_in_os(res.parent_dir);
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
   return {
     confirmDiscardUnsavedChanges,
     openProjectFromPath,
     handleOpenProject,
     handleSaveProject,
     handleExportPdf,
+    handleExportPngs,
+    handleExportCbz,
   };
 }

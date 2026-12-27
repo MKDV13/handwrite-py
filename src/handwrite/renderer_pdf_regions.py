@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pymupdf
-from PIL import ImageDraw
 
 import handwrite.renderer as _renderer
 from handwrite.artbook import (
@@ -13,6 +12,12 @@ from handwrite.artbook import (
     mapear_crop_visual_para_origem,
     normalizar_ajuste_pagina,
     normalizar_mapa_ajustes_paginas,
+)
+from handwrite.comics import (
+    DEFAULT_OUTLINE_COLOR,
+    aplicar_contorno_halo_rgba,
+    desenhar_fundo_balao_rgba,
+    rotacionar_regiao_rgba,
 )
 from handwrite.renderer import (
     Any,
@@ -66,26 +71,39 @@ def _compor_regiao_rgba_em_pagina(
     y0: int,
     *,
     modo_escaneado: bool = False,
+    source_over: bool = False,
 ) -> None:
-    """Compoe camada RGBA de regiao estritamente dentro de [x0:x1, y0:y1]."""
+    """Compoe camada RGBA de regiao em destino com clip seguro e alpha-over opcional."""
     dw, dh = destino.size
     rw, rh = regiao_rgba.size
-    if x0 >= dw or y0 >= dh or rw <= 0 or rh <= 0:
+    if rw <= 0 or rh <= 0:
         return
-    x1 = min(dw, x0 + rw)
-    y1 = min(dh, y0 + rh)
-    if x1 <= x0 or y1 <= y0:
+    dst_x0 = max(0, int(x0))
+    dst_y0 = max(0, int(y0))
+    dst_x1 = min(dw, int(x0) + rw)
+    dst_y1 = min(dh, int(y0) + rh)
+    if dst_x1 <= dst_x0 or dst_y1 <= dst_y0:
         return
 
-    src_crop = regiao_rgba.crop((0, 0, x1 - x0, y1 - y0))
-    src_arr = np.asarray(src_crop, dtype=np.float32) / 255.0
+    src_x0 = max(0, -int(x0))
+    src_y0 = max(0, -int(y0))
+    src_x1 = src_x0 + (dst_x1 - dst_x0)
+    src_y1 = src_y0 + (dst_y1 - dst_y0)
+
+    src_crop = regiao_rgba.crop((src_x0, src_y0, src_x1, src_y1))
+    src_arr = np.asarray(src_crop.convert("RGBA"), dtype=np.float32) / 255.0
     if src_crop is not regiao_rgba:
         src_crop.close()
     src_rgb = src_arr[:, :, :3]
     src_a = src_arr[:, :, 3:4]
 
-    bg_crop = destino.crop((x0, y0, x1, y1))
-    if modo_escaneado:
+    bg_crop = destino.crop((dst_x0, dst_y0, dst_x1, dst_y1))
+    if source_over:
+        bg_rgb = np.asarray(bg_crop.convert("RGB"), dtype=np.float32) / 255.0
+        out_rgb = src_rgb * src_a + bg_rgb * (1.0 - src_a)
+        out_u8 = np.clip(np.rint(out_rgb * 255.0), 0, 255).astype(np.uint8)
+        destino.paste(Image.fromarray(out_u8, mode="RGB"), (dst_x0, dst_y0))
+    elif modo_escaneado:
         bg_arr = np.asarray(bg_crop.convert("RGBA"), dtype=np.float32) / 255.0
         bg_rgb = bg_arr[:, :, :3]
         bg_a = bg_arr[:, :, 3:4]
@@ -100,12 +118,12 @@ def _compor_regiao_rgba_em_pagina(
             [np.clip(out_rgb, 0.0, 1.0), np.clip(out_a, 0.0, 1.0)], axis=2
         )
         out_u8 = np.clip(np.rint(out_rgba * 255.0), 0, 255).astype(np.uint8)
-        destino.paste(Image.fromarray(out_u8, mode="RGBA"), (x0, y0))
+        destino.paste(Image.fromarray(out_u8, mode="RGBA"), (dst_x0, dst_y0))
     else:
         bg_rgb = np.asarray(bg_crop.convert("RGB"), dtype=np.float32) / 255.0
         out_rgb = bg_rgb * (1.0 - src_a * (1.0 - src_rgb))
         out_u8 = np.clip(np.rint(out_rgb * 255.0), 0, 255).astype(np.uint8)
-        destino.paste(Image.fromarray(out_u8, mode="RGB"), (x0, y0))
+        destino.paste(Image.fromarray(out_u8, mode="RGB"), (dst_x0, dst_y0))
     bg_crop.close()
 
 
@@ -402,11 +420,47 @@ def _renderizar_regiao_lossless_em_pagina(
     reg_align = str(reg.get("align") or "left")
     reg_valign = str(reg.get("valign") or "top")
     reg_bg_fill = str(reg.get("bg_fill") or "transparent")
+    reg_bg_shape = str(reg.get("bg_shape") or "rect")
+    reg_padding_pct = float(reg.get("padding_pct") or 0.0)
+    reg_rotation_deg = float(reg.get("rotation_deg") or 0.0)
+    reg_outline_px = int(reg.get("outline_px") or 0)
+    reg_outline_color = str(reg.get("outline_color") or DEFAULT_OUTLINE_COLOR)
+    is_rotated = abs(reg_rotation_deg) >= 1e-3
 
-    if reg_bg_fill == "white":
-        out_page.draw_rect(reg_rect_pt, fill=(1.0, 1.0, 1.0), color=None)
+    if reg_bg_fill == "white" and not is_rotated:
+        if reg_bg_shape == "ellipse":
+            out_page.draw_oval(reg_rect_pt, fill=(1.0, 1.0, 1.0), color=None)
+        elif reg_bg_shape == "rounded":
+            out_page.draw_rect(
+                reg_rect_pt, fill=(1.0, 1.0, 1.0), color=None, radius=0.18
+            )
+        else:
+            out_page.draw_rect(reg_rect_pt, fill=(1.0, 1.0, 1.0), color=None)
 
     if not reg["text"].strip():
+        if reg_bg_fill == "white" and is_rotated:
+            empty_bg = desenhar_fundo_balao_rgba(box_w_300, box_h_300, reg_bg_shape)
+            rot_bg = rotacionar_regiao_rgba(empty_bg, reg_rotation_deg)
+            empty_bg.close()
+            buf = io.BytesIO()
+            try:
+                rot_bg.save(buf, format="PNG")
+                rw_pt = float(rot_bg.width) * float(reg_rect_pt.width) / float(max(1, box_w_300))
+                rh_pt = float(rot_bg.height) * float(reg_rect_pt.height) / float(max(1, box_h_300))
+                cx_pt = (reg_rect_pt.x0 + reg_rect_pt.x1) / 2.0
+                cy_pt = (reg_rect_pt.y0 + reg_rect_pt.y1) / 2.0
+                rot_rect_pt = pymupdf.Rect(
+                    cx_pt - rw_pt / 2.0,
+                    cy_pt - rh_pt / 2.0,
+                    cx_pt + rw_pt / 2.0,
+                    cy_pt + rh_pt / 2.0,
+                )
+                out_page.insert_image(
+                    rot_rect_pt, stream=buf.getvalue(), keep_proportion=False
+                )
+            finally:
+                buf.close()
+                rot_bg.close()
         return (
             {
                 "id": reg["id"],
@@ -423,7 +477,12 @@ def _renderizar_regiao_lossless_em_pagina(
 
     baselines_300: list[float] | None = None
     detected_lines = 0
-    if reg_pauta_mm is None and reg_bg_fill != "white" and ref_rgb is not None:
+    if (
+        reg_pauta_mm is None
+        and reg_bg_fill != "white"
+        and not is_rotated
+        and ref_rgb is not None
+    ):
         rw_ref, rh_ref = ref_rgb.size
         rx0 = max(0, min(rw_ref - 1, int(round(reg["x"] * rw_ref))))
         ry0 = max(0, min(rh_ref - 1, int(round(reg["y"] * rh_ref))))
@@ -473,6 +532,9 @@ def _renderizar_regiao_lossless_em_pagina(
         _box_size=(box_w_300, box_h_300),
         _box_baselines=baselines_300,
         _box_align=reg_align,
+        _box_shape=reg_bg_shape,
+        _box_padding_pct=reg_padding_pct,
+        _box_extra_pad_px=reg_outline_px,
         _preloaded_glyphs=preloaded_glyphs,
         _transparent_canvas=True,
         _box_meta_out=box_meta,
@@ -496,11 +558,45 @@ def _renderizar_regiao_lossless_em_pagina(
             region_rgba.close()
             region_rgba = fin_rgba
 
+        if reg_outline_px > 0:
+            halo_rgba = aplicar_contorno_halo_rgba(
+                region_rgba, reg_outline_px, reg_outline_color
+            )
+            region_rgba.close()
+            region_rgba = halo_rgba
+
+        if is_rotated:
+            if reg_bg_fill == "white":
+                bg_rgba = desenhar_fundo_balao_rgba(
+                    box_w_300, box_h_300, reg_bg_shape
+                )
+                try:
+                    merged = Image.alpha_composite(bg_rgba, region_rgba)
+                finally:
+                    bg_rgba.close()
+                region_rgba.close()
+                region_rgba = merged
+            rot_rgba = rotacionar_regiao_rgba(region_rgba, reg_rotation_deg)
+            region_rgba.close()
+            region_rgba = rot_rgba
+            rw_pt = float(region_rgba.width) * float(reg_rect_pt.width) / float(max(1, box_w_300))
+            rh_pt = float(region_rgba.height) * float(reg_rect_pt.height) / float(max(1, box_h_300))
+            cx_pt = (reg_rect_pt.x0 + reg_rect_pt.x1) / 2.0
+            cy_pt = (reg_rect_pt.y0 + reg_rect_pt.y1) / 2.0
+            insert_rect = pymupdf.Rect(
+                cx_pt - rw_pt / 2.0,
+                cy_pt - rh_pt / 2.0,
+                cx_pt + rw_pt / 2.0,
+                cy_pt + rh_pt / 2.0,
+            )
+        else:
+            insert_rect = reg_rect_pt
+
         buf = io.BytesIO()
         try:
             region_rgba.save(buf, format="PNG")
             out_page.insert_image(
-                reg_rect_pt, stream=buf.getvalue(), keep_proportion=False
+                insert_rect, stream=buf.getvalue(), keep_proportion=False
             )
         finally:
             buf.close()
@@ -796,15 +892,53 @@ def renderizar_lista_pdf_regioes(
                         reg_align = str(reg.get("align") or "left")
                         reg_valign = str(reg.get("valign") or "top")
                         reg_bg_fill = str(reg.get("bg_fill") or "transparent")
+                        reg_bg_shape = str(reg.get("bg_shape") or "rect")
+                        reg_padding_pct = float(reg.get("padding_pct") or 0.0)
+                        reg_rotation_deg = float(reg.get("rotation_deg") or 0.0)
+                        reg_outline_px = int(reg.get("outline_px") or 0)
+                        reg_outline_color = str(
+                            reg.get("outline_color") or DEFAULT_OUTLINE_COLOR
+                        )
+                        is_rotated = abs(reg_rotation_deg) >= 1e-3
 
-                        if reg_bg_fill == "white":
-                            draw_bg = ImageDraw.Draw(page_rgb)
-                            draw_bg.rectangle(
-                                [x0, y0, max(x0, x1 - 1), max(y0, y1 - 1)],
-                                fill=(255, 255, 255),
+                        if reg_bg_fill == "white" and not is_rotated:
+                            bg_shape_img = desenhar_fundo_balao_rgba(
+                                box_w, box_h, reg_bg_shape
                             )
+                            try:
+                                _renderer._compor_regiao_rgba_em_pagina(
+                                    page_rgb,
+                                    bg_shape_img,
+                                    x0,
+                                    y0,
+                                    source_over=True,
+                                )
+                            finally:
+                                bg_shape_img.close()
 
                         if not reg["text"].strip():
+                            if reg_bg_fill == "white" and is_rotated:
+                                empty_bg = desenhar_fundo_balao_rgba(
+                                    box_w, box_h, reg_bg_shape
+                                )
+                                rot_bg = rotacionar_regiao_rgba(
+                                    empty_bg, reg_rotation_deg
+                                )
+                                empty_bg.close()
+                                try:
+                                    cx_px = x0 + box_w / 2.0
+                                    cy_px = y0 + box_h / 2.0
+                                    rx_px = int(round(cx_px - rot_bg.width / 2.0))
+                                    ry_px = int(round(cy_px - rot_bg.height / 2.0))
+                                    _renderer._compor_regiao_rgba_em_pagina(
+                                        page_rgb,
+                                        rot_bg,
+                                        rx_px,
+                                        ry_px,
+                                        source_over=True,
+                                    )
+                                finally:
+                                    rot_bg.close()
                             if collect_meta_now:
                                 regions_meta.append(
                                     {
@@ -821,7 +955,11 @@ def renderizar_lista_pdf_regioes(
 
                         baselines_300: list[float] | None = None
                         detected_lines = 0
-                        if reg_pauta_mm is None and reg_bg_fill != "white":
+                        if (
+                            reg_pauta_mm is None
+                            and reg_bg_fill != "white"
+                            and not is_rotated
+                        ):
                             crop_rgb = page_rgb.crop((x0, y0, x1, y1))
                             try:
                                 lh_fb_local = max(
@@ -870,6 +1008,9 @@ def renderizar_lista_pdf_regioes(
                             _box_size=(box_w_300, box_h_300),
                             _box_baselines=baselines_300,
                             _box_align=reg_align,
+                            _box_shape=reg_bg_shape,
+                            _box_padding_pct=reg_padding_pct,
+                            _box_extra_pad_px=reg_outline_px,
                             _preloaded_glyphs=preloaded_glyphs,
                             _transparent_canvas=True,
                             _box_meta_out=box_meta,
@@ -891,26 +1032,116 @@ def renderizar_lista_pdf_regioes(
                                 )
                             else:
                                 resized_rgba = region_rgba
+
+                            needs_source_over = reg_outline_px > 0 or (
+                                reg_bg_fill == "white" and is_rotated
+                            )
+                            work_rgba = resized_rgba
+                            owns_work = resized_rgba is not region_rgba
                             try:
-                                if camada_tinta_page is not None:
-                                    _renderer._compor_regiao_rgba_em_pagina(
-                                        camada_tinta_page,
-                                        resized_rgba,
-                                        x0,
-                                        y0,
-                                        modo_escaneado=True,
-                                    )
-                                else:
+                                if needs_source_over:
+                                    if apply_scan_ink or apply_scan_full:
+                                        ink_seed = (
+                                            _derivar_subseed(
+                                                seed, "scan_ink", p_idx, r_idx, reg["id"]
+                                            )
+                                            if seed is not None
+                                            else None
+                                        )
+                                        fin_ink = _finalizar_tinta_escaneada(
+                                            work_rgba, random.Random(ink_seed), dpi=dpi
+                                        )
+                                        if owns_work:
+                                            work_rgba.close()
+                                        work_rgba = fin_ink
+                                        owns_work = True
+                                    if reg_outline_px > 0:
+                                        eff_outline = max(
+                                            1,
+                                            int(
+                                                round(
+                                                    reg_outline_px
+                                                    * box_w
+                                                    / float(max(1, box_w_300))
+                                                )
+                                            ),
+                                        )
+                                        halo_img = aplicar_contorno_halo_rgba(
+                                            work_rgba, eff_outline, reg_outline_color
+                                        )
+                                        if owns_work:
+                                            work_rgba.close()
+                                        work_rgba = halo_img
+                                        owns_work = True
+                                    if reg_bg_fill == "white" and is_rotated:
+                                        bg_rot = desenhar_fundo_balao_rgba(
+                                            box_w, box_h, reg_bg_shape
+                                        )
+                                        try:
+                                            merged = Image.alpha_composite(
+                                                bg_rot, work_rgba
+                                            )
+                                        finally:
+                                            bg_rot.close()
+                                        if owns_work:
+                                            work_rgba.close()
+                                        work_rgba = merged
+                                        owns_work = True
+                                    if is_rotated:
+                                        rot_img = rotacionar_regiao_rgba(
+                                            work_rgba, reg_rotation_deg
+                                        )
+                                        if owns_work:
+                                            work_rgba.close()
+                                        work_rgba = rot_img
+                                        owns_work = True
+                                        cx_px = x0 + box_w / 2.0
+                                        cy_px = y0 + box_h / 2.0
+                                        px0 = int(round(cx_px - work_rgba.width / 2.0))
+                                        py0 = int(round(cy_px - work_rgba.height / 2.0))
+                                    else:
+                                        px0, py0 = x0, y0
                                     _renderer._compor_regiao_rgba_em_pagina(
                                         page_rgb,
-                                        resized_rgba,
-                                        x0,
-                                        y0,
-                                        modo_escaneado=False,
+                                        work_rgba,
+                                        px0,
+                                        py0,
+                                        source_over=True,
                                     )
+                                else:
+                                    if is_rotated:
+                                        rot_img = rotacionar_regiao_rgba(
+                                            work_rgba, reg_rotation_deg
+                                        )
+                                        if owns_work:
+                                            work_rgba.close()
+                                        work_rgba = rot_img
+                                        owns_work = True
+                                        cx_px = x0 + box_w / 2.0
+                                        cy_px = y0 + box_h / 2.0
+                                        px0 = int(round(cx_px - work_rgba.width / 2.0))
+                                        py0 = int(round(cy_px - work_rgba.height / 2.0))
+                                    else:
+                                        px0, py0 = x0, y0
+                                    if camada_tinta_page is not None:
+                                        _renderer._compor_regiao_rgba_em_pagina(
+                                            camada_tinta_page,
+                                            work_rgba,
+                                            px0,
+                                            py0,
+                                            modo_escaneado=True,
+                                        )
+                                    else:
+                                        _renderer._compor_regiao_rgba_em_pagina(
+                                            page_rgb,
+                                            work_rgba,
+                                            px0,
+                                            py0,
+                                            modo_escaneado=False,
+                                        )
                             finally:
-                                if resized_rgba is not region_rgba:
-                                    resized_rgba.close()
+                                if owns_work:
+                                    work_rgba.close()
                         finally:
                             region_rgba.close()
 
@@ -1049,3 +1280,91 @@ def renderizar_lista_pdf_regioes(
         "caracteres_ausentes": sorted(ausentes_total),
         "pdf": pdf_out_str,
     }
+
+
+def calcular_escala_auto_ajuste(
+    reg: dict[str, Any],
+    box_w_300: int,
+    box_h_300: int,
+    dir_glifos: str | Path,
+    *,
+    cor_hex: str = "#141414",
+    espacamento: float = 0.85,
+    ritmo_humano: bool = False,
+    micro_variacao: float = MICRO_VARIACAO_DEFAULT,
+    usar_latex: bool = True,
+    centralizar_equacoes: bool = True,
+    seed: int | None = None,
+    figuras: dict[str, Any] | list[dict[str, Any]] | None = None,
+    pasta_imagens: str | Path | None = None,
+    min_scale: float = 0.15,
+    max_scale: float = 2.0,
+) -> tuple[float, bool]:
+    """Encontra via busca binaria a maior escala em [min_scale, max_scale] sem overflow."""
+    texto = str(reg.get("text") or "")
+    bw = max(1, int(box_w_300))
+    bh = max(1, int(box_h_300))
+    if not texto.strip():
+        return (round(float(reg.get("escala") or 0.68), 2), True)
+
+    lo = max(0.15, float(min_scale))
+    hi = max(lo, min(2.5, float(max_scale)))
+    reg_cor = str(reg.get("cor_hex") or cor_hex)
+    reg_pauta_mm = reg.get("espacamento_linha_mm")
+    reg_align = str(reg.get("align") or "left")
+    reg_bg_shape = str(reg.get("bg_shape") or "rect")
+    reg_padding_pct = float(reg.get("padding_pct") or 0.0)
+    reg_outline_px = int(reg.get("outline_px") or 0)
+    micro_norm = _normalizar_micro_variacao(micro_variacao)
+
+    preloaded = _carregar_glifos(Path(dir_glifos))
+    try:
+        def _cabe(cand_scale: float) -> bool:
+            box_meta: dict[str, Any] = {}
+            pages, _ = _renderizar_paginas_core(
+                texto=texto,
+                glifos_dir=dir_glifos,
+                pauta=False,
+                cor=reg_cor,
+                escala=cand_scale,
+                espacamento=espacamento,
+                seed=seed,
+                latex=usar_latex,
+                ritmo_humano=ritmo_humano,
+                modo_escaneado=False,
+                centralizar_equacoes=centralizar_equacoes,
+                pauta_mm=reg_pauta_mm,
+                micro_variacao=micro_norm,
+                figuras=figuras,
+                pasta_imagens=pasta_imagens,
+                _box_size=(bw, bh),
+                _box_baselines=None,
+                _box_align=reg_align,
+                _box_shape=reg_bg_shape,
+                _box_padding_pct=reg_padding_pct,
+                _box_extra_pad_px=reg_outline_px,
+                _preloaded_glyphs=preloaded,
+                _transparent_canvas=True,
+                _box_meta_out=box_meta,
+            )
+            for pg in pages:
+                with contextlib.suppress(Exception):
+                    pg.close()
+            return not bool(box_meta.get("overflow", False))
+
+        if not _cabe(lo):
+            return (round(lo, 2), False)
+        if _cabe(hi):
+            return (round(hi, 2), True)
+
+        best = lo
+        for _ in range(10):
+            mid = (lo + hi) / 2.0
+            if _cabe(mid):
+                best = mid
+                lo = mid
+            else:
+                hi = mid
+        return (round(max(0.15, min(2.5, best)), 2), True)
+    finally:
+        _fechar_cache_glifos(preloaded[1])

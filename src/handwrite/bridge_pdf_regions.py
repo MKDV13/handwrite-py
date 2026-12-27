@@ -22,6 +22,9 @@ from handwrite.bridge import (
     ajuste_ativo,
     anexar_arquivos_ao_pdf,
     base64,
+    calcular_escala_auto_ajuste,
+    exportar_paginas_cbz,
+    exportar_paginas_png,
     impor_pdf_livreto,
     inspecionar_documento_paginas,
     io,
@@ -40,6 +43,7 @@ from handwrite.bridge import (
     reject_unc_path,
     remover_pagina_pdf,
     renderizar_lista_pdf_regioes,
+    renderizar_paginas,
     renderizar_texto,
     reordenar_pagina_pdf,
     resolver_dimensoes_pagina_alvo,
@@ -1305,3 +1309,284 @@ class BridgePdfRegionsMixin:
                     "ausentes": [],
                 },
             )
+
+    def auto_fit_region_scale(
+        self,
+        payload: dict[str, Any],
+        region_id: str,
+    ) -> dict[str, Any]:
+        """Calcula a maior escala que faz o texto da regiao caber sem overflow."""
+        try:
+            params = self._parse_pdf_regions_render_payload(payload)
+            target_id = str(region_id or "").strip()
+            if not target_id:
+                raise ValueError("Informe region_id.")
+            reg = next(
+                (r for r in params["regioes"] if r["id"] == target_id), None
+            )
+            if reg is None:
+                raise KeyError(f"Regiao nao encontrada: {target_id!r}")
+
+            p_idx = int(reg["page"])
+            info = inspecionar_documento_paginas(params["documento"])
+            if p_idx < 0 or p_idx >= int(info["page_count"]):
+                raise IndexError(
+                    f"Pagina {p_idx} fora do intervalo (total: {info['page_count']})."
+                )
+            target_mm = resolver_dimensoes_pagina_alvo(
+                page_size_preset=params["page_size_preset"],
+                page_width_mm=params["page_width_mm"],
+                page_height_mm=params["page_height_mm"],
+                page_orientation=params["page_orientation"],
+            )
+            if target_mm is not None:
+                page_w_300 = mm_to_px(target_mm[0], DOCUMENT_EXPORT_DPI)
+                page_h_300 = mm_to_px(target_mm[1], DOCUMENT_EXPORT_DPI)
+            else:
+                p_meta = info["pages"][p_idx]
+                raw_adj = params["page_adjustments"].get(str(p_idx))
+                adj = normalizar_ajuste_pagina(raw_adj) if raw_adj else None
+                bw = float(p_meta["width_px_300"])
+                bh = float(p_meta["height_px_300"])
+                if adj and int(adj["rotation_deg"]) in (90, 270):
+                    bw, bh = bh, bw
+                if adj:
+                    fw = max(
+                        1e-4, 1.0 - float(adj["crop_left"]) - float(adj["crop_right"])
+                    )
+                    fh = max(
+                        1e-4, 1.0 - float(adj["crop_top"]) - float(adj["crop_bottom"])
+                    )
+                    bw *= fw
+                    bh *= fh
+                page_w_300 = max(1, int(round(bw)))
+                page_h_300 = max(1, int(round(bh)))
+
+            box_w_300 = max(1, int(round(float(reg["w"]) * page_w_300)))
+            box_h_300 = max(1, int(round(float(reg["h"]) * page_h_300)))
+
+            best_scale, fits = calcular_escala_auto_ajuste(
+                reg,
+                box_w_300,
+                box_h_300,
+                params["dir_glifos"],
+                cor_hex=params["cor_hex"],
+                espacamento=params["espacamento"],
+                ritmo_humano=params["ritmo_humano"],
+                micro_variacao=params["micro_variacao"],
+                usar_latex=params["usar_latex"],
+                centralizar_equacoes=params["centralizar_equacoes"],
+                seed=params["seed"],
+                figuras=params["figuras"],
+            )
+            return _ok(
+                {
+                    "region_id": target_id,
+                    "escala": best_scale,
+                    "fits": bool(fits),
+                }
+            )
+        except Exception as exc:
+            return _err(exc, {"region_id": region_id, "escala": None, "fits": False})
+
+    def pick_export_folder(self) -> dict[str, Any]:
+        """Abre dialogo nativo para selecionar pasta de exportacao de PNGs."""
+        try:
+            escolhido = self._open_file_dialog(
+                "folder",
+                directory=str(self._base_dir / "saida"),
+            )
+            path = _extract_single_path(escolhido)
+            return _ok({"path": path, "cancelled": path is None})
+        except Exception as exc:
+            return _err(exc, {"path": None})
+
+    def save_cbz_dialog(self, default_name: str = "quadrinho.cbz") -> dict[str, Any]:
+        """Abre dialogo nativo para salvar arquivo .cbz."""
+        try:
+            escolhido = self._open_file_dialog(
+                "save",
+                file_types=("Comic Book ZIP (*.cbz)",),
+                save_filename=str(default_name or "quadrinho.cbz"),
+                directory=str(self._base_dir / "saida"),
+            )
+            path = _extract_single_path(escolhido)
+            return _ok({"path": path, "cancelled": path is None})
+        except Exception as exc:
+            return _err(exc, {"path": None})
+
+    def _renderizar_paginas_para_exportacao_imagem(
+        self, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Renderiza todas as paginas em memoria (RGB) para exportacao PNG/CBZ."""
+        is_regions = isinstance(payload, dict) and payload.get("mode") == "pdf_regions"
+        if is_regions:
+            params = self._parse_pdf_regions_render_payload(payload)
+            export_dpi = EXPORT_QUALITY_DPI.get(
+                str(params.get("export_quality") or "lossless"), DOCUMENT_EXPORT_DPI
+            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                res = renderizar_lista_pdf_regioes(
+                    **params,
+                    dpi=export_dpi,
+                    page_index=None,
+                    saida_pdf=None,
+                    retornar_paginas=True,
+                )
+            return {
+                "pages": list(res["pages"]),
+                "overflow_ids": list(res["overflow_ids"]),
+                "ausentes": list(res["caracteres_ausentes"]),
+                "export_quality": str(params.get("export_quality") or "lossless"),
+            }
+
+        params = self._parse_render_payload(payload)
+        quality_eff = str(params.pop("export_quality", "lossless") or "lossless")
+        params.pop("max_paginas", None)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            paginas, ausentes = renderizar_paginas(**params)
+        return {
+            "pages": list(paginas),
+            "overflow_ids": [],
+            "ausentes": sorted(set(ausentes)),
+            "export_quality": quality_eff,
+        }
+
+    def export_images_folder(
+        self,
+        payload: dict[str, Any],
+        output_dir: str | None = None,
+    ) -> dict[str, Any]:
+        """Exporta todas as paginas como sequencia numerada de PNGs em uma pasta."""
+        paginas: list[Any] = []
+        try:
+            destino_str = output_dir or (
+                payload.get("output_dir") if isinstance(payload, dict) else None
+            )
+            if not destino_str:
+                if self._get_active_window() is not None:
+                    pick = self.pick_export_folder()
+                    if not pick.get("ok"):
+                        return _err(
+                            pick.get("error") or "Falha ao abrir dialogo.",
+                            {"dir": None, "files": [], "num_pages": 0},
+                        )
+                    if pick.get("cancelled") or not pick.get("path"):
+                        return {
+                            "ok": False,
+                            "cancelled": True,
+                            "error": None,
+                            "dir": None,
+                            "files": [],
+                            "num_pages": 0,
+                            "overflow_ids": [],
+                            "ausentes": [],
+                        }
+                    destino_str = str(pick["path"])
+                else:
+                    raise ValueError("Informe output_dir para exportar PNGs.")
+
+            dest_dir = Path(reject_unc_path(destino_str, "Pasta de exportacao PNG"))
+            rendered = self._renderizar_paginas_para_exportacao_imagem(payload)
+            paginas = rendered["pages"]
+            files = exportar_paginas_png(paginas, dest_dir, prefixo="pagina")
+            with self._state_lock:
+                self._session_output_dirs.add(dest_dir.resolve())
+            return _ok(
+                {
+                    "dir": str(dest_dir),
+                    "files": files,
+                    "num_pages": len(files),
+                    "overflow_ids": rendered["overflow_ids"],
+                    "ausentes": rendered["ausentes"],
+                }
+            )
+        except Exception as exc:
+            return _err(
+                exc,
+                {
+                    "dir": None,
+                    "files": [],
+                    "num_pages": 0,
+                    "overflow_ids": [],
+                    "ausentes": [],
+                },
+            )
+        finally:
+            for pg in paginas:
+                try:
+                    pg.close()
+                except Exception:
+                    pass
+
+    def export_cbz(
+        self,
+        payload: dict[str, Any],
+        output_path: str | None = None,
+    ) -> dict[str, Any]:
+        """Exporta todas as paginas como arquivo .cbz (Comic Book ZIP)."""
+        paginas: list[Any] = []
+        try:
+            destino_str = output_path or (
+                payload.get("output_path") if isinstance(payload, dict) else None
+            )
+            if not destino_str:
+                if self._get_active_window() is not None:
+                    pick = self.save_cbz_dialog("quadrinho.cbz")
+                    if not pick.get("ok"):
+                        return _err(
+                            pick.get("error") or "Falha ao abrir dialogo.",
+                            {"cbz": None, "parent_dir": None, "num_pages": 0},
+                        )
+                    if pick.get("cancelled") or not pick.get("path"):
+                        return {
+                            "ok": False,
+                            "cancelled": True,
+                            "error": None,
+                            "cbz": None,
+                            "parent_dir": None,
+                            "num_pages": 0,
+                            "overflow_ids": [],
+                            "ausentes": [],
+                        }
+                    destino_str = str(pick["path"])
+                else:
+                    raise ValueError("Informe output_path para exportar CBZ.")
+
+            dest_path = Path(reject_unc_path(destino_str, "Caminho de exportacao CBZ"))
+            rendered = self._renderizar_paginas_para_exportacao_imagem(payload)
+            paginas = rendered["pages"]
+            jpeg_q = 90 if rendered["export_quality"] == "web" else None
+            saved_cbz = exportar_paginas_cbz(
+                paginas, dest_path, jpeg_quality=jpeg_q
+            )
+            with self._state_lock:
+                self._session_output_dirs.add(saved_cbz.resolve().parent)
+            return _ok(
+                {
+                    "cbz": str(saved_cbz),
+                    "parent_dir": str(saved_cbz.resolve().parent),
+                    "num_pages": len(paginas),
+                    "overflow_ids": rendered["overflow_ids"],
+                    "ausentes": rendered["ausentes"],
+                }
+            )
+        except Exception as exc:
+            return _err(
+                exc,
+                {
+                    "cbz": None,
+                    "parent_dir": None,
+                    "num_pages": 0,
+                    "overflow_ids": [],
+                    "ausentes": [],
+                },
+            )
+        finally:
+            for pg in paginas:
+                try:
+                    pg.close()
+                except Exception:
+                    pass

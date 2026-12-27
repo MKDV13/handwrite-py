@@ -31,6 +31,7 @@ function normalizeHex(raw) {
 const REGION_ALIGNS = new Set(["left", "center", "right"]);
 const REGION_VALIGNS = new Set(["top", "middle", "bottom"]);
 const REGION_BG_FILLS = new Set(["transparent", "white"]);
+const REGION_BG_SHAPES = new Set(["rect", "rounded", "ellipse"]);
 
 function normalizeRegionFromBackend(raw, fallbackId = "r_1") {
   const id = String(raw?.id || fallbackId).trim() || fallbackId;
@@ -54,6 +55,11 @@ function normalizeRegionFromBackend(raw, fallbackId = "r_1") {
   const alignRaw = String(raw?.align || "left").trim().toLowerCase();
   const valignRaw = String(raw?.valign || "top").trim().toLowerCase();
   const bgFillRaw = String(raw?.bg_fill || "transparent").trim().toLowerCase();
+  const bgShapeRaw = String(raw?.bg_shape || "rect").trim().toLowerCase();
+  const paddingPct = clamp(Number.parseFloat(raw?.padding_pct ?? 0) || 0, 0, 25);
+  const rotationDeg = clamp(Number.parseFloat(raw?.rotation_deg ?? 0) || 0, -180, 180);
+  const outlinePx = Math.round(clamp(Number.parseFloat(raw?.outline_px ?? 0) || 0, 0, 12));
+  const outlineColor = normalizeHex(raw?.outline_color) || "#FFFFFF";
 
   return {
     id,
@@ -73,6 +79,11 @@ function normalizeRegionFromBackend(raw, fallbackId = "r_1") {
     align: REGION_ALIGNS.has(alignRaw) ? alignRaw : "left",
     valign: REGION_VALIGNS.has(valignRaw) ? valignRaw : "top",
     bg_fill: REGION_BG_FILLS.has(bgFillRaw) ? bgFillRaw : "transparent",
+    bg_shape: REGION_BG_SHAPES.has(bgShapeRaw) ? bgShapeRaw : "rect",
+    padding_pct: Math.round(paddingPct * 100) / 100,
+    rotation_deg: Math.round(rotationDeg * 100) / 100,
+    outline_px: outlinePx,
+    outline_color: outlineColor,
   };
 }
 
@@ -90,6 +101,7 @@ function isEditableFocused() {
 
 export function createPdfRegionsEditor({
   elements,
+  builtinRegionPresets = [],
   api,
   preview,
   showToast,
@@ -146,6 +158,16 @@ export function createPdfRegionsEditor({
     despeckleChkEl,
     adjApplyAllBtn,
     adjResetBtn,
+    autoFitBtn,
+    presetSelectEl,
+    applyPresetBtn,
+    savePresetBtn,
+    deletePresetBtn,
+    bgShapeSelectEl,
+    paddingInputEl,
+    rotationInputEl,
+    outlinePxInputEl,
+    outlineColorInputEl,
   } = elements;
 
   const DEFAULT_PAGE_ADJ = {
@@ -166,6 +188,7 @@ export function createPdfRegionsEditor({
   let currentPage = 0;
   let lastPageMetrics = null;
   let regions = [];
+  let customPresets = [];
   let pageAdjustments = {};
   let thumbsSeq = 0;
   let lastThumbs = [];
@@ -603,6 +626,22 @@ export function createPdfRegionsEditor({
     if (bgFillSelectEl) {
       bgFillSelectEl.value = reg.bg_fill || "transparent";
     }
+    if (bgShapeSelectEl) {
+      bgShapeSelectEl.value = reg.bg_shape || "rect";
+    }
+    if (paddingInputEl && (forceSyncInputs || document.activeElement !== paddingInputEl)) {
+      paddingInputEl.value = String(reg.padding_pct ?? 0);
+    }
+    if (rotationInputEl && (forceSyncInputs || document.activeElement !== rotationInputEl)) {
+      rotationInputEl.value = String(reg.rotation_deg ?? 0);
+    }
+    if (outlinePxInputEl && (forceSyncInputs || document.activeElement !== outlinePxInputEl)) {
+      outlinePxInputEl.value = String(reg.outline_px ?? 0);
+    }
+    if (outlineColorInputEl && (forceSyncInputs || document.activeElement !== outlineColorInputEl)) {
+      outlineColorInputEl.value = (reg.outline_color || "#FFFFFF").toLowerCase();
+    }
+    renderPresetOptions();
     if (textInputEl && (forceSyncInputs || document.activeElement !== textInputEl)) {
       textInputEl.value = reg.text;
     }
@@ -693,6 +732,13 @@ export function createPdfRegionsEditor({
       box.style.top = `${reg.y * 100}%`;
       box.style.width = `${reg.w * 100}%`;
       box.style.height = `${reg.h * 100}%`;
+      if (reg.bg_shape === "ellipse") box.classList.add("is-shape-ellipse");
+      if (reg.bg_shape === "rounded") box.classList.add("is-shape-rounded");
+      const rotDeg = Number(reg.rotation_deg) || 0;
+      if (Math.abs(rotDeg) >= 0.01) {
+        box.style.transform = `rotate(${rotDeg}deg)`;
+        box.style.transformOrigin = "center center";
+      }
 
       const lbl = document.createElement("span");
       lbl.className = "region-box-label";
@@ -1650,9 +1696,41 @@ export function createPdfRegionsEditor({
     schedulePreviewRender();
   }
 
+  function getAllPresets() {
+    return [
+      ...(Array.isArray(builtinRegionPresets) ? builtinRegionPresets : []),
+      ...customPresets,
+    ];
+  }
+
+  function renderPresetOptions() {
+    if (!presetSelectEl) return;
+    const prevVal = presetSelectEl.value;
+    const frag = document.createDocumentFragment();
+    const emptyOpt = document.createElement("option");
+    emptyOpt.value = "";
+    emptyOpt.textContent = t("comics.presetPlaceholder");
+    frag.appendChild(emptyOpt);
+    for (const preset of getAllPresets()) {
+      const opt = document.createElement("option");
+      opt.value = preset.id;
+      opt.textContent = preset.builtin ? `★ ${preset.name}` : preset.name;
+      frag.appendChild(opt);
+    }
+    presetSelectEl.replaceChildren(frag);
+    if (prevVal && getAllPresets().some((p) => p.id === prevVal)) {
+      presetSelectEl.value = prevVal;
+    }
+    if (deletePresetBtn) {
+      const sel = getAllPresets().find((p) => p.id === presetSelectEl.value);
+      deletePresetBtn.disabled = !sel || Boolean(sel.builtin);
+    }
+  }
+
   function getProjectData() {
     return {
       regions: regions.map((r) => ({ ...r })),
+      region_presets: customPresets.map((p) => ({ ...p })),
       page_adjustments: { ...pageAdjustments },
       pdf_document: docInfo
         ? {
@@ -1673,6 +1751,16 @@ export function createPdfRegionsEditor({
 
     const rawRegions = Array.isArray(projectState?.regions) ? projectState.regions : [];
     regions = rawRegions.map((r, idx) => normalizeRegionFromBackend(r, `r_${idx + 1}`));
+    customPresets = Array.isArray(projectState?.region_presets)
+      ? projectState.region_presets
+          .filter((p) => p && typeof p === "object")
+          .map((p, idx) => ({
+            ...p,
+            id: String(p.id || `p_${idx + 1}`),
+            name: String(p.name || p.id || `Preset ${idx + 1}`).slice(0, 60),
+            builtin: false,
+          }))
+      : [];
     pageAdjustments = normalizeAdjMap(projectState?.page_adjustments);
     lastThumbs = [];
     nextRegionSeq = 1;
@@ -1941,6 +2029,175 @@ export function createPdfRegionsEditor({
     reg.bg_fill = REGION_BG_FILLS.has(next) ? next : "transparent";
     onChange?.();
     schedulePreviewRender();
+  });
+
+  bgShapeSelectEl?.addEventListener("change", () => {
+    const reg = getSelectedRegion();
+    if (!reg) return;
+    const next = String(bgShapeSelectEl.value || "rect").toLowerCase();
+    reg.bg_shape = REGION_BG_SHAPES.has(next) ? next : "rect";
+    onChange?.();
+    renderOverlayBoxes();
+    schedulePreviewRender();
+  });
+
+  paddingInputEl?.addEventListener("change", () => {
+    const reg = getSelectedRegion();
+    if (!reg) return;
+    const val = clamp(Number.parseFloat(paddingInputEl.value) || 0, 0, 25);
+    paddingInputEl.value = String(val);
+    reg.padding_pct = Math.round(val * 100) / 100;
+    onChange?.();
+    schedulePreviewRender();
+  });
+
+  rotationInputEl?.addEventListener("change", () => {
+    const reg = getSelectedRegion();
+    if (!reg) return;
+    const val = clamp(Number.parseFloat(rotationInputEl.value) || 0, -180, 180);
+    rotationInputEl.value = String(val);
+    reg.rotation_deg = Math.round(val * 100) / 100;
+    onChange?.();
+    renderOverlayBoxes();
+    schedulePreviewRender();
+  });
+
+  outlinePxInputEl?.addEventListener("change", () => {
+    const reg = getSelectedRegion();
+    if (!reg) return;
+    const val = Math.round(clamp(Number.parseFloat(outlinePxInputEl.value) || 0, 0, 12));
+    outlinePxInputEl.value = String(val);
+    reg.outline_px = val;
+    onChange?.();
+    schedulePreviewRender();
+  });
+
+  outlineColorInputEl?.addEventListener("change", () => {
+    const reg = getSelectedRegion();
+    if (!reg) return;
+    const norm = normalizeHex(outlineColorInputEl.value) || "#FFFFFF";
+    reg.outline_color = norm;
+    onChange?.();
+    schedulePreviewRender();
+  });
+
+  presetSelectEl?.addEventListener("change", () => {
+    if (!deletePresetBtn) return;
+    const sel = getAllPresets().find((p) => p.id === presetSelectEl.value);
+    deletePresetBtn.disabled = !sel || Boolean(sel.builtin);
+  });
+
+  applyPresetBtn?.addEventListener("click", () => {
+    const reg = getSelectedRegion();
+    if (!reg || !presetSelectEl?.value) return;
+    const preset = getAllPresets().find((p) => p.id === presetSelectEl.value);
+    if (!preset) return;
+    if (preset.cor_hex !== undefined) reg.cor_hex = preset.cor_hex || null;
+    if (preset.escala !== undefined) reg.escala = preset.escala;
+    if (preset.espacamento_linha_mm !== undefined) {
+      reg.espacamento_linha_mm = preset.espacamento_linha_mm;
+    }
+    if (preset.align) reg.align = REGION_ALIGNS.has(preset.align) ? preset.align : "left";
+    if (preset.valign) reg.valign = REGION_VALIGNS.has(preset.valign) ? preset.valign : "top";
+    if (preset.bg_fill) reg.bg_fill = REGION_BG_FILLS.has(preset.bg_fill) ? preset.bg_fill : "transparent";
+    if (preset.bg_shape) reg.bg_shape = REGION_BG_SHAPES.has(preset.bg_shape) ? preset.bg_shape : "rect";
+    if (preset.padding_pct !== undefined) reg.padding_pct = clamp(Number(preset.padding_pct) || 0, 0, 25);
+    if (preset.rotation_deg !== undefined) reg.rotation_deg = clamp(Number(preset.rotation_deg) || 0, -180, 180);
+    if (preset.outline_px !== undefined) reg.outline_px = Math.round(clamp(Number(preset.outline_px) || 0, 0, 12));
+    if (preset.outline_color) reg.outline_color = normalizeHex(preset.outline_color) || "#FFFFFF";
+    onChange?.();
+    renderDetailCard({ forceSyncInputs: true });
+    renderOverlayBoxes();
+    schedulePreviewRender();
+    showToast(t("comics.presetAppliedToast", { name: preset.name }), "success");
+  });
+
+  savePresetBtn?.addEventListener("click", () => {
+    const reg = getSelectedRegion();
+    if (!reg) return;
+    const rawName = window.prompt(t("comics.presetPrompt"), reg.label || "");
+    if (rawName === null) return;
+    const name = rawName.trim().slice(0, 60);
+    if (!name) return;
+    const slug =
+      name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 32) || "preset";
+    const id = `c_${slug}_${Date.now().toString(36).slice(-4)}`;
+    customPresets.push({
+      id,
+      name,
+      builtin: false,
+      cor_hex: reg.cor_hex,
+      escala: reg.escala,
+      espacamento_linha_mm: reg.espacamento_linha_mm,
+      align: reg.align,
+      valign: reg.valign,
+      bg_fill: reg.bg_fill,
+      bg_shape: reg.bg_shape,
+      padding_pct: reg.padding_pct,
+      rotation_deg: reg.rotation_deg,
+      outline_px: reg.outline_px,
+      outline_color: reg.outline_color,
+    });
+    onChange?.();
+    renderPresetOptions();
+    if (presetSelectEl) presetSelectEl.value = id;
+    if (deletePresetBtn) deletePresetBtn.disabled = false;
+    showToast(t("comics.presetSavedToast", { name }), "success");
+  });
+
+  deletePresetBtn?.addEventListener("click", () => {
+    const pid = presetSelectEl?.value;
+    if (!pid) return;
+    const idx = customPresets.findIndex((p) => p.id === pid);
+    if (idx < 0) return;
+    customPresets.splice(idx, 1);
+    onChange?.();
+    renderPresetOptions();
+    showToast(t("comics.presetDeletedToast"), "info");
+  });
+
+  autoFitBtn?.addEventListener("click", async () => {
+    const reg = getSelectedRegion();
+    const a = api();
+    if (!reg || !docInfo || !a || typeof a.auto_fit_region_scale !== "function") return;
+    if (!reg.text.trim()) {
+      showToast(t("comics.autoFitNeedTextToast"), "warning");
+      return;
+    }
+    autoFitBtn.disabled = true;
+    try {
+      const settings = getRenderSettings?.() || {};
+      const payload = {
+        ...settings,
+        mode: "pdf_regions",
+        regions,
+        page_adjustments: pageAdjustments,
+        pdf_document: docInfo,
+      };
+      const res = await a.auto_fit_region_scale(payload, reg.id);
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      reg.escala = Number(res.escala);
+      onChange?.();
+      renderDetailCard({ forceSyncInputs: true });
+      await renderCurrentPagePreview({ forceFit: false });
+      showToast(
+        res.fits
+          ? t("comics.autoFitDoneToast", { scale: Number(res.escala).toFixed(2) })
+          : t("comics.autoFitTooLongToast", { scale: Number(res.escala).toFixed(2) }),
+        res.fits ? "success" : "warning"
+      );
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    } finally {
+      autoFitBtn.disabled = false;
+    }
   });
 
   textInputEl?.addEventListener("input", () => {

@@ -1106,15 +1106,22 @@ def _quebrar_paragrafo_tokens(
     default_rgb: tuple[int, int, int],
     recuo: list[RenderItem] | tuple[RenderItem, ...] = (),
     tab_w: float | None = None,
+    line_width_fn: Any | None = None,
+    line_index_offset: int = 0,
 ) -> list[list[RenderItem]]:
     """Quebra um paragrafo de RenderItems em linhas preservando cor, modo e blocos."""
     if not paragrafo:
         return [[]]
 
+    def _largura_linha(idx_local: int) -> float:
+        if line_width_fn is None:
+            return max_width
+        return max(24.0, float(line_width_fn(line_index_offset + idx_local)))
+
     tab_eff = (4.0 * space_w) if tab_w is None else tab_w
     recuo_limitado: list[RenderItem] = []
     recuo_w = 0.0
-    max_recuo_w = max_width * 0.5
+    max_recuo_w = _largura_linha(0) * 0.5
     for t in recuo:
         tw = tab_eff if isinstance(t, RenderToken) and t.char == "\t" else space_w
         if recuo_w + tw <= max_recuo_w:
@@ -1140,7 +1147,7 @@ def _quebrar_paragrafo_tokens(
     largura_atual = 0.0
 
     for idx, palavra in enumerate(palavras):
-        limite = max_width - (recuo_w if not linhas else 0.0)
+        limite = _largura_linha(len(linhas)) - (recuo_w if not linhas else 0.0)
         largura_palavra = sum(
             _estimar_largura_token(
                 tok, cache, escala, space_w, fallback_w, base_tracking
@@ -1164,7 +1171,7 @@ def _quebrar_paragrafo_tokens(
             linhas.append(linha_atual)
             linha_atual = []
             largura_atual = 0.0
-            limite = max_width
+            limite = _largura_linha(len(linhas))
 
         if largura_palavra <= limite:
             linha_atual = list(palavra)
@@ -1174,7 +1181,7 @@ def _quebrar_paragrafo_tokens(
                 cw = _estimar_largura_token(
                     tok, cache, escala, space_w, fallback_w, base_tracking
                 )
-                limite_char = max_width - (recuo_w if not linhas else 0.0)
+                limite_char = _largura_linha(len(linhas)) - (recuo_w if not linhas else 0.0)
                 if linha_atual and (largura_atual + cw > limite_char):
                     linhas.append(linha_atual)
                     linha_atual = [tok]

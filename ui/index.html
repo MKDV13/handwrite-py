@@ -337,9 +337,17 @@
                       data-i18n-aria-label="regions.labelAria"
                     />
                     <div class="region-detail-actions">
+                      <button id="btn-autofit-region" class="btn btn-sm" type="button" title="Ajustar escala automaticamente para caber na caixa" data-i18n-title="comics.autoFitTitle" data-i18n="comics.autoFit">Auto-ajustar</button>
                       <button id="btn-duplicate-region" class="btn btn-sm" type="button" title="Duplicar região" data-i18n-title="regions.duplicateTitle" data-i18n="regions.duplicate">Duplicar</button>
                       <button id="btn-delete-region" class="btn btn-sm btn-danger-ghost" type="button" title="Excluir região" data-i18n-title="regions.deleteTitle" data-i18n="regions.delete">Excluir</button>
                     </div>
+                  </div>
+
+                  <div class="region-preset-row">
+                    <select id="region-preset-select" class="select region-preset-select" aria-label="Preset de estilo" data-i18n-aria-label="comics.presetAria"></select>
+                    <button id="btn-apply-region-preset" class="btn btn-sm" type="button" data-i18n="comics.applyPreset">Aplicar</button>
+                    <button id="btn-save-region-preset" class="btn btn-sm" type="button" title="Salvar estilo atual como preset" data-i18n-title="comics.savePresetTitle" data-i18n="comics.savePreset">Salvar</button>
+                    <button id="btn-delete-region-preset" class="btn btn-sm btn-danger-ghost" type="button" title="Excluir preset personalizado" data-i18n-title="comics.deletePresetTitle">×</button>
                   </div>
 
                   <div class="region-overrides-row">
@@ -408,6 +416,40 @@
                       </select>
                     </label>
                   </div>
+
+                  <details id="region-comic-style-panel" class="region-comic-style-panel">
+                    <summary class="region-comic-style-summary" data-i18n="comics.styleSummary">Balão, Rotação &amp; Contorno</summary>
+                    <div class="region-comic-style-body">
+                      <div class="region-overrides-row">
+                        <label class="region-override-field">
+                          <span data-i18n="comics.bgShapeLabel">Forma</span>
+                          <select id="region-bg-shape-select" class="select region-override-select">
+                            <option value="rect" data-i18n="comics.shapeRect">Retângulo</option>
+                            <option value="rounded" data-i18n="comics.shapeRounded">Arredondado</option>
+                            <option value="ellipse" data-i18n="comics.shapeEllipse">Oval / Balão</option>
+                          </select>
+                        </label>
+                        <label class="region-override-field">
+                          <span data-i18n="comics.paddingLabel">Padding (%)</span>
+                          <input id="region-padding-input" class="input region-override-input" type="number" min="0" max="25" step="1" value="0" />
+                        </label>
+                        <label class="region-override-field">
+                          <span data-i18n="comics.rotationLabel">Ângulo (°)</span>
+                          <input id="region-rotation-input" class="input region-override-input" type="number" min="-180" max="180" step="1" value="0" />
+                        </label>
+                      </div>
+                      <div class="region-overrides-row">
+                        <label class="region-override-field">
+                          <span data-i18n="comics.outlinePxLabel">Halo (px)</span>
+                          <input id="region-outline-px-input" class="input region-override-input" type="number" min="0" max="12" step="1" value="0" />
+                        </label>
+                        <label class="region-override-field">
+                          <span data-i18n="comics.outlineColorLabel">Cor halo</span>
+                          <input id="region-outline-color-input" class="input region-color-picker" type="color" value="#FFFFFF" />
+                        </label>
+                      </div>
+                    </div>
+                  </details>
 
                   <div id="region-overflow-alert" class="region-overflow-alert is-hidden" data-i18n="regions.overflowAlert">
                     O conteúdo excede a altura desta caixa. Aumente a região ou reduza a escala.
@@ -519,6 +561,14 @@
                       <input id="chk-booklet-fold-guide" type="checkbox" checked />
                       <span data-i18n="booklet.foldGuide">Marcas sutis de dobra</span>
                     </label>
+                  </div>
+                </div>
+
+                <div class="control-block export-extras-block">
+                  <span class="control-label" data-i18n="comics.exportFormatsLabel">Outros formatos</span>
+                  <div class="export-extras-row">
+                    <button id="btn-export-pngs" class="btn btn-sm" type="button" data-i18n="comics.exportPngs">Exportar PNGs</button>
+                    <button id="btn-export-cbz" class="btn btn-sm" type="button" data-i18n="comics.exportCbz">Exportar CBZ</button>
                   </div>
                 </div>
 
@@ -1003,7 +1053,7 @@
                     <div class="settings-row-info">
                       <span class="settings-row-title" data-i18n="settings.updatesTitle">Atualizações</span>
                       <span class="settings-row-desc">
-                        <span id="settings-app-version">v1.4.1</span>
+                        <span id="settings-app-version">v1.4.2</span>
                         <span id="settings-update-status" class="update-status-inline"></span>
                       </span>
                       <div id="settings-update-progress-wrap" class="is-hidden" style="margin-top: 8px; max-width: 340px;">

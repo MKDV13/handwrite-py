@@ -593,6 +593,9 @@ def _renderizar_paginas_core(
     _box_size: tuple[int, int] | None = None,
     _box_baselines: list[float] | None = None,
     _box_align: str = "left",
+    _box_shape: str = "rect",
+    _box_padding_pct: float = 0.0,
+    _box_extra_pad_px: int = 0,
     _preloaded_glyphs: tuple[
         dict[str, Any], dict[str, list[tuple[dict[str, Any], Image.Image]]]
     ]
@@ -655,6 +658,9 @@ def _renderizar_paginas_core(
             _box_size=_box_size,
             _box_baselines=_box_baselines,
             _box_align=_box_align,
+            _box_shape=_box_shape,
+            _box_padding_pct=_box_padding_pct,
+            _box_extra_pad_px=_box_extra_pad_px,
             _transparent_canvas=_transparent_canvas,
             _box_meta_out=_box_meta_out,
             _recursos=recursos,
@@ -705,6 +711,9 @@ def _renderizar_paginas_core_impl(
     _box_size: tuple[int, int] | None,
     _box_baselines: list[float] | None,
     _box_align: str,
+    _box_shape: str,
+    _box_padding_pct: float,
+    _box_extra_pad_px: int,
     _transparent_canvas: bool,
     _box_meta_out: dict[str, Any] | None,
     _recursos: dict[str, Any],
@@ -748,9 +757,21 @@ def _renderizar_paginas_core_impl(
                 if step_med_box >= 16.0:
                     line_height_px = step_med_box
 
-        pad_x = min(14.0, can_w * 0.04)
-        pad_top = min(8.0, can_h * 0.04)
-        pad_bottom = min(6.0, can_h * 0.03)
+        pad_pct = max(0.0, min(25.0, float(_box_padding_pct or 0.0)))
+        extra_pad = max(0, int(_box_extra_pad_px or 0))
+        base_pad_x = max(min(14.0, can_w * 0.04), can_w * (pad_pct / 100.0)) + float(extra_pad)
+        base_pad_top = max(min(8.0, can_h * 0.04), can_h * (pad_pct / 100.0)) + float(extra_pad)
+        base_pad_bottom = max(min(6.0, can_h * 0.03), can_h * (pad_pct / 100.0)) + float(extra_pad)
+        max_pad_x = max(0.0, (float(can_w) - 24.0) / 2.0)
+        pad_x = min(base_pad_x, max_pad_x)
+        max_pad_v = max(0.0, float(can_h) - 18.0)
+        if base_pad_top + base_pad_bottom > max_pad_v:
+            scale_v = max_pad_v / max(1e-6, base_pad_top + base_pad_bottom)
+            pad_top = base_pad_top * scale_v
+            pad_bottom = base_pad_bottom * scale_v
+        else:
+            pad_top = base_pad_top
+            pad_bottom = base_pad_bottom
         margin_left_x = pad_x
         usable_w = max(24.0, float(can_w) - 2.0 * pad_x)
         margin_top_px = pad_top
@@ -901,6 +922,33 @@ def _renderizar_paginas_core_impl(
     figuras_map = _normalizar_mapa_figuras(figuras)
     pasta_imagens_eff = Path(pasta_imagens) if pasta_imagens is not None else None
 
+    ellipse_line_width_fn: Any | None = None
+    if box_mode and str(_box_shape or "rect").strip().lower() == "ellipse":
+        from handwrite.comics import calcular_largura_linha_elipse
+
+        total_lines_cap = max(
+            1,
+            int(
+                math.floor(
+                    max(line_height_px, float(can_h) - margin_top_px - margin_bottom_px)
+                    / max(1.0, line_height_px)
+                )
+            ),
+        )
+
+        def _ellipse_w_fn(idx_line: int) -> float:
+            return calcular_largura_linha_elipse(
+                idx_line,
+                total_lines_cap,
+                usable_w,
+                can_h,
+                line_height_px,
+                margin_top_px,
+                margin_bottom_px,
+            )
+
+        ellipse_line_width_fn = _ellipse_w_fn
+
     blocos_doc = _preparar_blocos_documento(texto, cor, segmentos, latex=latex)
     linhas_render: list[tuple[str, Any]] = []
     for kind_bloco, payload_bloco in blocos_doc:
@@ -940,6 +988,8 @@ def _renderizar_paginas_core_impl(
             default_rgb,
             recuo=recuo_tokens,
             tab_w=recuo_tab_px,
+            line_width_fn=ellipse_line_width_fn,
+            line_index_offset=len(linhas_render),
         ):
             linhas_render.append(("equation" if eh_bloco else "text", linha_quebrada))
 

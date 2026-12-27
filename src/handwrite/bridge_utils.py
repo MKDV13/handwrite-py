@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from handwrite.bridge import (
     Any,
+    BUILTIN_REGION_PRESETS,
     DEFAULT_PROJECT_STATE,
     OPEN_IN_OS_SAFE_EXTS,
     PAGE_SIZE_PRESETS,
@@ -373,6 +374,9 @@ class BridgeUtilsMixin:
                     ],
                     "page_size_presets": [
                         {"id": k, **v} for k, v in PAGE_SIZE_PRESETS.items()
+                    ],
+                    "builtin_region_presets": [
+                        dict(p) for p in BUILTIN_REGION_PRESETS
                     ],
                     "defaults": dict(DEFAULT_PROJECT_STATE),
                 }

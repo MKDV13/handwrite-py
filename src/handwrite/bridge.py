@@ -48,6 +48,13 @@ from handwrite.artbook import (
     normalizar_config_booklet,  # noqa: F401
     normalizar_mapa_ajustes_paginas,  # noqa: F401
 )
+from handwrite.comics import (
+    BUILTIN_REGION_PRESETS,  # noqa: F401
+    REGION_BG_SHAPES,  # noqa: F401
+    exportar_paginas_cbz,  # noqa: F401
+    exportar_paginas_png,  # noqa: F401
+    normalizar_presets_regioes,  # noqa: F401
+)
 
 from handwrite.extractor import (
     _ler_imagem_bgr,
@@ -125,6 +132,7 @@ from handwrite.renderer import (
     renderizar_paginas,
     renderizar_texto,  # noqa: F401
 )
+from handwrite.renderer_pdf_regions import calcular_escala_auto_ajuste  # noqa: F401
 from handwrite.sheets import build_layout_for_sheet_type, gerar_folha
 
 PREVIEW_MAX_WIDTH_PX = 1100

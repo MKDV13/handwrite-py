@@ -15,6 +15,17 @@ from handwrite.artbook import (
     normalizar_config_booklet,
     normalizar_mapa_ajustes_paginas,
 )
+from handwrite.comics import (
+    DEFAULT_OUTLINE_COLOR,
+    REGION_BG_SHAPES,
+    REGION_OUTLINE_MAX,
+    REGION_OUTLINE_MIN,
+    REGION_PADDING_MAX,
+    REGION_PADDING_MIN,
+    REGION_ROTATION_MAX,
+    REGION_ROTATION_MIN,
+    normalizar_presets_regioes,
+)
 from handwrite.markup import (
     FIGURE_MAX_BYTES,
     MAX_PROJECT_FIGURES,
@@ -71,6 +82,7 @@ DEFAULT_PROJECT_STATE: dict[str, Any] = {
     "figures": [],
     "mode": "continuous",
     "regions": [],
+    "region_presets": [],
     "pdf_document": None,
 }
 
@@ -909,6 +921,62 @@ def normalizar_regiao(
             f"Preenchimento de fundo de regiao invalido: {bg_fill_raw!r}. Use: {', '.join(REGION_BG_FILLS)}."
         )
 
+    bg_shape_raw = raw.get("bg_shape", "rect")
+    bg_shape = (
+        str(bg_shape_raw).strip().lower()
+        if bg_shape_raw is not None and str(bg_shape_raw).strip()
+        else "rect"
+    )
+    if bg_shape not in REGION_BG_SHAPES:
+        raise ValueError(
+            f"Forma de fundo de regiao invalida: {bg_shape_raw!r}. Use: {', '.join(REGION_BG_SHAPES)}."
+        )
+
+    pad_raw = raw.get("padding_pct", 0.0)
+    if pad_raw is None or (isinstance(pad_raw, str) and pad_raw.strip() == ""):
+        padding_pct = 0.0
+    else:
+        padding_pct = round(
+            max(
+                REGION_PADDING_MIN,
+                min(REGION_PADDING_MAX, _parse_finite_float_strict(pad_raw, "padding_pct")),
+            ),
+            2,
+        )
+
+    rot_raw = raw.get("rotation_deg", 0.0)
+    if rot_raw is None or (isinstance(rot_raw, str) and rot_raw.strip() == ""):
+        rotation_deg = 0.0
+    else:
+        rotation_deg = round(
+            max(
+                REGION_ROTATION_MIN,
+                min(
+                    REGION_ROTATION_MAX,
+                    _parse_finite_float_strict(rot_raw, "rotation_deg"),
+                ),
+            ),
+            2,
+        )
+
+    outline_raw = raw.get("outline_px", 0)
+    if outline_raw is None or (
+        isinstance(outline_raw, str) and outline_raw.strip() == ""
+    ):
+        outline_px = 0
+    else:
+        if isinstance(outline_raw, bool):
+            raise ValueError("Campo 'outline_px' invalido.")
+        outline_num = _parse_finite_float_strict(outline_raw, "outline_px")
+        outline_px = max(
+            REGION_OUTLINE_MIN,
+            min(REGION_OUTLINE_MAX, int(round(outline_num))),
+        )
+
+    outline_color = (
+        _normalizar_cor_regiao(raw.get("outline_color")) or DEFAULT_OUTLINE_COLOR
+    )
+
     return {
         "id": reg_id,
         "label": label,
@@ -924,6 +992,11 @@ def normalizar_regiao(
         "align": align,
         "valign": valign,
         "bg_fill": bg_fill,
+        "bg_shape": bg_shape,
+        "padding_pct": padding_pct,
+        "rotation_deg": rotation_deg,
+        "outline_px": outline_px,
+        "outline_color": outline_color,
     }
 
 
@@ -1188,6 +1261,7 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
         "figures": _normalizar_figuras(state.get("figures")),
         "mode": mode,
         "regions": normalizar_regioes(state.get("regions")),
+        "region_presets": normalizar_presets_regioes(state.get("region_presets")),
         "pdf_document": _normalizar_pdf_document(state.get("pdf_document")),
     }
 

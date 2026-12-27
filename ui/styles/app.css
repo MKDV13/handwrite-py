@@ -2520,3 +2520,64 @@ input[type="range"].range {
   background: #b45309;
 }
 
+/* Lote C: Estudio de Quadrinhos */
+.region-preset-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.region-preset-select {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  font-size: 12px;
+}
+
+.region-comic-style-panel {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-alt, rgba(128, 128, 128, 0.04));
+  overflow: hidden;
+}
+
+.region-comic-style-summary {
+  cursor: pointer;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  user-select: none;
+}
+
+.region-comic-style-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px 8px;
+}
+
+.region-color-picker {
+  height: 28px;
+  padding: 2px;
+  cursor: pointer;
+}
+
+.region-box.is-shape-ellipse {
+  border-radius: 50%;
+}
+
+.region-box.is-shape-rounded {
+  border-radius: 14px;
+}
+
+.export-extras-row {
+  display: flex;
+  gap: 6px;
+}
+
+.export-extras-row .btn {
+  flex: 1;
+}
+
+

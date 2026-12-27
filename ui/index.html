@@ -224,8 +224,15 @@
               <!-- PDF Regions Editor Pane (hidden in continuous mode) -->
               <div id="regions-editor-pane" class="regions-editor-pane is-hidden">
                 <div class="regions-doc-bar">
-                  <button id="btn-load-pdf-doc" class="btn btn-sm btn-primary" type="button" data-i18n="regions.loadDoc">Carregar PDF / Imagem</button>
+                  <button id="btn-load-pdf-doc" class="btn btn-sm btn-primary" type="button" data-i18n="regions.loadDoc" data-i18n-title="regions.loadDocTitle" title="Carregar um ou mais PDFs / imagens (artbook ou quadrinho)">Carregar PDF / Imagem</button>
+                  <button id="btn-append-pdf-pages" class="btn btn-sm is-hidden" type="button" data-i18n="regions.appendPages" data-i18n-title="regions.appendPagesTitle" title="Adicionar mais PDFs ou imagens ao final do documento">+ Páginas</button>
                   <span id="pdf-doc-name" class="paper-filename" data-i18n="regions.noDoc">Nenhuma lista carregada</span>
+                </div>
+
+                <div id="regions-page-ops" class="regions-page-ops is-hidden">
+                  <button id="btn-page-move-prev" class="btn btn-sm" type="button" data-i18n="regions.movePagePrev">← Mover</button>
+                  <button id="btn-page-move-next" class="btn btn-sm" type="button" data-i18n="regions.movePageNext">Mover →</button>
+                  <button id="btn-page-delete" class="btn btn-sm btn-danger-ghost" type="button" data-i18n="regions.deletePage" data-i18n-title="regions.deletePageTitle" title="Remover a página atual do documento">Remover pág.</button>
                 </div>
 
                 <div class="regions-list-header">
@@ -296,6 +303,32 @@
                     </label>
                   </div>
 
+                  <div class="region-overrides-row">
+                    <label class="region-override-field">
+                      <span data-i18n="regions.alignLabel">Alinhar</span>
+                      <select id="region-align-select" class="select region-override-select">
+                        <option value="left" data-i18n="regions.alignLeft">Esquerda</option>
+                        <option value="center" data-i18n="regions.alignCenter">Centro</option>
+                        <option value="right" data-i18n="regions.alignRight">Direita</option>
+                      </select>
+                    </label>
+                    <label class="region-override-field">
+                      <span data-i18n="regions.valignLabel">Vertical</span>
+                      <select id="region-valign-select" class="select region-override-select">
+                        <option value="top" data-i18n="regions.valignTop">Topo</option>
+                        <option value="middle" data-i18n="regions.valignMiddle">Meio</option>
+                        <option value="bottom" data-i18n="regions.valignBottom">Base</option>
+                      </select>
+                    </label>
+                    <label class="region-override-field">
+                      <span data-i18n="regions.bgFillLabel">Fundo</span>
+                      <select id="region-bg-fill-select" class="select region-override-select">
+                        <option value="transparent" data-i18n="regions.bgTransparent">Transparente</option>
+                        <option value="white" data-i18n="regions.bgWhite">Branco (balão)</option>
+                      </select>
+                    </label>
+                  </div>
+
                   <div id="region-overflow-alert" class="region-overflow-alert is-hidden" data-i18n="regions.overflowAlert">
                     O conteúdo excede a altura desta caixa. Aumente a região ou reduza a escala.
                   </div>
@@ -325,6 +358,42 @@
                     <button id="btn-pick-paper" class="btn btn-sm" type="button" data-i18n="write.pickPaper">Escolher folha...</button>
                     <span id="paper-custom-name" class="paper-filename"></span>
                   </div>
+                </div>
+
+                <div class="control-block page-size-block">
+                  <label class="control-label" for="select-page-size-preset" data-i18n="pageSize.label">Tamanho da página</label>
+                  <select id="select-page-size-preset" class="select">
+                    <option value="original" data-i18n="pageSize.presetOriginal">Original do arquivo</option>
+                    <option value="a4" data-i18n="pageSize.presetA4">A4 (21,0 × 29,7 cm)</option>
+                    <option value="a5" data-i18n="pageSize.presetA5">A5 (14,8 × 21,0 cm)</option>
+                    <option value="b5" data-i18n="pageSize.presetB5">B5 Mangá / Artbook (17,6 × 25,0 cm)</option>
+                    <option value="comic_us" data-i18n="pageSize.presetComicUs">Quadrinho US (17,0 × 26,0 cm)</option>
+                    <option value="square_21" data-i18n="pageSize.presetSquare21">Artbook Quadrado (21,0 × 21,0 cm)</option>
+                    <option value="a3" data-i18n="pageSize.presetA3">A3 (29,7 × 42,0 cm)</option>
+                    <option value="letter" data-i18n="pageSize.presetLetter">Carta (21,6 × 27,9 cm)</option>
+                    <option value="legal" data-i18n="pageSize.presetLegal">Ofício (21,6 × 35,6 cm)</option>
+                    <option value="custom" data-i18n="pageSize.presetCustom">Personalizado</option>
+                  </select>
+                  <div class="page-size-dims-row">
+                    <label class="page-dim-field">
+                      <span data-i18n="pageSize.widthCm">Larg. (cm)</span>
+                      <input id="input-page-width-cm" class="input page-dim-input" type="number" min="5" max="60" step="0.1" value="21.0" />
+                    </label>
+                    <label class="page-dim-field">
+                      <span data-i18n="pageSize.heightCm">Alt. (cm)</span>
+                      <input id="input-page-height-cm" class="input page-dim-input" type="number" min="5" max="60" step="0.1" value="29.7" />
+                    </label>
+                    <button id="btn-page-orientation" class="btn btn-sm page-orient-btn" type="button" data-i18n-title="pageSize.orientationToggleTitle" title="Alternar orientação Retrato / Paisagem">↕ Retr.</button>
+                  </div>
+                  <div id="page-fit-mode-block" class="page-fit-mode-block is-hidden">
+                    <label class="control-label control-sub-label" for="select-page-fit-mode" data-i18n="pageSize.fitModeLabel">Ajuste da imagem/página</label>
+                    <select id="select-page-fit-mode" class="select">
+                      <option value="contain" data-i18n="pageSize.fitContain">Conter (sem cortar)</option>
+                      <option value="cover" data-i18n="pageSize.fitCover">Preencher (cortar excesso)</option>
+                      <option value="stretch" data-i18n="pageSize.fitStretch">Esticar (forçar L × A)</option>
+                    </select>
+                  </div>
+                  <span id="page-size-info" class="page-size-info is-hidden"></span>
                 </div>
 
                 <div class="control-block">
@@ -799,7 +868,7 @@
                     <div class="settings-row-info">
                       <span class="settings-row-title" data-i18n="settings.updatesTitle">Atualizações</span>
                       <span class="settings-row-desc">
-                        <span id="settings-app-version">v1.3.4</span>
+                        <span id="settings-app-version">v1.4.0</span>
                         <span id="settings-update-status" class="update-status-inline"></span>
                       </span>
                       <div id="settings-update-progress-wrap" class="is-hidden" style="margin-top: 8px; max-width: 340px;">

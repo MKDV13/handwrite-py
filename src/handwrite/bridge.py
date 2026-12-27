@@ -53,9 +53,21 @@ from handwrite.paper import (
     DOCUMENT_MAX_PAGES,
     DOCUMENT_MAX_PIXELS,
     DOCUMENT_MAX_RASTER_DIM,
+    PAGE_FIT_MODES,  # noqa: F401
+    PAGE_ORIENTATIONS,  # noqa: F401
+    PAGE_SIZE_PRESETS,  # noqa: F401
+    ajustar_imagem_para_pagina,  # noqa: F401
+    anexar_arquivos_ao_pdf,  # noqa: F401
     calcular_escala_raster_pdf,
     inspecionar_documento_paginas,  # noqa: F401
+    mm_to_px,  # noqa: F401
+    montar_pdf_de_arquivos,  # noqa: F401
+    normalizar_config_pagina,
+    pt_to_mm,  # noqa: F401
     rasterizar_pagina_documento,  # noqa: F401
+    remover_pagina_pdf,  # noqa: F401
+    reordenar_pagina_pdf,  # noqa: F401
+    resolver_dimensoes_pagina_alvo,  # noqa: F401
 )
 from handwrite.profiles import (
     _WINDOWS_RESERVED_NAMES,
@@ -728,6 +740,24 @@ class HandwriteBridge(
                 raise ValueError("micro_variacao invalido: informe um numero finito.")
             micro_variacao = max(0.0, min(1.0, micro_num))
 
+        page_cfg = normalizar_config_pagina(
+            page_size_preset=payload.get(
+                "page_size_preset", DEFAULT_PROJECT_STATE["page_size_preset"]
+            ),
+            page_width_mm=payload.get(
+                "page_width_mm", DEFAULT_PROJECT_STATE["page_width_mm"]
+            ),
+            page_height_mm=payload.get(
+                "page_height_mm", DEFAULT_PROJECT_STATE["page_height_mm"]
+            ),
+            page_orientation=payload.get(
+                "page_orientation", DEFAULT_PROJECT_STATE["page_orientation"]
+            ),
+            page_fit_mode=payload.get(
+                "page_fit_mode", DEFAULT_PROJECT_STATE["page_fit_mode"]
+            ),
+        )
+
         return {
             "texto": texto,
             "segmentos": segmentos,
@@ -761,6 +791,7 @@ class HandwriteBridge(
                 )
             ),
             "figuras": self._resolve_render_figures(payload),
+            **page_cfg,
         }
 
     # ------------------------------------------------------------------

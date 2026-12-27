@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import math
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -33,6 +34,243 @@ DOCUMENT_EXPORT_DPI = 300
 DOCUMENT_MAX_RASTER_DIM = 12000
 DOCUMENT_MAX_PIXELS = 100_000_000
 
+MM_PER_INCH = 25.4
+PT_PER_INCH = 72.0
+PX_PER_MM_300 = float(DOCUMENT_EXPORT_DPI) / MM_PER_INCH
+PAGE_SIZE_MIN_MM = 50.0
+PAGE_SIZE_MAX_MM = 600.0
+PAGE_ORIENTATIONS: tuple[str, ...] = ("portrait", "landscape")
+PAGE_FIT_MODES: tuple[str, ...] = ("contain", "cover", "stretch")
+PAGE_SIZE_PRESETS: dict[str, dict[str, Any]] = {
+    "original": {"width_mm": None, "height_mm": None},
+    "a4": {"width_mm": 210.0, "height_mm": 297.0},
+    "a5": {"width_mm": 148.0, "height_mm": 210.0},
+    "b5": {"width_mm": 176.0, "height_mm": 250.0},
+    "comic_us": {"width_mm": 170.0, "height_mm": 260.0},
+    "square_21": {"width_mm": 210.0, "height_mm": 210.0},
+    "a3": {"width_mm": 297.0, "height_mm": 420.0},
+    "letter": {"width_mm": 215.9, "height_mm": 279.4},
+    "legal": {"width_mm": 215.9, "height_mm": 355.6},
+    "custom": {"width_mm": None, "height_mm": None},
+}
+
+
+def mm_to_px(mm: float, dpi: int = DOCUMENT_EXPORT_DPI) -> int:
+    """Converte milimetros fisicos para pixels na resolucao desejada."""
+    val = float(mm)
+    if int(dpi) == DOCUMENT_EXPORT_DPI:
+        if abs(val - 210.0) < 1e-6:
+            return PAGE_W_PX
+        if abs(val - 297.0) < 1e-6:
+            return PAGE_H_PX
+    return max(1, int(round(val * float(dpi) / MM_PER_INCH)))
+
+
+def mm_to_pt(mm: float) -> float:
+    """Converte milimetros fisicos para pontos PDF (72 pt/in)."""
+    return float(mm) * PT_PER_INCH / MM_PER_INCH
+
+
+def pt_to_mm(pt: float) -> float:
+    """Converte pontos PDF (72 pt/in) para milimetros fisicos."""
+    return float(pt) * MM_PER_INCH / PT_PER_INCH
+
+
+def _validar_dimensao_mm(value: Any, field_name: str) -> float:
+    if isinstance(value, bool) or value is None:
+        raise ValueError(f"Campo '{field_name}' deve ser um numero finito em mm.")
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Campo '{field_name}' deve ser um numero finito em mm."
+        ) from exc
+    if not math.isfinite(num):
+        raise ValueError(f"Campo '{field_name}' deve ser um numero finito em mm.")
+    if num < PAGE_SIZE_MIN_MM or num > PAGE_SIZE_MAX_MM:
+        raise ValueError(
+            f"Campo '{field_name}' deve estar entre {PAGE_SIZE_MIN_MM:g} e {PAGE_SIZE_MAX_MM:g} mm."
+        )
+    return num
+
+
+def normalizar_config_pagina(
+    page_size_preset: Any = None,
+    page_width_mm: Any = None,
+    page_height_mm: Any = None,
+    page_orientation: Any = None,
+    page_fit_mode: Any = None,
+) -> dict[str, Any]:
+    """Valida e normaliza configuracoes de tamanho fisico, orientacao e ajuste de pagina."""
+    preset = (
+        str(page_size_preset).strip().lower()
+        if page_size_preset is not None and str(page_size_preset).strip()
+        else "original"
+    )
+    if preset not in PAGE_SIZE_PRESETS:
+        raise ValueError(
+            f"Preset de tamanho de pagina invalido: {page_size_preset!r}. "
+            f"Use: {', '.join(PAGE_SIZE_PRESETS)}."
+        )
+
+    orientation = (
+        str(page_orientation).strip().lower()
+        if page_orientation is not None and str(page_orientation).strip()
+        else "portrait"
+    )
+    if orientation not in PAGE_ORIENTATIONS:
+        raise ValueError(
+            f"Orientacao de pagina invalida: {page_orientation!r}. "
+            f"Use: {', '.join(PAGE_ORIENTATIONS)}."
+        )
+
+    fit_mode = (
+        str(page_fit_mode).strip().lower()
+        if page_fit_mode is not None and str(page_fit_mode).strip()
+        else "contain"
+    )
+    if fit_mode not in PAGE_FIT_MODES:
+        raise ValueError(
+            f"Modo de ajuste de pagina invalido: {page_fit_mode!r}. "
+            f"Use: {', '.join(PAGE_FIT_MODES)}."
+        )
+
+    preset_cfg = PAGE_SIZE_PRESETS[preset]
+    if preset_cfg["width_mm"] is not None and preset_cfg["height_mm"] is not None:
+        w_mm = float(preset_cfg["width_mm"])
+        h_mm = float(preset_cfg["height_mm"])
+        if orientation == "landscape" and w_mm < h_mm:
+            w_mm, h_mm = h_mm, w_mm
+        elif orientation == "portrait" and w_mm > h_mm:
+            w_mm, h_mm = h_mm, w_mm
+    else:
+        w_mm = (
+            _validar_dimensao_mm(page_width_mm, "page_width_mm")
+            if page_width_mm is not None and str(page_width_mm).strip() != ""
+            else 210.0
+        )
+        h_mm = (
+            _validar_dimensao_mm(page_height_mm, "page_height_mm")
+            if page_height_mm is not None and str(page_height_mm).strip() != ""
+            else 297.0
+        )
+
+    return {
+        "page_size_preset": preset,
+        "page_width_mm": round(w_mm, 2),
+        "page_height_mm": round(h_mm, 2),
+        "page_orientation": orientation,
+        "page_fit_mode": fit_mode,
+    }
+
+
+def resolver_dimensoes_pagina_alvo(
+    page_size_preset: Any = None,
+    page_width_mm: Any = None,
+    page_height_mm: Any = None,
+    page_orientation: Any = "portrait",
+) -> tuple[float, float] | None:
+    """Retorna (width_mm, height_mm) alvo ou None quando o modo for 'original'."""
+    cfg = normalizar_config_pagina(
+        page_size_preset=page_size_preset,
+        page_width_mm=page_width_mm,
+        page_height_mm=page_height_mm,
+        page_orientation=page_orientation,
+        page_fit_mode="contain",
+    )
+    if cfg["page_size_preset"] == "original":
+        return None
+    return float(cfg["page_width_mm"]), float(cfg["page_height_mm"])
+
+
+def _amostrar_cor_borda_papel(img_rgb: Image.Image) -> tuple[int, int, int]:
+    """Amostra as bordas externas para preencher margens de contain com a cor natural do papel."""
+    arr = np.asarray(img_rgb, dtype=np.uint8)
+    h, w = arr.shape[:2]
+    borda = max(4, min(16, w // 40 if w >= 40 else w, h // 40 if h >= 40 else h))
+    borda = max(1, min(borda, h, w))
+    amostras = np.concatenate(
+        [
+            arr[:borda, :, :].reshape(-1, 3),
+            arr[-borda:, :, :].reshape(-1, 3),
+            arr[:, :borda, :].reshape(-1, 3),
+            arr[:, -borda:, :].reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    med = np.median(amostras, axis=0)
+    r, g, b = float(med[0]), float(med[1]), float(med[2])
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    if lum >= 210.0:
+        return (int(round(r)), int(round(g)), int(round(b)))
+    return (255, 255, 255)
+
+
+def ajustar_imagem_para_pagina(
+    img_rgb: Image.Image,
+    target_w: int,
+    target_h: int,
+    fit_mode: str = "contain",
+    *,
+    border_color: tuple[int, int, int] | None = None,
+) -> Image.Image:
+    """Ajusta uma imagem RGB para (target_w, target_h) usando contain, cover ou stretch."""
+    mode = str(fit_mode or "contain").strip().lower()
+    if mode not in PAGE_FIT_MODES:
+        raise ValueError(
+            f"Modo de ajuste de pagina invalido: {fit_mode!r}. "
+            f"Use: {', '.join(PAGE_FIT_MODES)}."
+        )
+    tw = max(1, int(target_w))
+    th = max(1, int(target_h))
+    src_rgb = img_rgb if img_rgb.mode == "RGB" else img_rgb.convert("RGB")
+    owns_src = src_rgb is not img_rgb
+    try:
+        orig_w, orig_h = src_rgb.size
+        if (orig_w, orig_h) == (tw, th):
+            out = src_rgb.copy()
+            out.load()
+            return out
+
+        if mode == "stretch":
+            return src_rgb.resize((tw, th), resample=Image.Resampling.LANCZOS)
+
+        if mode == "cover":
+            scale = max(tw / float(max(1, orig_w)), th / float(max(1, orig_h)))
+            eff_w = max(tw, int(round(orig_w * scale)))
+            eff_h = max(th, int(round(orig_h * scale)))
+            resized = src_rgb.resize((eff_w, eff_h), resample=Image.Resampling.LANCZOS)
+            try:
+                left = max(0, (eff_w - tw) // 2)
+                top = max(0, (eff_h - th) // 2)
+                cropped = resized.crop((left, top, left + tw, top + th))
+                cropped.load()
+                return cropped
+            finally:
+                resized.close()
+
+        # mode == "contain"
+        scale = min(tw / float(max(1, orig_w)), th / float(max(1, orig_h)))
+        eff_w = max(1, min(tw, int(round(orig_w * scale))))
+        eff_h = max(1, min(th, int(round(orig_h * scale))))
+        fill_rgb = (
+            border_color
+            if border_color is not None
+            else _amostrar_cor_borda_papel(src_rgb)
+        )
+        canvas = Image.new("RGB", (tw, th), fill_rgb)
+        resized = src_rgb.resize((eff_w, eff_h), resample=Image.Resampling.LANCZOS)
+        try:
+            paste_x = (tw - eff_w) // 2
+            paste_y = (th - eff_h) // 2
+            canvas.paste(resized, (paste_x, paste_y))
+            return canvas
+        finally:
+            resized.close()
+    finally:
+        if owns_src:
+            src_rgb.close()
+
 
 def _criar_pagina_a4(
     pauta: bool,
@@ -40,8 +278,11 @@ def _criar_pagina_a4(
     line_height_px: float,
     page_w: int = PAGE_W_PX,
     page_h: int = PAGE_H_PX,
+    *,
+    margin_left_px: float | None = None,
+    margin_bottom_px: float | None = None,
 ) -> Image.Image:
-    """Cria pagina A4 em branco ou com pauta alinhada as linhas de base."""
+    """Cria pagina em branco ou com pauta alinhada as linhas de base."""
     bg = (253, 253, 251, 255) if pauta else (255, 255, 255, 255)
     canvas_img = Image.new("RGBA", (page_w, page_h), bg)
     if not pauta:
@@ -50,16 +291,25 @@ def _criar_pagina_a4(
     draw = ImageDraw.Draw(canvas_img)
     sx = page_w / float(PAGE_W_PX)
     sy = page_h / float(PAGE_H_PX)
+    if margin_left_px is not None:
+        x_start = max(12, int(round(float(margin_left_px) * 0.4)))
+        x_end = max(x_start + 1, page_w - x_start)
+        margin_x = max(12, int(round(float(margin_left_px) - 20.0)))
+    else:
+        x_start = int(round(120 * sx))
+        x_end = page_w - int(round(120 * sx))
+        margin_x = int(round((MARGIN_LEFT_PX - 20) * sx))
+    margin_bottom = (
+        float(margin_bottom_px)
+        if margin_bottom_px is not None
+        else float(MARGIN_BOTTOM_PX) * sy
+    )
     y = first_baseline_y
-    x_start = int(round(120 * sx))
-    x_end = page_w - int(round(120 * sx))
-    margin_bottom = float(MARGIN_BOTTOM_PX) * sy
     while y <= page_h - margin_bottom:
         yi = int(round(y))
         draw.line([(x_start, yi), (x_end, yi)], fill=(203, 217, 230, 255), width=2)
         y += line_height_px
 
-    margin_x = int(round((MARGIN_LEFT_PX - 20) * sx))
     draw.line(
         [(margin_x, 0), (margin_x, page_h)],
         fill=(232, 180, 184, 255),
@@ -73,6 +323,8 @@ def _carregar_fundo_personalizado(
     can_w: int,
     can_h: int,
     line_height_fallback: float | None = None,
+    *,
+    fit_mode: str | None = None,
 ) -> tuple[Image.Image, list[float], float, float]:
     """Carrega PDF/imagem de folha pautada e detecta linhas e margens uteis."""
     is_pdf, caminho_path, _, _ = _validar_documento_origem(caminho)
@@ -87,7 +339,15 @@ def _carregar_fundo_personalizado(
     else:
         fundo_rgb = _abrir_imagem_rgb_plana(caminho_path)
 
-    if fundo_rgb.size != (can_w, can_h):
+    if fit_mode is not None:
+        if fundo_rgb.size != (can_w, can_h):
+            adjusted = ajustar_imagem_para_pagina(
+                fundo_rgb, can_w, can_h, fit_mode=fit_mode
+            )
+            fundo_rgb.close()
+            fundo_rgb = adjusted
+        eff_w, eff_h = can_w, can_h
+    elif fundo_rgb.size != (can_w, can_h):
         orig_w, orig_h = fundo_rgb.size
         scale = min(can_w / float(max(1, orig_w)), can_h / float(max(1, orig_h)))
         eff_w = max(1, int(round(orig_w * scale)))
@@ -288,10 +548,27 @@ def _validar_documento_origem(
     raise ValueError("Origem de documento invalida: informe caminho (str/Path) ou bytes.")
 
 
-def _abrir_imagem_rgb_plana(src: Path | bytes) -> Image.Image:
-    """Abre imagem via Pillow aplicando EXIF e achatando alfa sobre branco."""
-    import io
+def _extrair_dpi_imagem(im: Image.Image) -> tuple[float, float] | None:
+    """Extrai DPI valido (36..2400) dos metadados Pillow da imagem, se houver."""
+    raw_dpi = im.info.get("dpi")
+    if not isinstance(raw_dpi, (tuple, list)) or len(raw_dpi) < 2:
+        return None
+    try:
+        dx = float(raw_dpi[0])
+        dy = float(raw_dpi[1])
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(dx) and math.isfinite(dy)):
+        return None
+    if not (36.0 <= dx <= 2400.0 and 36.0 <= dy <= 2400.0):
+        return None
+    return (dx, dy)
 
+
+def _abrir_imagem_rgb_plana_com_dpi(
+    src: Path | bytes,
+) -> tuple[Image.Image, tuple[float, float] | None]:
+    """Abre imagem via Pillow aplicando EXIF, achatando alfa sobre branco e retornando DPI."""
     fp: Any = io.BytesIO(src) if isinstance(src, (bytes, bytearray)) else src
     try:
         with Image.open(fp) as im:
@@ -300,6 +577,7 @@ def _abrir_imagem_rgb_plana(src: Path | bytes) -> Image.Image:
                 raise ValueError("Imagem com dimensoes invalidas.")
             if w0 * h0 > DOCUMENT_MAX_PIXELS:
                 raise ValueError("Imagem excede o limite maximo de pixels permitido.")
+            dpi_meta = _extrair_dpi_imagem(im)
             transposed = ImageOps.exif_transpose(im)
             try:
                 if transposed.mode in ("RGBA", "LA") or (
@@ -317,12 +595,51 @@ def _abrir_imagem_rgb_plana(src: Path | bytes) -> Image.Image:
                 else:
                     flat = transposed.convert("RGB")
                 flat.load()
-                return flat
+                return flat, dpi_meta
             finally:
                 if transposed is not im:
                     transposed.close()
     except Image.DecompressionBombError as exc:
         raise ValueError("Imagem excede o limite maximo de pixels permitido.") from exc
+
+
+def _abrir_imagem_rgb_plana(src: Path | bytes) -> Image.Image:
+    """Abre imagem via Pillow aplicando EXIF e achatando alfa sobre branco."""
+    flat, _ = _abrir_imagem_rgb_plana_com_dpi(src)
+    return flat
+
+
+def _calcular_dimensoes_imagem_canonicas(
+    orig_w: int,
+    orig_h: int,
+    dpi_meta: tuple[float, float] | None,
+) -> tuple[int, int, float, float]:
+    """Calcula (w_300, h_300, w_pt, h_pt) respeitando DPI embutido quando valido."""
+    if dpi_meta is not None:
+        dx, dy = dpi_meta
+        w_raw = max(1, int(round(float(orig_w) * float(DOCUMENT_EXPORT_DPI) / dx)))
+        h_raw = max(1, int(round(float(orig_h) * float(DOCUMENT_EXPORT_DPI) / dy)))
+        w_300, h_300 = _limitar_dimensao_canonica(w_raw, h_raw)
+        if w_raw > DOCUMENT_MAX_RASTER_DIM or h_raw > DOCUMENT_MAX_RASTER_DIM:
+            w_pt = float(w_300) * PT_PER_INCH / float(DOCUMENT_EXPORT_DPI)
+            h_pt = float(h_300) * PT_PER_INCH / float(DOCUMENT_EXPORT_DPI)
+        else:
+            w_pt = float(orig_w) * PT_PER_INCH / dx
+            h_pt = float(orig_h) * PT_PER_INCH / dy
+        return w_300, h_300, float(w_pt), float(h_pt)
+
+    w_300, h_300 = _limitar_dimensao_canonica(orig_w, orig_h)
+    w_pt = float(w_300) * PT_PER_INCH / float(DOCUMENT_EXPORT_DPI)
+    h_pt = float(h_300) * PT_PER_INCH / float(DOCUMENT_EXPORT_DPI)
+    return w_300, h_300, float(w_pt), float(h_pt)
+
+
+def _detectar_tamanhos_mistos(pages: list[dict[str, Any]], tol_mm: float = 1.5) -> bool:
+    if len(pages) < 2:
+        return False
+    widths = [float(p.get("width_mm", pt_to_mm(float(p["width_pt"])))) for p in pages]
+    heights = [float(p.get("height_mm", pt_to_mm(float(p["height_pt"])))) for p in pages]
+    return (max(widths) - min(widths) > tol_mm) or (max(heights) - min(heights) > tol_mm)
 
 
 def _limitar_dimensao_canonica(w: int, h: int) -> tuple[int, int]:
@@ -380,6 +697,8 @@ def _inspecionar_pdf_doc(doc: Any, safe_name: str) -> dict[str, Any]:
                 "page": idx,
                 "width_pt": w_pt,
                 "height_pt": h_pt,
+                "width_mm": round(pt_to_mm(w_pt), 2),
+                "height_mm": round(pt_to_mm(h_pt), 2),
                 "width_px_300": w_300,
                 "height_px_300": h_300,
             }
@@ -388,6 +707,7 @@ def _inspecionar_pdf_doc(doc: Any, safe_name: str) -> dict[str, Any]:
         "is_pdf": True,
         "name": safe_name,
         "page_count": len(pages),
+        "has_mixed_sizes": _detectar_tamanhos_mistos(pages),
         "pages": pages,
     }
 
@@ -481,7 +801,7 @@ def abrir_documento_raster(
 
     src_img: Path | bytes = caminho if caminho is not None else (raw_bytes or b"")
     try:
-        base_img = _abrir_imagem_rgb_plana(src_img)
+        base_img, dpi_meta = _abrir_imagem_rgb_plana_com_dpi(src_img)
     except ValueError:
         raise
     except Exception as exc:
@@ -489,18 +809,21 @@ def abrir_documento_raster(
 
     try:
         orig_w, orig_h = base_img.size
-        w_300, h_300 = _limitar_dimensao_canonica(orig_w, orig_h)
-        w_pt = float(w_300 * 72.0 / float(DOCUMENT_EXPORT_DPI))
-        h_pt = float(h_300 * 72.0 / float(DOCUMENT_EXPORT_DPI))
+        w_300, h_300, w_pt, h_pt = _calcular_dimensoes_imagem_canonicas(
+            orig_w, orig_h, dpi_meta
+        )
         doc_info = {
             "is_pdf": False,
             "name": safe_name,
             "page_count": 1,
+            "has_mixed_sizes": False,
             "pages": [
                 {
                     "page": 0,
                     "width_pt": w_pt,
                     "height_pt": h_pt,
+                    "width_mm": round(pt_to_mm(w_pt), 2),
+                    "height_mm": round(pt_to_mm(h_pt), 2),
                     "width_px_300": w_300,
                     "height_px_300": h_300,
                 }
@@ -561,28 +884,31 @@ def inspecionar_documento_paginas(
 
     src_img: Path | bytes = caminho if caminho is not None else (raw_bytes or b"")
     try:
-        img = _abrir_imagem_rgb_plana(src_img)
+        img, dpi_meta = _abrir_imagem_rgb_plana_com_dpi(src_img)
     except ValueError:
         raise
     except Exception as exc:
         raise ValueError(f"Arquivo de imagem invalido: {exc}") from exc
 
     try:
-        w_300, h_300 = _limitar_dimensao_canonica(img.width, img.height)
+        w_300, h_300, w_pt, h_pt = _calcular_dimensoes_imagem_canonicas(
+            img.width, img.height, dpi_meta
+        )
     finally:
         img.close()
 
-    w_pt = w_300 * 72.0 / float(DOCUMENT_EXPORT_DPI)
-    h_pt = h_300 * 72.0 / float(DOCUMENT_EXPORT_DPI)
     return {
         "is_pdf": False,
         "name": safe_name,
         "page_count": 1,
+        "has_mixed_sizes": False,
         "pages": [
             {
                 "page": 0,
                 "width_pt": float(w_pt),
                 "height_pt": float(h_pt),
+                "width_mm": round(pt_to_mm(w_pt), 2),
+                "height_mm": round(pt_to_mm(h_pt), 2),
                 "width_px_300": w_300,
                 "height_px_300": h_300,
             }
@@ -624,11 +950,11 @@ def rasterizar_pagina_documento(
         raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")
 
     src_img: Path | bytes = caminho if caminho is not None else (raw_bytes or b"")
-    img = _abrir_imagem_rgb_plana(src_img)
+    img, dpi_meta = _abrir_imagem_rgb_plana_com_dpi(src_img)
     orig_w, orig_h = img.size
-    w_300, h_300 = _limitar_dimensao_canonica(orig_w, orig_h)
-    w_pt = w_300 * 72.0 / float(DOCUMENT_EXPORT_DPI)
-    h_pt = h_300 * 72.0 / float(DOCUMENT_EXPORT_DPI)
+    w_300, h_300, w_pt, h_pt = _calcular_dimensoes_imagem_canonicas(
+        orig_w, orig_h, dpi_meta
+    )
 
     if target_dpi == DOCUMENT_EXPORT_DPI:
         target_w, target_h = w_300, h_300
@@ -751,3 +1077,188 @@ def detectar_pautas_regiao(
         if len(run) >= 2:
             best_lines.extend(run)
     return best_lines
+
+
+def _salvar_pdf_atomico(doc: Any, destino_pdf: Path) -> Path:
+    destino_pdf.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = destino_pdf.with_suffix(f"{destino_pdf.suffix}.tmp")
+    try:
+        doc.save(str(tmp_path), garbage=3, deflate=True)
+        tmp_path.replace(destino_pdf)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
+        raise
+    return destino_pdf
+
+
+def montar_pdf_de_arquivos(
+    origens: list[str | Path],
+    destino_pdf: str | Path,
+    *,
+    max_bytes: int = DOCUMENT_MAX_BYTES,
+) -> Path:
+    """Combina PDFs e/ou imagens em um unico PDF preservando dimensoes fisicas reais."""
+    import pymupdf
+
+    if not origens:
+        raise ValueError("Informe ao menos um arquivo para montar o PDF.")
+    destino = Path(destino_pdf)
+    out_doc = pymupdf.open()
+    total_pages = 0
+    try:
+        for origem in origens:
+            is_pdf, caminho, _, safe_name = _validar_documento_origem(
+                origem, max_bytes=max_bytes
+            )
+            assert caminho is not None
+            if is_pdf:
+                try:
+                    src_ctx = pymupdf.open(str(caminho))
+                except Exception as exc:
+                    raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
+                with src_ctx as src_doc:
+                    if getattr(src_doc, "needs_pass", False):
+                        raise ValueError(
+                            f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
+                        )
+                    n_pages = len(src_doc)
+                    if n_pages == 0:
+                        raise ValueError(
+                            f"O arquivo PDF '{safe_name}' nao possui paginas."
+                        )
+                    if total_pages + n_pages > DOCUMENT_MAX_PAGES:
+                        raise ValueError(
+                            f"O documento excede o limite de {DOCUMENT_MAX_PAGES} paginas."
+                        )
+                    out_doc.insert_pdf(src_doc)
+                    total_pages += n_pages
+            else:
+                if total_pages + 1 > DOCUMENT_MAX_PAGES:
+                    raise ValueError(
+                        f"O documento excede o limite de {DOCUMENT_MAX_PAGES} paginas."
+                    )
+                img, dpi_meta = _abrir_imagem_rgb_plana_com_dpi(caminho)
+                try:
+                    _, _, w_pt, h_pt = _calcular_dimensoes_imagem_canonicas(
+                        img.width, img.height, dpi_meta
+                    )
+                    buf = io.BytesIO()
+                    try:
+                        img.save(buf, format="PNG")
+                        page = out_doc.new_page(width=w_pt, height=h_pt)
+                        page.insert_image(page.rect, stream=buf.getvalue())
+                    finally:
+                        buf.close()
+                finally:
+                    img.close()
+                total_pages += 1
+
+        if total_pages == 0:
+            raise ValueError("Nenhuma pagina valida foi adicionada ao PDF.")
+        return _salvar_pdf_atomico(out_doc, destino)
+    finally:
+        out_doc.close()
+
+
+def anexar_arquivos_ao_pdf(
+    base_origem: str | Path,
+    novos_arquivos: list[str | Path],
+    destino_pdf: str | Path,
+    *,
+    max_bytes: int = DOCUMENT_MAX_BYTES,
+) -> Path:
+    """Anexa novos PDFs/imagens ao final do documento base e salva em destino_pdf."""
+    if not novos_arquivos:
+        raise ValueError("Informe ao menos um arquivo para anexar.")
+    return montar_pdf_de_arquivos(
+        [base_origem, *novos_arquivos], destino_pdf, max_bytes=max_bytes
+    )
+
+
+def reordenar_pagina_pdf(
+    origem_pdf: str | Path,
+    from_index: int,
+    to_index: int,
+    destino_pdf: str | Path,
+    *,
+    max_bytes: int = DOCUMENT_MAX_BYTES,
+) -> Path:
+    """Move a pagina de from_index para to_index e salva o PDF resultante."""
+    import pymupdf
+
+    is_pdf, caminho, _, safe_name = _validar_documento_origem(
+        origem_pdf, max_bytes=max_bytes
+    )
+    assert caminho is not None
+    if isinstance(from_index, bool) or isinstance(to_index, bool):
+        raise ValueError("Indices de pagina devem ser inteiros.")
+    f_idx = int(from_index)
+    t_idx = int(to_index)
+
+    destino = Path(destino_pdf)
+    if not is_pdf:
+        if f_idx != 0 or t_idx != 0:
+            raise IndexError("Imagem unica possui apenas a pagina 0.")
+        return montar_pdf_de_arquivos([caminho], destino, max_bytes=max_bytes)
+
+    try:
+        doc_ctx = pymupdf.open(str(caminho))
+    except Exception as exc:
+        raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
+    with doc_ctx as doc:
+        if getattr(doc, "needs_pass", False):
+            raise ValueError(
+                f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
+            )
+        n_pages = len(doc)
+        if not (0 <= f_idx < n_pages) or not (0 <= t_idx < n_pages):
+            raise IndexError(
+                f"Indices de pagina invalidos ({f_idx} -> {t_idx}) para total {n_pages}."
+            )
+        order = list(range(n_pages))
+        item = order.pop(f_idx)
+        order.insert(t_idx, item)
+        doc.select(order)
+        return _salvar_pdf_atomico(doc, destino)
+
+
+def remover_pagina_pdf(
+    origem_pdf: str | Path,
+    page_index: int,
+    destino_pdf: str | Path,
+    *,
+    max_bytes: int = DOCUMENT_MAX_BYTES,
+) -> Path:
+    """Remove uma pagina do PDF (exigindo ao menos 2 paginas) e salva o resultado."""
+    import pymupdf
+
+    is_pdf, caminho, _, safe_name = _validar_documento_origem(
+        origem_pdf, max_bytes=max_bytes
+    )
+    assert caminho is not None
+    if isinstance(page_index, bool):
+        raise ValueError("Indice de pagina deve ser um inteiro.")
+    p_idx = int(page_index)
+    if not is_pdf:
+        raise ValueError("Nao e possivel remover a unica pagina do documento.")
+
+    destino = Path(destino_pdf)
+    try:
+        doc_ctx = pymupdf.open(str(caminho))
+    except Exception as exc:
+        raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
+    with doc_ctx as doc:
+        if getattr(doc, "needs_pass", False):
+            raise ValueError(
+                f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
+            )
+        n_pages = len(doc)
+        if n_pages < 2:
+            raise ValueError("Nao e possivel remover a unica pagina do documento.")
+        if not (0 <= p_idx < n_pages):
+            raise IndexError(
+                f"Indice de pagina invalido ({p_idx}) para total {n_pages}."
+            )
+        doc.delete_page(p_idx)
+        return _salvar_pdf_atomico(doc, destino)

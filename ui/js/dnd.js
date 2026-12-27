@@ -160,7 +160,14 @@ export function createDndHandlers(context) {
           (p) => !DND_MEDIA_EXTS.has(getFileExtension(p))
         );
         if (listPaths.length > 0) {
-          await pdfRegions.loadDocumentFromPath(listPaths[0]);
+          if (
+            listPaths.length > 1 &&
+            typeof pdfRegions.loadDocumentsFromPaths === "function"
+          ) {
+            await pdfRegions.loadDocumentsFromPaths(listPaths);
+          } else {
+            await pdfRegions.loadDocumentFromPath(listPaths[0]);
+          }
         }
         for (const bad of unsupported) {
           showToast(t("dnd.unsupportedFormat", { name: getBaseName(bad) }), "warning");
@@ -358,10 +365,23 @@ export function createDndHandlers(context) {
         const unsupported = files.filter(
           (f) => !DND_MEDIA_EXTS.has(getFileExtension(f.name))
         );
-        if (listFiles.length > 0 && checkSize(listFiles[0])) {
+        const validLists = listFiles.filter(checkSize);
+        if (validLists.length > 0) {
           try {
-            const b64 = await readFileAsBase64(listFiles[0]);
-            await pdfRegions.loadDocumentFromBase64(listFiles[0].name, b64);
+            if (
+              validLists.length > 1 &&
+              typeof pdfRegions.loadDocumentsFromBase64 === "function"
+            ) {
+              const items = [];
+              for (const lf of validLists) {
+                const b64 = await readFileAsBase64(lf);
+                items.push({ name: lf.name, data_b64: b64 });
+              }
+              await pdfRegions.loadDocumentsFromBase64(items);
+            } else {
+              const b64 = await readFileAsBase64(validLists[0]);
+              await pdfRegions.loadDocumentFromBase64(validLists[0].name, b64);
+            }
           } catch (err) {
             showToast(err?.message || t("common.error"), "error");
           }

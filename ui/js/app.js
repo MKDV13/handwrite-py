@@ -82,13 +82,20 @@ async function initApp() {
   }
 
   const state = {
-    appVersion: initRes.app_version || initRes.app?.version || "1.3.4",
+    appVersion: initRes.app_version || initRes.app?.version || "1.4.0",
     updateInfo: null,
     baseDir: initRes.app?.base_dir || "",
     profiles: initRes.profiles || [],
     paperPresets: initRes.paper_presets || [],
+    pageSizePresets: initRes.page_size_presets || [],
     activeProfile: initRes.default_profile || "",
     customPaperPath: null,
+    pageSizePreset: initRes.defaults?.page_size_preset || "original",
+    pageWidthMm: Number(initRes.defaults?.page_width_mm ?? 210),
+    pageHeightMm: Number(initRes.defaults?.page_height_mm ?? 297),
+    pageOrientation: initRes.defaults?.page_orientation || "portrait",
+    pageFitMode: initRes.defaults?.page_fit_mode || "contain",
+    lastPdfPageMetrics: null,
     currentProjectPath: null,
     currentProjectDisplayName: null,
     dirty: false,
@@ -131,6 +138,13 @@ async function initApp() {
   const selectPaperPreset = document.getElementById("select-paper-preset");
   const btnPickPaper = document.getElementById("btn-pick-paper");
   const paperCustomName = document.getElementById("paper-custom-name");
+  const selectPageSizePreset = document.getElementById("select-page-size-preset");
+  const inputPageWidthCm = document.getElementById("input-page-width-cm");
+  const inputPageHeightCm = document.getElementById("input-page-height-cm");
+  const btnPageOrientation = document.getElementById("btn-page-orientation");
+  const pageFitModeBlock = document.getElementById("page-fit-mode-block");
+  const selectPageFitMode = document.getElementById("select-page-fit-mode");
+  const pageSizeInfo = document.getElementById("page-size-info");
   const sliderScale = document.getElementById("slider-scale");
   const valScale = document.getElementById("val-scale");
   const sliderSpacing = document.getElementById("slider-spacing");
@@ -203,6 +217,102 @@ async function initApp() {
       state.dirty = true;
       updateProjectBadge();
     }
+  }
+
+  function formatCm(mm) {
+    return (Number(mm) / 10).toFixed(1);
+  }
+
+  function updatePageSizeInfo() {
+    if (!pageSizeInfo) return;
+    const isRegions = state.writeMode === "pdf_regions";
+    const isOriginal = state.pageSizePreset === "original";
+    if (isRegions && isOriginal && state.lastPdfPageMetrics) {
+      const wStr = formatCm(state.lastPdfPageMetrics.width_mm);
+      const hStr = formatCm(state.lastPdfPageMetrics.height_mm);
+      if (state.lastPdfPageMetrics.has_mixed_sizes) {
+        pageSizeInfo.textContent = t("pageSize.mixedSizesWarn", {
+          w: wStr,
+          h: hStr,
+        });
+        pageSizeInfo.classList.add("is-warning");
+      } else {
+        pageSizeInfo.textContent = t("pageSize.infoDims", { w: wStr, h: hStr });
+        pageSizeInfo.classList.remove("is-warning");
+      }
+      pageSizeInfo.classList.remove("is-hidden");
+      return;
+    }
+    if (!isOriginal) {
+      pageSizeInfo.textContent = t("pageSize.infoDims", {
+        w: formatCm(state.pageWidthMm),
+        h: formatCm(state.pageHeightMm),
+      });
+      pageSizeInfo.classList.remove("is-warning");
+      pageSizeInfo.classList.remove("is-hidden");
+      return;
+    }
+    pageSizeInfo.textContent = "";
+    pageSizeInfo.classList.remove("is-warning");
+    pageSizeInfo.classList.add("is-hidden");
+  }
+
+  function syncPageSizeUI({ forceSyncInputs = true } = {}) {
+    const isOriginal = state.pageSizePreset === "original";
+    if (selectPageSizePreset) {
+      selectPageSizePreset.value = state.pageSizePreset;
+    }
+    if (inputPageWidthCm) {
+      inputPageWidthCm.disabled = isOriginal;
+      if (forceSyncInputs || document.activeElement !== inputPageWidthCm) {
+        inputPageWidthCm.value = formatCm(state.pageWidthMm);
+      }
+    }
+    if (inputPageHeightCm) {
+      inputPageHeightCm.disabled = isOriginal;
+      if (forceSyncInputs || document.activeElement !== inputPageHeightCm) {
+        inputPageHeightCm.value = formatCm(state.pageHeightMm);
+      }
+    }
+    if (btnPageOrientation) {
+      btnPageOrientation.textContent =
+        state.pageOrientation === "landscape"
+          ? t("pageSize.landscapeShort")
+          : t("pageSize.portraitShort");
+      btnPageOrientation.title = t("pageSize.orientationToggleTitle");
+    }
+    if (selectPageFitMode) {
+      selectPageFitMode.value = state.pageFitMode;
+    }
+    if (pageFitModeBlock) {
+      const showFit =
+        !isOriginal &&
+        (state.writeMode === "pdf_regions" ||
+          selectPaperPreset.value === "Folha personalizada (PDF/Img)");
+      pageFitModeBlock.classList.toggle("is-hidden", !showFit);
+    }
+    updatePageSizeInfo();
+  }
+
+  function applyNamedPageSizePreset(presetId) {
+    const found = state.pageSizePresets.find((p) => p.id === presetId);
+    state.pageSizePreset = presetId;
+    if (found && found.width_mm && found.height_mm) {
+      let w = Number(found.width_mm);
+      let h = Number(found.height_mm);
+      if (state.pageOrientation === "landscape" && w < h) {
+        const tmp = w;
+        w = h;
+        h = tmp;
+      } else if (state.pageOrientation === "portrait" && w > h) {
+        const tmp = w;
+        w = h;
+        h = tmp;
+      }
+      state.pageWidthMm = w;
+      state.pageHeightMm = h;
+    }
+    syncPageSizeUI();
   }
 
   function populatePaperPresets() {
@@ -312,6 +422,7 @@ async function initApp() {
     updateDropOverlayHint();
     renderFiguresStrip();
     pdfRegions.refreshLabels();
+    syncPageSizeUI();
   }
 
   // Submodules
@@ -344,6 +455,11 @@ async function initApp() {
   const pdfRegions = createPdfRegionsEditor({
     elements: {
       loadDocBtn: document.getElementById("btn-load-pdf-doc"),
+      appendPagesBtn: document.getElementById("btn-append-pdf-pages"),
+      pageOpsBarEl: document.getElementById("regions-page-ops"),
+      movePagePrevBtn: document.getElementById("btn-page-move-prev"),
+      movePageNextBtn: document.getElementById("btn-page-move-next"),
+      deletePageBtn: document.getElementById("btn-page-delete"),
       docNameEl: document.getElementById("pdf-doc-name"),
       countBadgeEl: document.getElementById("regions-page-count-badge"),
       regionsListEl: document.getElementById("regions-list"),
@@ -355,6 +471,9 @@ async function initApp() {
       colorSelectEl: document.getElementById("region-color-select"),
       scaleInputEl: document.getElementById("region-scale-input"),
       lineMmInputEl: document.getElementById("region-line-mm-input"),
+      alignSelectEl: document.getElementById("region-align-select"),
+      valignSelectEl: document.getElementById("region-valign-select"),
+      bgFillSelectEl: document.getElementById("region-bg-fill-select"),
       overflowAlertEl: document.getElementById("region-overflow-alert"),
       textInputEl: document.getElementById("region-text-input"),
       toggleOverlayBtn: btnToggleRegionsOverlay,
@@ -364,7 +483,12 @@ async function initApp() {
     api: getApi,
     preview,
     showToast,
+    confirmAction,
     onChange: () => markDirty(),
+    onPageMetrics: (metrics) => {
+      state.lastPdfPageMetrics = metrics;
+      updatePageSizeInfo();
+    },
     isModeActive: () =>
       state.activeView === "write" && state.writeMode === "pdf_regions",
     isAnyModalOpen,
@@ -385,6 +509,11 @@ async function initApp() {
         centralizar_equacoes: Boolean(chkCentralizar.checked),
         seed: state.seed,
         figures: state.figures.map((fig) => fig.id),
+        page_size_preset: state.pageSizePreset,
+        page_width_mm: state.pageWidthMm,
+        page_height_mm: state.pageHeightMm,
+        page_orientation: state.pageOrientation,
+        page_fit_mode: state.pageFitMode,
       };
     },
   });
@@ -407,6 +536,7 @@ async function initApp() {
     }
 
     updateDropOverlayHint();
+    syncPageSizeUI();
 
     if (isRegions) {
       preview.setExternalNavHandler((pageIdx) => pdfRegions.goToPage(pageIdx));
@@ -754,6 +884,11 @@ async function initApp() {
       pauta: isCustom ? false : Boolean(preset?.pauta ?? true),
       pauta_mm: isCustom ? null : preset?.pauta_mm ?? 7.0,
       fundo_personalizado: isCustom ? state.customPaperPath : null,
+      page_size_preset: state.pageSizePreset,
+      page_width_mm: state.pageWidthMm,
+      page_height_mm: state.pageHeightMm,
+      page_orientation: state.pageOrientation,
+      page_fit_mode: state.pageFitMode,
       escala: Number.parseFloat(sliderScale.value),
       espacamento: Number.parseFloat(sliderSpacing.value),
       latex: Boolean(chkLatex.checked),
@@ -942,6 +1077,13 @@ async function initApp() {
     }
     state.customPaperPath = projectState.fundo_personalizado || null;
     updateCustomPaperLabel();
+
+    state.pageSizePreset = projectState.page_size_preset || "original";
+    state.pageWidthMm = Number(projectState.page_width_mm ?? 210);
+    state.pageHeightMm = Number(projectState.page_height_mm ?? 297);
+    state.pageOrientation = projectState.page_orientation || "portrait";
+    state.pageFitMode = projectState.page_fit_mode || "contain";
+    syncPageSizeUI();
 
     const scale = Number(projectState.escala ?? 0.68);
     sliderScale.value = scale.toFixed(2);
@@ -1372,7 +1514,70 @@ async function initApp() {
     applyTheme(settingsThemeSelect.value)
   );
 
-  selectPaperPreset.addEventListener("change", () => markDirty());
+  selectPaperPreset.addEventListener("change", () => {
+    syncPageSizeUI();
+    markDirty();
+  });
+
+  selectPageSizePreset?.addEventListener("change", () => {
+    applyNamedPageSizePreset(selectPageSizePreset.value);
+    markDirty();
+    if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
+      pdfRegions.renderCurrentPagePreview({ forceFit: true });
+    }
+  });
+
+  function handleCustomPageDimChange() {
+    const wCm = Number.parseFloat(inputPageWidthCm?.value || "");
+    const hCm = Number.parseFloat(inputPageHeightCm?.value || "");
+    if (!Number.isFinite(wCm) || !Number.isFinite(hCm)) {
+      syncPageSizeUI();
+      return;
+    }
+    const wMm = Math.min(600, Math.max(50, Math.round(wCm * 100) / 10));
+    const hMm = Math.min(600, Math.max(50, Math.round(hCm * 100) / 10));
+    state.pageSizePreset = "custom";
+    state.pageWidthMm = wMm;
+    state.pageHeightMm = hMm;
+    state.pageOrientation = wMm > hMm ? "landscape" : "portrait";
+    syncPageSizeUI();
+    markDirty();
+    if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
+      pdfRegions.renderCurrentPagePreview({ forceFit: true });
+    }
+  }
+
+  inputPageWidthCm?.addEventListener("change", handleCustomPageDimChange);
+  inputPageHeightCm?.addEventListener("change", handleCustomPageDimChange);
+
+  btnPageOrientation?.addEventListener("click", () => {
+    if (state.pageSizePreset === "original") {
+      if (state.lastPdfPageMetrics) {
+        state.pageWidthMm = state.lastPdfPageMetrics.width_mm;
+        state.pageHeightMm = state.lastPdfPageMetrics.height_mm;
+      }
+      state.pageSizePreset = "custom";
+    }
+    const prevW = state.pageWidthMm;
+    state.pageWidthMm = state.pageHeightMm;
+    state.pageHeightMm = prevW;
+    state.pageOrientation =
+      state.pageOrientation === "landscape" ? "portrait" : "landscape";
+    syncPageSizeUI();
+    markDirty();
+    if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
+      pdfRegions.renderCurrentPagePreview({ forceFit: true });
+    }
+  });
+
+  selectPageFitMode?.addEventListener("change", () => {
+    state.pageFitMode = selectPageFitMode.value || "contain";
+    syncPageSizeUI();
+    markDirty();
+    if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
+      pdfRegions.renderCurrentPagePreview({ forceFit: true });
+    }
+  });
 
   btnPickPaper.addEventListener("click", async () => {
     try {
@@ -1385,6 +1590,7 @@ async function initApp() {
         state.customPaperPath = res.path;
         selectPaperPreset.value = "Folha personalizada (PDF/Img)";
         updateCustomPaperLabel();
+        syncPageSizeUI();
         markDirty();
       }
     } catch (err) {

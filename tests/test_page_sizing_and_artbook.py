@@ -8,10 +8,11 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pymupdf
 import pytest
 from _i18n_helper import _extract_i18n_dictionaries
 from PIL import Image, ImageDraw
+from pypdf import PdfReader
+from reportlab.pdfgen import canvas
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
@@ -45,17 +46,21 @@ DEMO_DIR = ROOT_DIR / "assets" / "demo_profile"
 
 
 def _make_pdf(path: Path, sizes_mm: list[tuple[float, float]]) -> Path:
-    doc = pymupdf.open()
+    first_size = sizes_mm[0]
+    doc = canvas.Canvas(
+        str(path), pagesize=(mm_to_pt(first_size[0]), mm_to_pt(first_size[1]))
+    )
     for idx, (w_mm, h_mm) in enumerate(sizes_mm):
-        page = doc.new_page(width=mm_to_pt(w_mm), height=mm_to_pt(h_mm))
-        page.insert_text(
-            (30, 40),
+        doc.setPageSize((mm_to_pt(w_mm), mm_to_pt(h_mm)))
+        doc.setFillColorRGB(0, 0, 0)
+        doc.setFont("Helvetica", 12)
+        doc.drawString(
+            30,
+            mm_to_pt(h_mm) - 40,
             f"Pagina {idx + 1} ({w_mm:g}x{h_mm:g}mm)",
-            fontsize=12,
-            color=(0, 0, 0),
         )
-    doc.save(str(path))
-    doc.close()
+        doc.showPage()
+    doc.save()
     return path
 
 
@@ -163,10 +168,9 @@ def test_dimensoes_exatas_modo_continuo_e_pauta_mm_real(tmp_path: Path) -> None:
             page_height_mm=exp_h_mm if preset == "custom" else None,
             page_orientation=orient,
         )
-        with pymupdf.open(str(out_pdf)) as doc:
-            rect = doc[0].rect
-            assert abs(rect.width - mm_to_pt(exp_w_mm)) < 0.5
-            assert abs(rect.height - mm_to_pt(exp_h_mm)) < 0.5
+        page = PdfReader(str(out_pdf)).pages[0]
+        assert abs(float(page.mediabox.width) - mm_to_pt(exp_w_mm)) < 0.5
+        assert abs(float(page.mediabox.height) - mm_to_pt(exp_h_mm)) < 0.5
 
     # Precisao fisica da pauta_mm = 7.0 em A5 vs A4 (~82.68 px em ambos)
     pags_a4, _ = renderizar_paginas(
@@ -217,10 +221,9 @@ def test_fundo_pdf_original_e_imagem_com_fit_mode(tmp_path: Path) -> None:
         ritmo_humano=False,
         page_size_preset="original",
     )
-    with pymupdf.open(str(out_orig)) as doc:
-        rect = doc[0].rect
-        assert abs(rect.width - mm_to_pt(176.0)) < 0.5
-        assert abs(rect.height - mm_to_pt(250.0)) < 0.5
+    page = PdfReader(str(out_orig)).pages[0]
+    assert abs(float(page.mediabox.width) - mm_to_pt(176.0)) < 0.5
+    assert abs(float(page.mediabox.height) - mm_to_pt(250.0)) < 0.5
 
     # Fundo imagem 4:3 ajustado para A4 com contain/cover/stretch gera dimensao exata A4
     fundo_img = _make_image(tmp_path / "fundo_43.png", (800, 600), (250, 248, 242))
@@ -239,10 +242,9 @@ def test_fundo_pdf_original_e_imagem_com_fit_mode(tmp_path: Path) -> None:
         )
         with Image.open(res["pngs"][0]) as im_out:
             assert im_out.size == (mm_to_px(210.0), mm_to_px(297.0))
-        with pymupdf.open(str(out_fit)) as doc:
-            rect = doc[0].rect
-            assert abs(rect.width - mm_to_pt(210.0)) < 0.5
-            assert abs(rect.height - mm_to_pt(297.0)) < 0.5
+        page = PdfReader(str(out_fit)).pages[0]
+        assert abs(float(page.mediabox.width) - mm_to_pt(210.0)) < 0.5
+        assert abs(float(page.mediabox.height) - mm_to_pt(297.0)) < 0.5
 
 
 def test_imagem_dpi_embutido_e_fallback_sem_dpi(tmp_path: Path) -> None:
@@ -279,11 +281,11 @@ def test_normalizacao_pdf_tamanhos_mistos_e_montagem(tmp_path: Path) -> None:
         page_fit_mode="contain",
     )
     assert res["page_count"] == 3
-    with pymupdf.open(str(out_norm)) as doc:
-        assert len(doc) == 3
-        for pg in doc:
-            assert abs(pg.rect.width - mm_to_pt(170.0)) < 0.5
-            assert abs(pg.rect.height - mm_to_pt(260.0)) < 0.5
+    doc = PdfReader(str(out_norm))
+    assert len(doc.pages) == 3
+    for pg in doc.pages:
+        assert abs(float(pg.mediabox.width) - mm_to_pt(170.0)) < 0.5
+        assert abs(float(pg.mediabox.height) - mm_to_pt(260.0)) < 0.5
 
     # Montagem, anexacao, reordenacao e remocao
     img_p1 = _make_image(tmp_path / "capa.png", (1000, 1400), dpi=(150, 150))

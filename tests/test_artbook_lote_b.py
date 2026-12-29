@@ -7,9 +7,13 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pymupdf
+import pypdfium2 as pdfium
 import pytest
 from PIL import Image
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import RectangleObject
+from reportlab.lib.colors import Color
+from reportlab.pdfgen import canvas
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
@@ -34,20 +38,35 @@ from handwrite.renderer_pdf_regions import renderizar_lista_pdf_regioes  # noqa:
 
 def _criar_pdf_vetorial_quadrantes(path: Path, *, num_pages: int = 1) -> Path:
     """Cria PDF vetorial com 4 quadrantes coloridos e texto vetorial em cada pagina."""
-    doc = pymupdf.Document()
+    doc = canvas.Canvas(str(path), pagesize=(200.0, 300.0))
+    for i in range(num_pages):
+        # PDF coordinates start at the lower-left; preserve the original visual quadrants.
+        for x, y, color in (
+            (0, 150, (1, 0, 0)),
+            (100, 150, (0, 1, 0)),
+            (0, 0, (0, 0, 1)),
+            (100, 0, (1, 1, 0)),
+        ):
+            doc.setFillColorRGB(*color)
+            doc.rect(x, y, 100, 150, fill=1, stroke=0)
+        doc.setFillColorRGB(0, 0, 0)
+        doc.setFont("Helvetica", 14)
+        doc.drawString(20, 260, f"PAGINA {i + 1}")
+        doc.showPage()
+    doc.save()
+    return path
+
+
+def _raster_pdf_page(path: Path, page_index: int = 0) -> Image.Image:
+    doc = pdfium.PdfDocument(str(path))
     try:
-        for i in range(num_pages):
-            page = doc.new_page(width=200.0, height=300.0)
-            # TL=vermelho, TR=verde, BL=azul, BR=amarelo
-            page.draw_rect(pymupdf.Rect(0, 0, 100, 150), color=None, fill=(1, 0, 0))
-            page.draw_rect(pymupdf.Rect(100, 0, 200, 150), color=None, fill=(0, 1, 0))
-            page.draw_rect(pymupdf.Rect(0, 150, 100, 300), color=None, fill=(0, 0, 1))
-            page.draw_rect(pymupdf.Rect(100, 150, 200, 300), color=None, fill=(1, 1, 0))
-            page.insert_text(pymupdf.Point(20, 40), f"PAGINA {i + 1}", fontsize=14, color=(0, 0, 0))
-        doc.save(str(path))
+        page = doc[page_index]
+        try:
+            return page.render(scale=1).to_pil().convert("RGB")
+        finally:
+            page.close()
     finally:
         doc.close()
-    return path
 
 
 def _quadrantes_dominantes(img_rgb: Image.Image) -> tuple[str, str, str, str]:
@@ -130,22 +149,64 @@ def test_impor_pdf_livreto_preserva_vetores_e_dimensoes(tmp_path: Path) -> None:
     assert info["blank_pages"] == 3
     assert dst.is_file()
 
-    with pymupdf.open(str(dst)) as doc:
-        assert len(doc) == 4
+    doc = PdfReader(str(dst))
+    assert len(doc.pages) == 4
+    for p in doc.pages:
         exp_w = mm_to_pt(297.0)
         exp_h = mm_to_pt(210.0)
-        for p in doc:
-            assert abs(p.rect.width - exp_w) < 0.5
-            assert abs(p.rect.height - exp_h) < 0.5
-        # Face 0 (frente folha 1): pagina 5 na esquerda, pagina 1 na direita
-        txt0 = doc[0].get_text()
-        assert "PAGINA 5" in txt0
-        assert "PAGINA 1" in txt0
-        # Garante que o texto permaneceu vetorial (extraivel por area)
-        words_l = doc[0].get_text(clip=pymupdf.Rect(0, 0, exp_w / 2, exp_h))
-        words_r = doc[0].get_text(clip=pymupdf.Rect(exp_w / 2, 0, exp_w, exp_h))
-        assert "PAGINA 5" in words_l
-        assert "PAGINA 1" in words_r
+        assert abs(float(p.mediabox.width) - exp_w) < 0.5
+        assert abs(float(p.mediabox.height) - exp_h) < 0.5
+    # Face 0 (frente folha 1): pagina 5 na esquerda, pagina 1 na direita.
+    text_positions: dict[str, float] = {}
+
+    def _capture_text_x(text: str, cm: tuple, tm: tuple, *_args: object) -> None:
+        for page_label in ("PAGINA 5", "PAGINA 1"):
+            if page_label in text:
+                text_positions[page_label] = tm[4] * cm[0] + tm[5] * cm[2] + cm[4]
+
+    txt0 = doc.pages[0].extract_text(visitor_text=_capture_text_x)
+    assert "PAGINA 5" in txt0
+    assert "PAGINA 1" in txt0
+    # Text remains vector and each page is positioned on its intended half.
+    assert text_positions["PAGINA 5"] < exp_w / 2
+    assert text_positions["PAGINA 1"] > exp_w / 2
+
+
+def test_impor_pdf_livreto_respeita_rotate_e_cropbox_com_origem_nao_zero(
+    tmp_path: Path,
+) -> None:
+    src = tmp_path / "rotate_cropbox.pdf"
+    fixture = canvas.Canvas(str(src), pagesize=(400.0, 500.0))
+    fixture.setFillColorRGB(1, 0, 0)
+    fixture.rect(70, 80, 200, 300, fill=1, stroke=0)
+    fixture.save()
+
+    source_page = PdfReader(str(src)).pages[0]
+    source_page.mediabox = RectangleObject([20, 30, 420, 530])
+    source_page.cropbox = RectangleObject([70, 80, 270, 380])
+    source_page.rotate(90)
+    rotated_src = tmp_path / "rotate_cropbox_nonzero_origin.pdf"
+    writer = PdfWriter()
+    writer.add_page(source_page)
+    with rotated_src.open("wb") as stream:
+        writer.write(stream)
+
+    dst = tmp_path / "livreto_rotate_cropbox.pdf"
+    info = impor_pdf_livreto(
+        rotated_src,
+        dst,
+        sheet_preset="auto",
+        fold_guide=False,
+    )
+
+    assert info["source_pages"] == 1
+    output_page = PdfReader(str(dst)).pages[0]
+    assert abs(float(output_page.mediabox.width) - 600.0) < 0.5
+    assert abs(float(output_page.mediabox.height) - 200.0) < 0.5
+    rendered = _raster_pdf_page(dst)
+    assert rendered.getpixel((150, 100)) == (255, 255, 255)
+    assert rendered.getpixel((450, 100))[0] > 200
+    assert rendered.getpixel((450, 100))[1] < 80
 
 
 @pytest.mark.parametrize("rot_deg", [90, 180, 270])
@@ -166,16 +227,14 @@ def test_paridade_rotacao_cw_lossless_vs_preview(tmp_path: Path, rot_deg: int) -
     assert res["pdf"] == str(out_pdf)
 
     # Verifica dimensoes e quadrantes do PDF exportado (lossless show_pdf_page)
-    with pymupdf.open(str(out_pdf)) as doc:
-        page = doc[0]
-        if rot_deg in (90, 270):
-            assert abs(page.rect.width - 300.0) < 0.5
-            assert abs(page.rect.height - 200.0) < 0.5
-        else:
-            assert abs(page.rect.width - 200.0) < 0.5
-            assert abs(page.rect.height - 300.0) < 0.5
-        pix = page.get_pixmap(colorspace=pymupdf.csRGB, alpha=False)
-        img_exp = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    page = PdfReader(str(out_pdf)).pages[0]
+    if rot_deg in (90, 270):
+        assert abs(float(page.mediabox.width) - 300.0) < 0.5
+        assert abs(float(page.mediabox.height) - 200.0) < 0.5
+    else:
+        assert abs(float(page.mediabox.width) - 200.0) < 0.5
+        assert abs(float(page.mediabox.height) - 300.0) < 0.5
+    img_exp = _raster_pdf_page(out_pdf)
 
     # Verifica paridade exata com preview rasterizar_ajustado
     with abrir_documento_completo(src) as handle:
@@ -191,26 +250,16 @@ def test_paridade_rotacao_cw_lossless_vs_preview(tmp_path: Path, rot_deg: int) -
 
 def test_recorte_e_limpeza_scan_preservam_pagina_vizinha_vetorial(tmp_path: Path) -> None:
     src = tmp_path / "scan_2p.pdf"
-    doc = pymupdf.Document()
-    try:
-        # Pagina 0: papel amarelado (240, 232, 210) + traco cinza escuro (40, 40, 40) + ponto claro (200)
-        p0 = doc.new_page(width=200.0, height=200.0)
-        p0.draw_rect(
-            p0.rect,
-            color=None,
-            fill=(240 / 255.0, 232 / 255.0, 210 / 255.0),
-        )
-        p0.draw_rect(
-            pymupdf.Rect(70, 70, 130, 130),
-            color=None,
-            fill=(40 / 255.0, 40 / 255.0, 40 / 255.0),
-        )
-        # Pagina 1: texto vetorial intacto
-        p1 = doc.new_page(width=200.0, height=200.0)
-        p1.insert_text(pymupdf.Point(20, 60), "VETORIAL INTACTO", fontsize=12)
-        doc.save(str(src))
-    finally:
-        doc.close()
+    doc = canvas.Canvas(str(src), pagesize=(200.0, 200.0))
+    doc.setFillColor(Color(240 / 255.0, 232 / 255.0, 210 / 255.0))
+    doc.rect(0, 0, 200, 200, fill=1, stroke=0)
+    doc.setFillColor(Color(40 / 255.0, 40 / 255.0, 40 / 255.0))
+    doc.rect(70, 70, 60, 60, fill=1, stroke=0)
+    doc.showPage()
+    doc.setFillColorRGB(0, 0, 0)
+    doc.setFont("Helvetica", 12)
+    doc.drawString(20, 140, "VETORIAL INTACTO")
+    doc.save()
 
     out_pdf = tmp_path / "limpo.pdf"
     adj = {
@@ -233,21 +282,19 @@ def test_recorte_e_limpeza_scan_preservam_pagina_vizinha_vetorial(tmp_path: Path
         retornar_paginas=False,
     )
 
-    with pymupdf.open(str(out_pdf)) as out_doc:
-        assert len(out_doc) == 2
-        # Pagina 0 recortada 10% top e left -> 180x180
-        assert abs(out_doc[0].rect.width - 180.0) < 0.5
-        assert abs(out_doc[0].rect.height - 180.0) < 0.5
-        pix0 = out_doc[0].get_pixmap(colorspace=pymupdf.csRGB, alpha=False)
-        arr0 = np.frombuffer(pix0.samples, dtype=np.uint8).reshape(
-            pix0.height, pix0.width, 3
-        )
-        # Canto (papel amarelado) virou branco puro
-        assert tuple(int(v) for v in arr0[5, 5]) == (255, 255, 255)
-        # Traco central escureceu bastante
-        assert int(arr0[arr0.shape[0] // 2, arr0.shape[1] // 2, 0]) <= 30
-        # Pagina 1 permaneceu 100% vetorial
-        assert "VETORIAL INTACTO" in out_doc[1].get_text()
+    out_doc = PdfReader(str(out_pdf))
+    assert len(out_doc.pages) == 2
+    # Pagina 0 recortada 10% top e left -> 180x180
+    assert abs(float(out_doc.pages[0].mediabox.width) - 180.0) < 0.5
+    assert abs(float(out_doc.pages[0].mediabox.height) - 180.0) < 0.5
+    img0 = _raster_pdf_page(out_pdf)
+    arr0 = np.asarray(img0, dtype=np.uint8)
+    # Canto (papel amarelado) virou branco puro
+    assert tuple(int(v) for v in arr0[5, 5]) == (255, 255, 255)
+    # Traco central escureceu bastante
+    assert int(arr0[arr0.shape[0] // 2, arr0.shape[1] // 2, 0]) <= 30
+    # Pagina 1 permaneceu 100% vetorial.
+    assert "VETORIAL INTACTO" in out_doc.pages[1].extract_text()
 
 
 def test_normalizacao_ajuste_e_roundtrip_hwpy(tmp_path: Path) -> None:

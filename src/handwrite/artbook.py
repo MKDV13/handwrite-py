@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import math
+from contextlib import suppress
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
 from PIL import Image
+from pypdf import PdfReader, PdfWriter, Transformation
+from reportlab.pdfgen import canvas
 
-from handwrite.paper import (
-    _salvar_pdf_atomico,
-    mm_to_pt,
-)
+from handwrite.paper import mm_to_pt
 from handwrite.profiles import reject_unc_path
 
 BOOKLET_DIRECTIONS: tuple[str, ...] = ("ltr", "rtl")
@@ -424,8 +425,6 @@ def impor_pdf_livreto(
     fold_guide: bool = True,
 ) -> dict[str, Any]:
     """Impõe um PDF em folhas paisagem 2-up (frente e verso) preservando vetores."""
-    import pymupdf
-
     src_path = Path(reject_unc_path(origem_pdf, "Caminho do PDF de origem"))
     dst_path = Path(reject_unc_path(destino_pdf, "Caminho do PDF de destino"))
     if not src_path.is_file():
@@ -440,73 +439,123 @@ def impor_pdf_livreto(
     )
 
     try:
-        src_ctx = pymupdf.open(str(src_path))
+        src_stream = src_path.open("rb")
     except Exception as exc:
         raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
-
-    out_doc = pymupdf.Document()
     try:
-        with src_ctx as src_doc:
-            if getattr(src_doc, "needs_pass", False):
-                raise ValueError("PDF protegido por senha nao pode ser imposto.")
-            source_pages = len(src_doc)
-            if source_pages == 0:
-                raise ValueError("PDF de origem nao possui paginas.")
+        src_doc = PdfReader(src_stream)
+    except Exception as exc:
+        src_stream.close()
+        raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
 
-            faces = calcular_ordem_livreto(
-                source_pages,
-                direction=cfg["booklet_direction"],
-                blank_position=cfg["booklet_blank_position"],
+    try:
+        if src_doc.is_encrypted:
+            raise ValueError("PDF protegido por senha nao pode ser imposto.")
+        source_pages = len(src_doc.pages)
+        if source_pages == 0:
+            raise ValueError("PDF de origem nao possui paginas.")
+
+        writer = PdfWriter(clone_from=src_doc)
+        source_page_objects = list(writer.pages)
+        faces = calcular_ordem_livreto(
+            source_pages,
+            direction=cfg["booklet_direction"],
+            blank_position=cfg["booklet_blank_position"],
+        )
+        padded_total = len(faces) * 2
+        blank_pages = padded_total - source_pages
+
+        source_page_sizes: list[tuple[float, float]] = []
+        for source_page in source_page_objects:
+            source_page.transfer_rotation_to_content()
+            cropbox = source_page.cropbox
+            source_page.trimbox = cropbox
+            source_page_sizes.append(
+                (float(cropbox.width), float(cropbox.height))
             )
-            padded_total = len(faces) * 2
-            blank_pages = padded_total - source_pages
+        for page_idx in reversed(range(source_pages)):
+            writer.remove_page(page_idx)
 
-            preset_dims = BOOKLET_SHEET_PRESETS[cfg["booklet_sheet"]]
-            if preset_dims is not None:
-                sheet_w_pt = mm_to_pt(preset_dims[0])
-                sheet_h_pt = mm_to_pt(preset_dims[1])
-            else:
-                max_w = max(max(1.0, float(p.rect.width)) for p in src_doc)
-                max_h = max(max(1.0, float(p.rect.height)) for p in src_doc)
-                sheet_w_pt = max_w * 2.0
-                sheet_h_pt = max_h
+        preset_dims = BOOKLET_SHEET_PRESETS[cfg["booklet_sheet"]]
+        if preset_dims is not None:
+            sheet_w_pt = mm_to_pt(preset_dims[0])
+            sheet_h_pt = mm_to_pt(preset_dims[1])
+        else:
+            max_w = max(max(1.0, width) for width, _ in source_page_sizes)
+            max_h = max(max(1.0, height) for _, height in source_page_sizes)
+            sheet_w_pt = max_w * 2.0
+            sheet_h_pt = max_h
 
-            half_w_pt = sheet_w_pt / 2.0
-            out_doc.set_metadata({"title": "handwrite-py - Livreto (Imposicao)"})
+        half_w_pt = sheet_w_pt / 2.0
+        writer.add_metadata({"/Title": "handwrite-py - Livreto (Imposicao)"})
 
-            for left_idx, right_idx in faces:
-                sheet_page = out_doc.new_page(width=sheet_w_pt, height=sheet_h_pt)
-                left_rect = pymupdf.Rect(0.0, 0.0, half_w_pt, sheet_h_pt)
-                right_rect = pymupdf.Rect(half_w_pt, 0.0, sheet_w_pt, sheet_h_pt)
+        for left_idx, right_idx in faces:
+            sheet_page = writer.add_blank_page(width=sheet_w_pt, height=sheet_h_pt)
+            for page_idx, target_left in (
+                (left_idx, 0.0),
+                (right_idx, half_w_pt),
+            ):
+                if page_idx is None:
+                    continue
+                source_page = source_page_objects[page_idx]
+                cropbox = source_page.cropbox
+                source_left = float(cropbox.left)
+                source_bottom = float(cropbox.bottom)
+                source_width, source_height = source_page_sizes[page_idx]
+                target_width = half_w_pt
+                scale = min(
+                    target_width / source_width,
+                    sheet_h_pt / source_height,
+                )
+                translate_x = (
+                    target_left
+                    + (target_width - source_width * scale) / 2.0
+                    - source_left * scale
+                )
+                translate_y = (
+                    (sheet_h_pt - source_height * scale) / 2.0
+                    - source_bottom * scale
+                )
+                sheet_page.merge_transformed_page(
+                    source_page,
+                    Transformation(
+                        (scale, 0.0, 0.0, scale, translate_x, translate_y)
+                    ),
+                    over=True,
+                    expand=False,
+                )
 
-                if left_idx is not None:
-                    sheet_page.show_pdf_page(
-                        left_rect, src_doc, left_idx, keep_proportion=True
-                    )
-                if right_idx is not None:
-                    sheet_page.show_pdf_page(
-                        right_rect, src_doc, right_idx, keep_proportion=True
-                    )
+            if cfg["booklet_fold_guide"]:
+                tick_len = min(10.0, sheet_h_pt * 0.03)
+                overlay_buffer = BytesIO()
+                overlay_canvas = canvas.Canvas(
+                    overlay_buffer, pagesize=(sheet_w_pt, sheet_h_pt)
+                )
+                overlay_canvas.setStrokeColorRGB(0.65, 0.65, 0.65)
+                overlay_canvas.setLineWidth(0.4)
+                overlay_canvas.line(half_w_pt, 0.0, half_w_pt, tick_len)
+                overlay_canvas.line(
+                    half_w_pt,
+                    sheet_h_pt - tick_len,
+                    half_w_pt,
+                    sheet_h_pt,
+                )
+                overlay_canvas.save()
+                overlay_buffer.seek(0)
+                sheet_page.merge_page(PdfReader(overlay_buffer).pages[0])
 
-                if cfg["booklet_fold_guide"]:
-                    tick_len = min(10.0, sheet_h_pt * 0.03)
-                    gray_c = (0.65, 0.65, 0.65)
-                    sheet_page.draw_line(
-                        pymupdf.Point(half_w_pt, 0.0),
-                        pymupdf.Point(half_w_pt, tick_len),
-                        color=gray_c,
-                        width=0.4,
-                    )
-                    sheet_page.draw_line(
-                        pymupdf.Point(half_w_pt, sheet_h_pt - tick_len),
-                        pymupdf.Point(half_w_pt, sheet_h_pt),
-                        color=gray_c,
-                        width=0.4,
-                    )
-
-            _salvar_pdf_atomico(out_doc, dst_path)
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = dst_path.with_suffix(f"{dst_path.suffix}.tmp")
+        try:
+            with tmp_path.open("wb") as output_stream:
+                writer.write(output_stream)
+            tmp_path.replace(dst_path)
+        except Exception:
+            with suppress(OSError):
+                tmp_path.unlink()
+            raise
     finally:
-        out_doc.close()
+        src_stream.close()
 
     return {
         "pdf": str(dst_path),

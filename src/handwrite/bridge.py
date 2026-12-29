@@ -605,6 +605,13 @@ from handwrite.updater import (
     verify_file_sha256,  # noqa: F401
 )
 from handwrite.bridge_updates import BridgeUpdatesMixin
+from handwrite.distribution import (
+    CHANNEL_ENV_VAR,  # noqa: F401
+    CHANNEL_FILE_NAME,  # noqa: F401
+    DEFAULT_CHANNEL,  # noqa: F401
+    SUPPORTED_CHANNELS,  # noqa: F401
+    get_channel,  # noqa: F401
+)
 
 
 class HandwriteBridge(

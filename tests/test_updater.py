@@ -32,7 +32,13 @@ CAPABILITY_KEYS = {
     "staging_dir",
     "can_self_update",
     "reason",
+    "channel",
 }
+
+
+@pytest.fixture(autouse=True)
+def _github_distribution_channel(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(updater, "get_channel", lambda: "github")
 
 
 def test_get_update_capabilities_not_frozen_does_not_create_staging(

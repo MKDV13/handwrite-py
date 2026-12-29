@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from handwrite.distribution import get_channel
 from handwrite.profiles import (
     _is_dir_writable,
     _is_portable_dir,
@@ -89,6 +90,7 @@ class _AssetRedirectBlockedError(urllib.error.HTTPError):
 
 def get_update_capabilities(base_dir: str | Path | None = None) -> dict[str, Any]:
     """Inspeciona elegibilidade de auto-atualizacao sem criar diretorios ou usar rede."""
+    channel = get_channel()
     is_frozen = bool(getattr(sys, "frozen", False))
     platform_name = str(sys.platform)
     resolved_base = (
@@ -115,7 +117,10 @@ def get_update_capabilities(base_dir: str | Path | None = None) -> dict[str, Any
             exe_dir_writable = _is_dir_writable(exe_dir)
             is_portable = _is_portable_dir(exe_dir)
 
-    if not is_frozen:
+    if channel in {"itch", "source"}:
+        can_self_update = False
+        reason: str | None = "store_channel"
+    elif not is_frozen:
         can_self_update = False
         reason: str | None = "not_frozen"
     elif platform_name != "win32":
@@ -143,6 +148,7 @@ def get_update_capabilities(base_dir: str | Path | None = None) -> dict[str, Any
         "staging_dir": str(staging_path),
         "can_self_update": can_self_update,
         "reason": reason,
+        "channel": channel,
     }
 
 

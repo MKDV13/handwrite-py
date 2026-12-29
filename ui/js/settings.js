@@ -42,6 +42,83 @@ const ACTIVE_DOWNLOAD_STATES = new Set([
   "verifying",
   "cancelling",
 ]);
+const SUPPORTED_UPDATE_CHANNELS = new Set(["github", "itch", "source"]);
+const STORE_PAGE_URL = "https://mkdv.itch.io/handwritepy";
+const ALLOWED_RELEASE_PATH_PREFIX = "/MKDV13/handwrite-py/releases";
+
+export function normalizeUpdateChannel(raw) {
+  const cleaned = String(raw ?? "").trim().toLowerCase();
+  return SUPPORTED_UPDATE_CHANNELS.has(cleaned) ? cleaned : null;
+}
+
+export function isCheckOnlyUpdateChannel(channel) {
+  return channel === "itch" || channel === "source";
+}
+
+function hasUnsafeUrlChars(text) {
+  if (!text || text.includes("\\")) return true;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 32 || code === 127) return true;
+  }
+  return false;
+}
+
+export function isAllowedUpdateUrlForChannel(url, channel) {
+  if (typeof url !== "string" || !url) return false;
+  if (hasUnsafeUrlChars(url)) return false;
+  const normChannel = normalizeUpdateChannel(channel);
+  if (normChannel === "itch") {
+    return url === STORE_PAGE_URL || url === `${STORE_PAGE_URL}/`;
+  }
+  if (normChannel === "source" || normChannel === "github") {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return false;
+    }
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.hostname.toLowerCase() !== "github.com" ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      parsed.port !== ""
+    ) {
+      return false;
+    }
+    const rawPath = parsed.pathname;
+    let decodedOnce;
+    let decodedTwice;
+    try {
+      decodedOnce = decodeURIComponent(rawPath);
+      decodedTwice = decodeURIComponent(decodedOnce);
+    } catch {
+      return false;
+    }
+    const candidates = [rawPath, decodedOnce, decodedTwice];
+    for (const candidate of candidates) {
+      if (hasUnsafeUrlChars(candidate) || candidate.includes(";")) {
+        return false;
+      }
+      const segments = candidate.split("/");
+      if (segments.some((seg) => seg === "." || seg === "..")) {
+        return false;
+      }
+    }
+    for (const candidate of [rawPath, decodedOnce]) {
+      const normalized = candidate.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
+      if (
+        normalized !== ALLOWED_RELEASE_PATH_PREFIX &&
+        !normalized.startsWith(`${ALLOWED_RELEASE_PATH_PREFIX}/`)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
 
 export function formatDownloadBytes(bytes) {
   const val = Number(bytes);
@@ -98,9 +175,16 @@ export function createUpdatesController({
     btnCheckUpdates,
   } = elements;
 
+  const channelNoteEl =
+    elements.channelNote ||
+    (typeof document !== "undefined"
+      ? document.getElementById("settings-update-channel-note")
+      : null);
+
   let isCheckingUpdates = false;
   let isApplyingUpdate = false;
   let capabilities = null;
+  let lastCheckChannel = null;
   let downloadState = {
     status: "idle",
     active: false,
@@ -119,8 +203,29 @@ export function createUpdatesController({
   let isPolling = false;
   let lastNotifiedKey = null;
 
+  function getResolvedChannel() {
+    return (
+      normalizeUpdateChannel(capabilities?.channel) ||
+      lastCheckChannel ||
+      normalizeUpdateChannel(state.updateInfo?.channel) ||
+      (capabilities ? "github" : null)
+    );
+  }
+
+  function isCheckOnly() {
+    return isCheckOnlyUpdateChannel(getResolvedChannel());
+  }
+
   function canSelfUpdate() {
-    return Boolean(capabilities?.can_self_update);
+    return !isCheckOnly() && Boolean(capabilities?.can_self_update);
+  }
+
+  function hasValidReleaseUrl(channel = getResolvedChannel()) {
+    const url = state.updateInfo?.releaseUrl;
+    if (channel === "itch" || channel === "source") {
+      return isAllowedUpdateUrlForChannel(url, channel);
+    }
+    return true;
   }
 
   function extractDownloadState(res) {
@@ -205,6 +310,10 @@ export function createUpdatesController({
 
   function applyDownloadState(nextState, { notify = false } = {}) {
     if (!nextState) return;
+    if (isCheckOnly()) {
+      clearPollTimer();
+      return;
+    }
     const wasActive = isUpdateDownloadActive(downloadState);
     downloadState = { ...nextState };
     if (isUpdateDownloadActive(downloadState)) {
@@ -228,8 +337,13 @@ export function createUpdatesController({
       });
     }
 
+    const channel = getResolvedChannel();
+    const isItch = channel === "itch";
+    const isSource = channel === "source";
+    const checkOnly = isItch || isSource;
     const hasUpdate = Boolean(state.updateInfo?.version);
-    const active = isUpdateDownloadActive(downloadState);
+    const validReleaseUrl = hasValidReleaseUrl(channel);
+    const active = !checkOnly && isUpdateDownloadActive(downloadState);
     const status = downloadState?.status || "idle";
     const selfUpdateAllowed = canSelfUpdate();
     const targetVer = hasUpdate
@@ -243,7 +357,12 @@ export function createUpdatesController({
         });
       }
       if (btnUpdateAvailable) {
-        const titleText = t("topbar.updateAvailableTitle", {
+        const titleKey = isItch
+          ? "topbar.updateAvailableTitleItch"
+          : isSource
+            ? "topbar.updateAvailableTitleSource"
+            : "topbar.updateAvailableTitle";
+        const titleText = t(titleKey, {
           version: targetVer,
         });
         btnUpdateAvailable.title = titleText;
@@ -264,69 +383,99 @@ export function createUpdatesController({
       }
     }
 
-    const showProgress =
-      isApplyingUpdate ||
-      active ||
-      status === "ready" ||
-      status === "error" ||
-      status === "cancelled";
-    let statusMessage = "";
-    if (isApplyingUpdate) {
-      statusMessage = t("settings.applyingUpdate");
-    } else if (status === "starting") {
-      statusMessage = t("settings.updateDownloadStarting");
-    } else if (status === "downloading") {
-      const pct = computeDownloadPercent(downloadState);
-      const downloadedStr = formatDownloadBytes(downloadState.bytes_downloaded);
-      if (pct !== null && downloadState.total_bytes > 0) {
-        statusMessage = t("settings.updateDownloadProgress", {
-          percent: Math.round(pct),
-          downloaded: downloadedStr,
-          total: formatDownloadBytes(downloadState.total_bytes),
-        });
+    if (channelNoteEl) {
+      if (isItch) {
+        channelNoteEl.textContent = hasUpdate
+          ? t("settings.updateItchAvailableNote")
+          : t("settings.updateItchManaged");
+        channelNoteEl.classList.remove("is-hidden");
+      } else if (isSource) {
+        channelNoteEl.textContent = hasUpdate
+          ? t("settings.updateSourceAvailableNote")
+          : t("settings.updateSourceManaged");
+        channelNoteEl.classList.remove("is-hidden");
       } else {
-        statusMessage = t("settings.updateDownloadProgressUnknown", {
-          downloaded: downloadedStr,
-        });
+        channelNoteEl.textContent = "";
+        channelNoteEl.classList.add("is-hidden");
       }
-    } else if (status === "verifying") {
-      statusMessage = t("settings.updateVerifying");
-    } else if (status === "cancelling") {
-      statusMessage = t("settings.cancellingDownload");
-    } else if (status === "ready") {
-      statusMessage = t("settings.updateReadyStaged", {
-        version: targetVer,
-      });
-    } else if (status === "cancelled") {
-      statusMessage = t("settings.updateDownloadCancelled");
-    } else if (status === "error") {
-      statusMessage = t("settings.updateDownloadFailed", {
-        error: String(downloadState.error || t("common.error")),
-      });
-    } else if (hasUpdate && capabilities && !selfUpdateAllowed) {
-      statusMessage = t("settings.updateSelfUpdateUnavailable");
     }
 
-    if (progressWrap) {
-      progressWrap.classList.toggle("is-hidden", !showProgress && !statusMessage);
-    }
-    if (progressBar) {
-      const pct = computeDownloadPercent(downloadState);
-      const barWidth =
-        status === "ready"
-          ? 100
-          : pct !== null
-            ? Math.round(pct)
-            : active
-              ? 15
-              : 0;
-      progressBar.style.width = `${barWidth}%`;
-    }
-    if (progressText) {
-      progressText.textContent = statusMessage;
+    if (checkOnly) {
+      if (progressWrap) {
+        progressWrap.classList.add("is-hidden");
+      }
+      if (progressBar) {
+        progressBar.style.width = "0%";
+      }
+      if (progressText) {
+        progressText.textContent = "";
+      }
+    } else {
+      const showProgress =
+        isApplyingUpdate ||
+        active ||
+        status === "ready" ||
+        status === "error" ||
+        status === "cancelled";
+      let statusMessage = "";
+      if (isApplyingUpdate) {
+        statusMessage = t("settings.applyingUpdate");
+      } else if (status === "starting") {
+        statusMessage = t("settings.updateDownloadStarting");
+      } else if (status === "downloading") {
+        const pct = computeDownloadPercent(downloadState);
+        const downloadedStr = formatDownloadBytes(downloadState.bytes_downloaded);
+        if (pct !== null && downloadState.total_bytes > 0) {
+          statusMessage = t("settings.updateDownloadProgress", {
+            percent: Math.round(pct),
+            downloaded: downloadedStr,
+            total: formatDownloadBytes(downloadState.total_bytes),
+          });
+        } else {
+          statusMessage = t("settings.updateDownloadProgressUnknown", {
+            downloaded: downloadedStr,
+          });
+        }
+      } else if (status === "verifying") {
+        statusMessage = t("settings.updateVerifying");
+      } else if (status === "cancelling") {
+        statusMessage = t("settings.cancellingDownload");
+      } else if (status === "ready") {
+        statusMessage = t("settings.updateReadyStaged", {
+          version: targetVer,
+        });
+      } else if (status === "cancelled") {
+        statusMessage = t("settings.updateDownloadCancelled");
+      } else if (status === "error") {
+        statusMessage = t("settings.updateDownloadFailed", {
+          error: String(downloadState.error || t("common.error")),
+        });
+      } else if (hasUpdate && capabilities && !selfUpdateAllowed) {
+        statusMessage = t("settings.updateSelfUpdateUnavailable");
+      }
+
+      if (progressWrap) {
+        progressWrap.classList.toggle("is-hidden", !showProgress && !statusMessage);
+      }
+      if (progressBar) {
+        const pct = computeDownloadPercent(downloadState);
+        const barWidth =
+          status === "ready"
+            ? 100
+            : pct !== null
+              ? Math.round(pct)
+              : active
+                ? 15
+                : 0;
+        progressBar.style.width = `${barWidth}%`;
+      }
+      if (progressText) {
+        progressText.textContent = statusMessage;
+      }
     }
 
     const canStartDownload =
+      !checkOnly &&
       selfUpdateAllowed &&
       hasUpdate &&
       !active &&
@@ -342,6 +491,7 @@ export function createUpdatesController({
     const hasStagedReady =
       status === "ready" && Boolean(downloadState?.staged_path);
     const canApplyUpdate =
+      !checkOnly &&
       selfUpdateAllowed &&
       hasStagedReady &&
       !active &&
@@ -349,28 +499,42 @@ export function createUpdatesController({
     if (btnApplyUpdate) {
       btnApplyUpdate.classList.toggle(
         "is-hidden",
-        !canApplyUpdate && !isApplyingUpdate
+        checkOnly || (!canApplyUpdate && !isApplyingUpdate)
       );
-      btnApplyUpdate.disabled = !canApplyUpdate || isApplyingUpdate;
+      btnApplyUpdate.disabled = checkOnly || !canApplyUpdate || isApplyingUpdate;
       btnApplyUpdate.textContent = isApplyingUpdate
         ? t("settings.applyingUpdateBtn")
         : t("settings.applyUpdate");
     }
 
     if (btnCancelDownload) {
-      btnCancelDownload.classList.toggle("is-hidden", !active);
-      btnCancelDownload.disabled = status === "cancelling" || isApplyingUpdate;
+      btnCancelDownload.classList.toggle("is-hidden", checkOnly || !active);
+      btnCancelDownload.disabled =
+        checkOnly || status === "cancelling" || isApplyingUpdate;
       btnCancelDownload.textContent =
         status === "cancelling"
           ? t("settings.cancellingDownload")
           : t("settings.cancelDownload");
     }
 
-    const showFallbackRelease =
-      hasUpdate && (!selfUpdateAllowed || status === "error");
+    let showFallbackRelease = false;
+    let openBtnLabel = t("settings.openReleasePage");
+    let usePrimaryStyle = false;
+    if (isItch) {
+      showFallbackRelease = hasUpdate && validReleaseUrl;
+      openBtnLabel = t("settings.openStorePage");
+      usePrimaryStyle = showFallbackRelease;
+    } else if (isSource) {
+      showFallbackRelease = hasUpdate && validReleaseUrl;
+      openBtnLabel = t("settings.openReleasePage");
+    } else {
+      showFallbackRelease = hasUpdate && (!selfUpdateAllowed || status === "error");
+      openBtnLabel = t("settings.openReleasePage");
+    }
     if (btnOpenReleasePage) {
       btnOpenReleasePage.classList.toggle("is-hidden", !showFallbackRelease);
-      btnOpenReleasePage.textContent = t("settings.openReleasePage");
+      btnOpenReleasePage.classList.toggle("btn-primary", usePrimaryStyle);
+      btnOpenReleasePage.textContent = openBtnLabel;
     }
 
     if (btnCheckUpdates) {
@@ -383,8 +547,15 @@ export function createUpdatesController({
 
   async function openReleasePage() {
     if (typeof api.open_release_page !== "function") return;
+    const channel = getResolvedChannel();
+    const targetUrl = state.updateInfo?.releaseUrl || null;
+    if (isCheckOnlyUpdateChannel(channel)) {
+      if (!isAllowedUpdateUrlForChannel(targetUrl, channel)) {
+        return;
+      }
+    }
     try {
-      const res = await api.open_release_page(state.updateInfo?.releaseUrl || null);
+      const res = await api.open_release_page(targetUrl);
       if (!res?.ok) {
         showToast(res?.error || t("common.error"), "error");
       }
@@ -409,11 +580,18 @@ export function createUpdatesController({
     } catch {
       capabilities = { can_self_update: false, reason: "error" };
     }
+    if (isCheckOnly()) {
+      clearPollTimer();
+    }
     refreshUI();
     return capabilities;
   }
 
   async function pollDownloadStatus() {
+    if (isCheckOnly()) {
+      clearPollTimer();
+      return;
+    }
     if (isPolling || typeof api.get_update_download_status !== "function") return;
     isPolling = true;
     try {
@@ -432,6 +610,7 @@ export function createUpdatesController({
   }
 
   async function syncDownloadStatus() {
+    if (isCheckOnly()) return;
     if (typeof api.get_update_download_status !== "function") return;
     try {
       const res = await api.get_update_download_status();
@@ -447,6 +626,7 @@ export function createUpdatesController({
   }
 
   async function startDownload() {
+    if (isCheckOnly()) return;
     if (!canSelfUpdate() || typeof api.start_update_download !== "function") {
       await openReleasePage();
       return;
@@ -488,6 +668,7 @@ export function createUpdatesController({
   }
 
   async function applyStagedUpdate() {
+    if (isCheckOnly()) return;
     if (isApplyingUpdate) return;
     if (!canSelfUpdate() || typeof api.apply_staged_update !== "function") {
       await openReleasePage();
@@ -537,6 +718,7 @@ export function createUpdatesController({
   }
 
   async function cancelDownload() {
+    if (isCheckOnly()) return;
     if (typeof api.cancel_update_download !== "function") return;
     if (btnCancelDownload) {
       btnCancelDownload.disabled = true;
@@ -565,35 +747,62 @@ export function createUpdatesController({
     }
     try {
       const res = await api.check_for_updates(Boolean(manual));
+      const resChannel = normalizeUpdateChannel(res?.channel);
+      if (resChannel) {
+        lastCheckChannel = resChannel;
+      }
       if (res?.ok && res.has_update) {
         state.updateInfo = {
           version: res.latest_version,
           releaseUrl: res.release_url,
+          channel: resChannel || getResolvedChannel(),
         };
         refreshUI();
         if (manual) {
-          const actionLabel = canSelfUpdate()
-            ? t("toast.updateOpenRelease")
-            : t("settings.openReleasePage");
+          const channel = getResolvedChannel();
+          const isItch = channel === "itch";
+          const isSource = channel === "source";
+          const validUrl = hasValidReleaseUrl(channel);
+          let toastOptions;
+          if (canSelfUpdate()) {
+            toastOptions = {
+              actionLabel: t("toast.updateOpenRelease"),
+              onAction: () => {
+                onOpenSettings?.();
+                startDownload();
+              },
+            };
+          } else if (isItch) {
+            toastOptions = validUrl
+              ? {
+                  actionLabel: t("settings.openStorePage"),
+                  onAction: openReleasePage,
+                }
+              : undefined;
+          } else if (isSource) {
+            toastOptions = validUrl
+              ? {
+                  actionLabel: t("settings.openReleasePage"),
+                  onAction: openReleasePage,
+                }
+              : undefined;
+          } else {
+            toastOptions = {
+              actionLabel: t("settings.openReleasePage"),
+              onAction: openReleasePage,
+            };
+          }
           showToast(
             t("toast.updateAvailable", {
               version: formatVersion(res.latest_version),
             }),
             "info",
-            {
-              actionLabel,
-              onAction: () => {
-                if (canSelfUpdate()) {
-                  onOpenSettings?.();
-                  startDownload();
-                } else {
-                  openReleasePage();
-                }
-              },
-            }
+            toastOptions
           );
         }
       } else if (res?.ok) {
+        state.updateInfo = null;
+        refreshUI();
         if (manual) {
           showToast(
             t("toast.upToDate", {
@@ -621,6 +830,12 @@ export function createUpdatesController({
   function handleTopbarUpdateClick() {
     if (canSelfUpdate()) {
       onOpenSettings?.();
+    } else if (isCheckOnly()) {
+      if (hasValidReleaseUrl(getResolvedChannel())) {
+        openReleasePage();
+      } else {
+        onOpenSettings?.();
+      }
     } else {
       openReleasePage();
     }

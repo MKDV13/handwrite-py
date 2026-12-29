@@ -1805,6 +1805,12 @@ input[type="range"].range {
   font-weight: 500;
 }
 
+.update-channel-note {
+  margin-top: 4px;
+  max-width: 440px;
+  line-height: 1.4;
+}
+
 .is-hidden {
   display: none !important;
 }

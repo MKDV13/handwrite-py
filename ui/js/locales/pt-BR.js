@@ -18,6 +18,8 @@ export default {
     "topbar.themeAria": "Tema",
     "topbar.updateBadge": "↑ {version}",
     "topbar.updateAvailableTitle": "Nova versão {version} disponível — clique para baixar",
+    "topbar.updateAvailableTitleItch": "Nova versão {version} disponível no itch.io — clique para abrir a página da loja",
+    "topbar.updateAvailableTitleSource": "Nova versão {version} disponível — clique para abrir a página da Release",
 
     "nav.write": "Escrever",
     "nav.profiles": "Minha Caligrafia",
@@ -200,6 +202,11 @@ export default {
     "settings.updateDownloadCancelled": "Download da atualização cancelado.",
     "settings.updateDownloadFailed": "Falha ao baixar atualização: {error}",
     "settings.updateSelfUpdateUnavailable": "Baixe esta versão manualmente pela página da Release.",
+    "settings.openStorePage": "Abrir no itch.io",
+    "settings.updateItchManaged": "As atualizações desta versão são gerenciadas pelo itch.io.",
+    "settings.updateItchAvailableNote": "As atualizações são gerenciadas pelo itch.io. Abra a página da loja para atualizar.",
+    "settings.updateSourceManaged": "Executando a partir do código-fonte. A atualização automática de binário está desativada neste modo.",
+    "settings.updateSourceAvailableNote": "Executando a partir do código-fonte. Atualize pelo repositório ou abra a página da Release.",
 
     "modals.newProfileTitle": "Criar novo perfil",
     "modals.profileName": "Nome do perfil",

@@ -18,6 +18,8 @@ export default {
     "topbar.themeAria": "Тема",
     "topbar.updateBadge": "↑ {version}",
     "topbar.updateAvailableTitle": "Доступна новая версия {version} — нажмите, чтобы скачать",
+    "topbar.updateAvailableTitleItch": "Доступна новая версия {version} на itch.io — нажмите, чтобы открыть страницу магазина",
+    "topbar.updateAvailableTitleSource": "Доступна новая версия {version} — нажмите, чтобы открыть страницу релиза",
 
     "nav.write": "Писать",
     "nav.profiles": "Мой почерк",
@@ -200,6 +202,11 @@ export default {
     "settings.updateDownloadCancelled": "Загрузка обновления отменена.",
     "settings.updateDownloadFailed": "Не удалось скачать обновление: {error}",
     "settings.updateSelfUpdateUnavailable": "Скачайте эту версию вручную со страницы релиза.",
+    "settings.openStorePage": "Открыть на itch.io",
+    "settings.updateItchManaged": "Обновления этой версии управляются через itch.io.",
+    "settings.updateItchAvailableNote": "Обновления управляются через itch.io. Откройте страницу магазина для обновления.",
+    "settings.updateSourceManaged": "Запуск из исходного кода. Автоматическое обновление исполняемого файла отключено в этом режиме.",
+    "settings.updateSourceAvailableNote": "Запуск из исходного кода. Обновите через репозиторий или откройте страницу релиза.",
 
     "modals.newProfileTitle": "Создать новый профиль",
     "modals.profileName": "Название профиля",

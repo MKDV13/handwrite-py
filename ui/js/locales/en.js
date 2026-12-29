@@ -18,6 +18,8 @@ export default {
     "topbar.themeAria": "Theme",
     "topbar.updateBadge": "↑ {version}",
     "topbar.updateAvailableTitle": "New version {version} available — click to download",
+    "topbar.updateAvailableTitleItch": "New version {version} available on itch.io — click to open the store page",
+    "topbar.updateAvailableTitleSource": "New version {version} available — click to open the Release page",
 
     "nav.write": "Write",
     "nav.profiles": "My Handwriting",
@@ -200,6 +202,11 @@ export default {
     "settings.updateDownloadCancelled": "Update download cancelled.",
     "settings.updateDownloadFailed": "Failed to download update: {error}",
     "settings.updateSelfUpdateUnavailable": "Please download this version manually from the Release page.",
+    "settings.openStorePage": "Open on itch.io",
+    "settings.updateItchManaged": "Updates for this version are managed through itch.io.",
+    "settings.updateItchAvailableNote": "Updates are managed through itch.io. Open the store page to update.",
+    "settings.updateSourceManaged": "Running from source code. Automatic binary updates are disabled in this mode.",
+    "settings.updateSourceAvailableNote": "Running from source code. Update via the repository or open the Release page.",
 
     "modals.newProfileTitle": "Create new profile",
     "modals.profileName": "Profile name",

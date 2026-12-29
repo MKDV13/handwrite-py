@@ -7,13 +7,14 @@
 Application de bureau qui transforme du texte saisi et des expressions LaTeX en pages manuscrites réalistes à partir de votre propre écriture capturée sur des feuilles-guides A4 imprimables.
 
 [![Version](https://img.shields.io/badge/version-v1.4.2-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
+[![Licence](https://img.shields.io/badge/licence-MIT-16A34A?style=flat-square)](../LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
 ![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20PyMuPDF-4B5563?style=flat-square)
 
 [🇧🇷 Português](../README.md) · [🇺🇸 English](README.en.md) · [🇪🇸 Español](README.es.md) · 🇫🇷 **Français** · [🇷🇺 Русский](README.ru.md)
 
-[Présentation](#présentation) · [Fonctionnalités et Modules](#fonctionnalités-et-modules) · [Installation et Démarrage Rapide](#installation-et-démarrage-rapide) · [Feuilles-Guides](#flux-rapide-et-remplissage-des-feuilles-guides) · [Exécutable et Confidentialité](#exécutable-windows-et-confidentialité) · [Référence Technique](#référence-technique) · [Crédits](#crédits)
+[Présentation](#présentation) · [Fonctionnalités et Modules](#fonctionnalités-et-modules) · [Installation et Démarrage Rapide](#installation-et-démarrage-rapide) · [Feuilles-Guides](#flux-rapide-et-remplissage-des-feuilles-guides) · [Exécutable et Confidentialité](#exécutable-windows-et-confidentialité) · [Référence Technique](#référence-technique) · [Crédits et Licence](#crédits-et-licence)
 
 </div>
 
@@ -28,7 +29,9 @@ Points clés :
 - **Détection automatique de feuille-guide (OMR) :** les nouvelles feuilles-guides comportent un marqueur OMR en haut qui identifie automatiquement le type/la langue et l'ordre des pages (même numérisées dans le désordre), évitant la sélection manuelle de `layout*.json` (la sélection manuelle reste disponible en secours pour les anciennes feuilles ou les scans de faible qualité). La compatibilité rétroactive conserve le code `6` pour les anciennes feuilles `all_v1` (v1.0.x, sans FR) ; les feuilles `all` de v1.1.0 avec FR utilisent le code `8`.
 - **Support LaTeX Niveau 3 :** rendez des matrices, systèmes, environnements `align`/`align*` et `\boxed`, ainsi que fractions (`\frac`), racines (`\sqrt`), intégrales, sommes, produits, vecteurs et symboles mathématiques/grecs.
 - **Mise en forme inline et figures intégrées :** utilisez le surlignage `[hl]...[/hl]`, le soulignement `[u]...[/u]`, le barré `[s]...[/s]` et des figures dédiées comme `[img:nom|largura=70%|legenda=...]`.
-- **Mode de remplissage PDF (PDF Regions) :** chargez un PDF ou une image, tracez des zones de réponse et remplissez-les avec du contenu manuscrit.
+- **Mode de remplissage PDF (PDF Regions), Artbooks et Studio BD :** chargez un ou plusieurs PDF/images dans un document unifié (jusqu'à `200` pages), gérez les pages depuis la barre de miniatures glissable (réorganiser, ajouter et supprimer), tracez des zones avec alignement horizontal/vertical et utilisez les outils BD : bulles `Rectangle`, `Arrondi` et `Ovale/Ellipse` (avec retour à la ligne elliptique), marge interne (`0–25%`), rotation libre (`-180°` à `+180°`), contour/halo (`0–12 px` + couleur hex), ajustement automatique de l'échelle, `4` préréglages intégrés (*Bulle de dialogue*, *Chuchotement (Petit)*, *SFX / Texte sur dessin*, *Légende / Narration*) et jusqu'à `32` préréglages personnalisés enregistrés dans `.hwpy`.
+- **Formats de page, réglages par page et imposition en livret :** choisissez des formats physiques (`Original`, `A4`, `A5`, `B5` Manga/Artbook `176 × 250 mm`, `Comic US` `170 × 260 mm`, `Carré 21` `210 × 210 mm`, `A3`, `Lettre`, `Légal` et `Personnalisé` de `50` à `600 mm`), orientation `Portrait`/`Paysage` et ajustement `Contenir`/`Couvrir`/`Étirer` ; appliquez des réglages non destructifs par page (rotation `0°`/`90°`/`180°`/`270°`, ajustement spécifique, rognage des bords `0–45%` et nettoyage de scan avec points blanc/noir, niveaux de gris et suppression de bruit) ; et exportez en **livret 2-up** vectoriel en lecture occidentale (`LTR`) ou manga (`RTL`) avec feuille configurable (`Auto`, `A4 Paysage`, `A3 Paysage`, `Lettre Paysage`), placement des pages blanches et discrets repères de pli.
+- **Export sans perte et formats multiples :** choisissez entre `Original / Sans perte` (préserve les PDF vectoriels via PyMuPDF avec rastérisation en 1 passe), `Impression / Manga (600 DPI)`, `Standard (300 DPI)` et `Web / Discord (200 DPI)` ; contrôlez la portée de l'effet scanné (`Encre uniquement` pour préserver le dessin original ou `Page entière`) ; et exportez en **PDF**, séquence numérotée de **PNG** ou **CBZ** (Comic Book ZIP).
 - **Micro-variation procédurale :** `--micro-variacao` règle de petites variations des glyphes pour réduire leur aspect répétitif.
 - **Réglures en mm et feuille personnalisée :** choisissez une réglure intégrée (`6 mm`, `7 mm`, `8 mm`, `10 mm` ou sans réglure) ou importez votre propre PDF/image avec détection automatique des lignes et des marges utiles.
 - **Rythme humain et mode feuille scannée :** ajoutez des variations organiques de ligne de base et d'espacement, changez la couleur d'encre (`Noire`, `Bleue`, `Rouge` ou hexadécimal personnalisé), nettoyez le formatage du texte généré par IA (`Limpar texto de IA` / *Clean AI text*) et appliquez une finition réaliste de scan (papier blanc cassé, texture et légère micro-rotation).
@@ -50,20 +53,22 @@ Points clés :
 | Fichier / Module | Rôle dans le projet | Interface / Point d'entrée |
 | --- | --- | --- |
 | [main.py](../main.py) | Application de bureau principale (`v1.4.2`) via `pywebview` avec 4 onglets : **Écrire**, **Ma Calligraphie**, **Feuille-Guide & Scan** et **Paramètres** | GUI desktop (`python main.py`) |
-| [src/handwrite/bridge.py](../src/handwrite/bridge.py) | Passerelle `HandwriteBridge` (`js_api` de `pywebview`) : aperçus, export PDF continu ou par régions, capture numérique des glyphes, drag-and-drop, séparateur, raccourci Windows et vérificateur de mises à jour | API interne |
+| [src/handwrite/bridge.py](../src/handwrite/bridge.py) | Passerelle `HandwriteBridge` (`js_api` de `pywebview`) : aperçus, export PDF/livret/PNG/CBZ continu ou par régions, réglages par page, capture numérique des glyphes, drag-and-drop, séparateur, raccourci Windows et vérificateur de mises à jour | API interne |
 | [src/handwrite/updater.py](../src/handwrite/updater.py) | Vérification SHA-256, téléchargement en staging et remplacement atomique de l'exécutable sous Windows | API interne |
 | [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Génération des feuilles-guides A4 en PDF avec marqueurs fiduciaires, barre OMR en haut et `layout*.json` de secours | CLI et API |
 | [src/handwrite/extractor.py](../src/handwrite/extractor.py) · [extrair_glifos.py](../extrair_glifos.py) | Normalisation d'éclairage, détection des fiduciaires et de l'OMR, redressement projectif et extraction de glyphes RGBA + `metadados.json` | CLI et API |
-| [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Composition manuscrite, micro-variation procédurale, surlignage/soulignement/barré inline, figures intégrées et export PDF/PNG | CLI et API |
+| [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Composition manuscrite, micro-variation procédurale, surlignage/soulignement/barré inline, figures intégrées, formats physiques de page et export PDF/PNG sans perte via PyMuPDF | CLI et API |
+| [src/handwrite/artbook.py](../src/handwrite/artbook.py) | Imposition en livret 2-up (`LTR`/`RTL`) et réglages non destructifs par page (rotation, rognage et nettoyage de scan) | API interne |
+| [src/handwrite/comics.py](../src/handwrite/comics.py) | Outils de studio BD : bulles elliptiques/arrondies, contour/halo, rotation libre, préréglages de zone et export PNG/CBZ | API interne |
 | [src/handwrite/markup.py](../src/handwrite/markup.py) | Parseur du formatage inline (`[hl]`, `[u]`, `[s]`) et des blocs de figures `[img:...]` | API interne |
 | [src/handwrite/latex.py](../src/handwrite/latex.py) | Parseur et tokeniseur LaTeX Niveau 3 : matrices, systèmes, `align`/`align*` et `\boxed` | API interne |
-| [src/handwrite/paper.py](../src/handwrite/paper.py) | Génération de page A4 réglée/vierge et détection automatique des lignes et marges sur feuille personnalisée (PDF/image) | API interne |
-| [src/handwrite/scanner.py](../src/handwrite/scanner.py) | Finition visuelle de feuille scannée (papier blanc cassé, fusion multiply, texture et micro-rotation) | API interne |
+| [src/handwrite/paper.py](../src/handwrite/paper.py) | Réglures A4, formats physiques de page, conversion DPI/mm, assemblage/édition multipage de PDF/images, profils de qualité et détection de feuille personnalisée | API interne |
+| [src/handwrite/scanner.py](../src/handwrite/scanner.py) | Finition visuelle de feuille scannée (page entière ou encre uniquement, avec absorption, texture et micro-rotation) | API interne |
 | [src/handwrite/profiles.py](../src/handwrite/profiles.py) | Gestion des profils (création, clonage, suppression de variations, ligne de base, écriture atomique et répertoire accessible en écriture) | API interne |
 | [src/handwrite/projects.py](../src/handwrite/projects.py) | Lecture/écriture de projets `.hwpy` (schéma `1.0`) et nettoyage de texte (`limpar_texto_ia`) | API interne |
 | [scripts/gerar_demo_profile.py](../scripts/gerar_demo_profile.py) | Générateur du profil synthétique en lecture seule `Demo` dans `assets/demo_profile/` | Script utilitaire |
 | [ui/js/digital_pad.js](../ui/js/digital_pad.js) | Capture native de glyphes avec le Digital Pad | Module UI / frontend |
-| [ui/js/pdf_regions.js](../ui/js/pdf_regions.js) | Édition et remplissage de régions PDF | Module UI / frontend |
+| [ui/js/pdf_regions.js](../ui/js/pdf_regions.js) | Édition et remplissage de régions PDF, barre de miniatures, réglages par page, livret et outils BD | Module UI / frontend |
 
 ### Formats, réglures et options pris en charge
 
@@ -75,6 +80,8 @@ Points clés :
 | **Projets et layouts** | `.hwpy` (projets), `layout*.json` (secours manuel de feuille-guide) | `.hwpy` peut être déposé sur n'importe quel onglet |
 | **Couleurs d'encre rapides** | `Noire` (`#141414`), `Bleue`, `Rouge` | Accepte aussi le format hexadécimal `#RGB` ou `#RRGGBB` (`--cor` en CLI) |
 | **Langues de l'interface** | `PT-BR`, `EN`, `ES`, `RU`, `FR` | Thèmes : `Système`, `Clair` et `Sombre` |
+| **Formats physiques de page** | `original`, `a4` (`210 × 297 mm`), `a5` (`148 × 210 mm`), `b5` (`176 × 250 mm`), `comic_us` (`170 × 260 mm`), `square_21` (`210 × 210 mm`), `a3` (`297 × 420 mm`), `letter` (`215,9 × 279,4 mm`), `legal` (`215,9 × 355,6 mm`), `custom` (`50–600 mm`) | Orientation `portrait`/`landscape` et ajustement `contain`/`cover`/`stretch` |
+| **Qualité et formats d'export** | `PDF` (standard ou livret 2-up `LTR`/`RTL`), `PNG` (séquence numérotée), `CBZ` (Comic Book ZIP) | Profils `lossless` (défaut), `print_600` (`600 DPI`), `standard_300` (`300 DPI`) et `web` (`200 DPI`) ; effet scanné `ink_only` ou `full_page` |
 
 ## Installation et Démarrage Rapide
 
@@ -170,7 +177,7 @@ Avec `pyinstaller` et `pywebview` installés dans votre `.venv`, lancez [build_e
 build_exe.bat
 ```
 
-Le script s'appuie sur le fichier local `HandwritePy.spec` pour produire `dist\HandwritePy.exe` incluant `ui/`, `assets/demo_profile/` et `assets/icon.ico` (`assets/icon.png` est omis pour réduire la taille de l'exécutable), et crée également le raccourci `HandwritePy.lnk` sur le Bureau.
+Le script s'appuie sur le fichier local `HandwritePy.spec` pour produire `dist\HandwritePy.exe` incluant `ui/`, `assets/demo_profile/` et `assets/icon.ico` (`assets/icon.png` est omis pour réduire la taille de l'exécutable), génère le manifeste `dist\SHA256SUMS.txt` et crée également le raccourci `HandwritePy.lnk` sur le Bureau.
 
 ### Confidentialité
 
@@ -194,6 +201,8 @@ handwrite-py/
 ├── extrair_glifos.py                # Wrapper CLI -> handwrite.extractor
 ├── renderizar_texto.py              # Wrapper CLI -> handwrite.renderer / latex / paper / scanner
 ├── build_exe.bat                    # Script de packaging PyInstaller (Windows)
+├── LICENSE                          # Licence MIT
+├── pyproject.toml                   # Configuration de ruff et pytest
 ├── requirements.txt                 # Dépendances Python
 ├── requirements-dev.txt             # Dépendances de développement et de test
 ├── HandwritePy.spec                 # Configuration de packaging PyInstaller
@@ -207,12 +216,14 @@ handwrite-py/
 │   └── bump_version.py              # Vérification et mise à jour des ancres de version
 ├── src/handwrite/
 │   ├── __init__.py                  # Version (1.4.2) et exports publics
+│   ├── artbook.py                   # Livret 2-up (LTR/RTL) et réglages non destructifs par page
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
 │   ├── bridge_drops.py              # Drag-and-drop de la passerelle
 │   ├── bridge_figures.py            # Résolution des figures de la passerelle
 │   ├── bridge_pdf_regions.py        # Export PDF et remplissage par régions
 │   ├── bridge_updates.py            # Intégration du vérificateur de mises à jour
 │   ├── bridge_utils.py              # Utilitaires partagés de la passerelle
+│   ├── comics.py                    # Studio BD (bulles, halo, rotation, préréglages, PNG/CBZ)
 │   ├── updater.py                   # Vérification SHA-256 et remplacement atomique sous Windows
 │   ├── sheets.py                    # Feuilles-guides A4, fiduciaires et encodage OMR
 │   ├── extractor.py                 # Redressement projectif, OMR et extraction RGBA
@@ -236,13 +247,31 @@ handwrite-py/
 │   │   └── locales/                 # pt-BR.js, en.js, es.js, ru.js, fr.js
 │   └── styles/                      # tokens.css et app.css
 └── tests/
+    ├── _i18n_helper.py              # Helper d'extraction des dictionnaires i18n
     ├── test_pipeline.py             # Test synthétique de bout en bout
     ├── test_backend.py              # Profils, projets, Demo et HandwriteBridge
     ├── test_omr_autodetect.py       # Détection OMR, réordonnancement et secours manuel
+    ├── test_digital_pad.py          # Capture directe de glyphes avec le Digital Pad
+    ├── test_french_support.py       # Support FR, couverture Demo et compatibilité OMR
+    ├── test_latex_level3.py         # Matrices, systèmes, align/align* et \boxed
+    ├── test_highlights_and_figures.py # Balisage inline et blocs de figures
+    ├── test_pdf_regions.py          # Mode de remplissage PDF par régions
+    ├── test_procedural_variation.py # Micro-variation procédurale et option CLI
     ├── test_ui_dnd_split.py         # Séparateur, drag-and-drop et parité i18n
     ├── test_updates.py              # Vérificateur de mises à jour et parité i18n
     ├── test_audit_lote1.py          # Régression et concurrence (audit lot 1)
-    └── test_audit_lote2.py          # Régression et intégration (audit lot 2)
+    ├── test_audit_lote2.py          # Régression et intégration (audit lot 2)
+    ├── test_bump_version.py         # Cohérence et mise à jour des ancres de version
+    ├── test_latex_tokenizer.py      # Handlers du tokenizer LaTeX et dégradation sûre
+    ├── test_logging_setup.py        # Journaux rotatifs UTF-8 et hooks d'exception
+    ├── test_renderer_compose.py     # Pagination, box mode et ordre des calques
+    ├── test_renderer_items.py       # Sélection des glyphes et préparation des tokens
+    ├── test_safe_port.py            # Ports restreints WHATWG/Chromium et drop natif
+    ├── test_updater.py              # Staging, vérification SHA-256 et passerelle
+    ├── test_page_sizing_and_artbook.py # Formats physiques, DPI/mm et édition multipage
+    ├── test_export_quality_lossless.py # Export lossless PyMuPDF et encre scannée
+    ├── test_artbook_lote_b.py       # Livret 2-up, réglages par page et miniatures
+    └── test_comics_lote_c.py        # Bulles, halo, rotation, préréglages et PNG/CBZ
 ```
 
 Flux desktop : le frontend statique dans `ui/` (`PT-BR`, `EN`, `ES`, `RU`, `FR`) communique via `pywebview` (`js_api`) avec `HandwriteBridge` dans [src/handwrite/bridge.py](../src/handwrite/bridge.py), qui orchestre les modules de [src/handwrite/](../src/handwrite/__init__.py) à l'aide d'un serveur HTTP local embarqué (`http_server=True`).
@@ -261,7 +290,7 @@ Flux desktop : le frontend statique dans `ui/` (`PT-BR`, `EN`, `ES`, `RU`, `FR`)
 ### Pipeline interne d'extraction et de rendu
 
 1. **Extraction ([src/handwrite/extractor.py](../src/handwrite/extractor.py)) :** normalisation d'éclairage par division par le fond local estimé → détection des 4 fiduciaires et centre projectif par intersection des diagonales → redressement homographique en `2480 × 3508 px` → lecture optionnelle de la barre OMR → extraction du canal alpha par case avec filtrage du bruit et calcul de `baseline_offset` → écriture atomique de `metadados.json` protégée par un verrou réentrant par profil.
-2. **Rendu ([src/handwrite/renderer.py](../src/handwrite/renderer.py), [src/handwrite/latex.py](../src/handwrite/latex.py), [src/handwrite/paper.py](../src/handwrite/paper.py), [src/handwrite/scanner.py](../src/handwrite/scanner.py)) :** LaTeX Niveau 3 (matrices, systèmes, `align`/`align*`, `\boxed`), balisage inline (`[hl]`, `[u]`, `[s]`) et figures `[img:...]` → retour à la ligne avec rythme humain et micro-variation procédurale → composition sur réglure A4 ou feuille personnalisée → finition scannée optionnelle.
+2. **Rendu et export ([src/handwrite/renderer.py](../src/handwrite/renderer.py), [src/handwrite/latex.py](../src/handwrite/latex.py), [src/handwrite/paper.py](../src/handwrite/paper.py), [src/handwrite/scanner.py](../src/handwrite/scanner.py), [src/handwrite/artbook.py](../src/handwrite/artbook.py), [src/handwrite/comics.py](../src/handwrite/comics.py)) :** LaTeX Niveau 3 (matrices, systèmes, `align`/`align*`, `\boxed`), balisage inline (`[hl]`, `[u]`, `[s]`) et figures `[img:...]` → retour à la ligne avec rythme humain et micro-variation procédurale (ou retour elliptique pour les bulles dans `PDF Regions`) → composition sur réglure A4, format physique configuré ou feuille personnalisée avec réglages non destructifs par page → effet scanné optionnel (`ink_only` pour préserver le dessin ou `full_page`) → export PDF sans perte via PyMuPDF (avec imposition en livret 2-up `LTR`/`RTL` optionnelle), PNG numérotés ou CBZ.
 
 ### Paramètres CLI réels
 
@@ -290,12 +319,19 @@ Flux desktop : le frontend statique dans `ui/` (`PT-BR`, `EN`, `ES`, `RU`, `FR`)
 | `renderizar_texto.py` | `--escaneado` | Applique la finition visuelle de feuille scannée |
 | `renderizar_texto.py` | `--centralizar-equacoes` / `--sem-centralizar-equacoes` | Centre (défaut) ou aligne à gauche les équations en bloc |
 | `renderizar_texto.py` | `--pular-primeira-linha` | Saute la première ligne utile sur toutes les pages rendues |
+| `renderizar_texto.py` | `--pagina` | Format physique de page : `original` (défaut), `a4`, `a5`, `b5`, `comic_us`, `square_21`, `a3`, `letter`, `legal`, `custom` |
+| `renderizar_texto.py` | `--largura-mm` / `--altura-mm` | Largeur et hauteur personnalisées en mm (`50`–`600 mm`, utilisées avec `--pagina custom`) |
+| `renderizar_texto.py` | `--orientacao` | Orientation de la page : `portrait` (défaut) ou `landscape` |
+| `renderizar_texto.py` | `--ajuste-fundo` | Mode d'ajustement de la feuille de fond : `contain` (défaut), `cover` ou `stretch` |
+| `renderizar_texto.py` | `--qualidade` | Profil de qualité du PDF exporté : `lossless` (défaut), `print_600`, `standard_300` ou `web` |
 
 ### Limites d'interface et persistance
 
 - **Drag-and-drop :** jusqu'à `50 MiB` par fichier et `64` fichiers par dépôt, avec nettoyage automatique des fichiers temporaires à la fermeture.
 - **Séparateur de l'éditeur :** plage de `0.28` à `0.72` (défaut `0.50`).
-- **Aperçu rapide :** limité à `10` pages (largeur max. `1100 px`, qualité JPEG `88`) ; l'export PDF inclut tout le document.
+- **Aperçu rapide :** limité à `10` pages en mode continu (largeur max. `1100 px` en mode continu et `1600 px` dans `PDF Regions`, qualité JPEG `92` — `src/handwrite/bridge.py`) ; l'export PDF inclut tout le document.
+- **Documents PDF/images (PDF Regions) :** jusqu'à `200` pages par document, `50 MiB` par fichier, dimension raster max. `12000 px` et limite de `100 000 000` pixels (`src/handwrite/paper.py`).
+- **Format personnalisé et studio BD :** dimensions physiques entre `50` et `600 mm`, jusqu'à `32` préréglages personnalisés de zone par projet, marge interne `0–25%`, rotation `-180°` à `+180°`, halo `0–12 px` et rognage des bords par page `0–45%` (`src/handwrite/paper.py`, `src/handwrite/artbook.py`, `src/handwrite/comics.py`).
 - **Persistance de l'exécutable :** `%LOCALAPPDATA%\HandwritePy` par défaut ; active le mode portable si `portable.flag`, `.portable`, `perfis/`, `preferencias.json` ou `glifos/metadados.json` est présent à côté du `.exe`.
 - **Projets `.hwpy` :** jusqu'à `250` régions, `15 MiB` pour le PDF intégré, `64 MiB` au total pour les figures et `128 MiB` pour le projet complet (`src/handwrite/projects.py`).
 - **Journaux :** `src/handwrite/logging_setup.py` écrit `logs/app.log` en UTF-8, avec rotation à `1 MiB` (`1_048_576` octets) et conservation de `3` sauvegardes.
@@ -317,7 +353,7 @@ Lorsque votre `.venv` est activé :
 pytest tests -q
 ```
 
-La CI exécute `ruff check`, `python scripts/bump_version.py --check`, `pytest tests -q` et la vérification de syntaxe JavaScript avec `node --check` sur `ui/js/*.js`.
+La CI exécute `ruff check`, `python scripts/bump_version.py --check`, `pytest tests -q` et la vérification de syntaxe JavaScript avec `node --check` sur `ui/js/**/*.js`.
 
 ### Fichiers de test
 
@@ -343,11 +379,17 @@ La CI exécute `ruff check`, `python scripts/bump_version.py --check`, `pytest t
 | [tests/test_renderer_items.py](../tests/test_renderer_items.py) | Contexte, choix sans répétition immédiate, warnings uniques et préparation des tokens |
 | [tests/test_safe_port.py](../tests/test_safe_port.py) | Filtre de ports interdits WHATWG/Chromium, port localhost libre et drop natif |
 | [tests/test_updater.py](../tests/test_updater.py) | Capacités de l'updater, staging, vérification SHA-256 et passerelle |
+| [tests/test_page_sizing_and_artbook.py](../tests/test_page_sizing_and_artbook.py) | Formats physiques de page, conversion DPI/mm, ajustement du fond et assemblage/édition multipage |
+| [tests/test_export_quality_lossless.py](../tests/test_export_quality_lossless.py) | Export PDF lossless/vectoriel via PyMuPDF, rastérisation en 1 passe et effet scanné sur l'encre seule |
+| [tests/test_artbook_lote_b.py](../tests/test_artbook_lote_b.py) | Imposition en livret (`LTR`/`RTL`), réglages non destructifs par page, nettoyage de scan et miniatures |
+| [tests/test_comics_lote_c.py](../tests/test_comics_lote_c.py) | Studio BD : bulles elliptiques/arrondies, contour/halo, rotation libre, auto-ajustement, préréglages et export PNG/CBZ |
 
 > **Note :** pour régénérer le profil synthétique intégré dans `assets/demo_profile/`, exécutez `python scripts/gerar_demo_profile.py` (utilise les polices TTF du système).
 
 </details>
 
-## Crédits
+## Crédits et Licence
 
 Développé et maintenu par [MKDV13](https://github.com/MKDV13) — dépôt officiel [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.4.2`).
+
+Distribué sous la [Licence MIT](../LICENSE).

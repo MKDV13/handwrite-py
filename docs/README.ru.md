@@ -7,13 +7,14 @@
 Настольное приложение, которое превращает набранный текст и математические формулы LaTeX в реалистичные рукописные страницы на основе вашего собственного почерка, собранного с печатных бланков формата A4.
 
 [![Версия](https://img.shields.io/badge/версия-v1.4.2-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
+[![Лицензия](https://img.shields.io/badge/лицензия-MIT-16A34A?style=flat-square)](../LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
 ![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20PyMuPDF-4B5563?style=flat-square)
 
 [🇧🇷 Português](../README.md) · [🇺🇸 English](README.en.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md) · 🇷🇺 **Русский**
 
-[Обзор](#обзор) · [Возможности и модули](#возможности-и-модули) · [Установка и быстрый старт](#установка-и-быстрый-старт) · [Бланки](#быстрый-порядок-работы-и-заполнение-бланков) · [Исполняемый файл и конфиденциальность](#исполняемый-файл-windows-и-конфиденциальность) · [Техническая справка](#техническая-справка) · [Авторы](#авторы)
+[Обзор](#обзор) · [Возможности и модули](#возможности-и-модули) · [Установка и быстрый старт](#установка-и-быстрый-старт) · [Бланки](#быстрый-порядок-работы-и-заполнение-бланков) · [Исполняемый файл и конфиденциальность](#исполняемый-файл-windows-и-конфиденциальность) · [Техническая справка](#техническая-справка) · [Авторы и лицензия](#авторы-и-лицензия)
 
 </div>
 
@@ -28,7 +29,9 @@
 - **Автоопределение бланка (OMR):** новые бланки снабжены маркером OMR в верхней части, который автоматически определяет тип/язык бланка и порядок страниц (даже если они отсканированы вразнобой), избавляя от ручного выбора `layout*.json` (ручной выбор остаётся доступным как резервный вариант для старых бланков или сканов низкого качества). Обратная совместимость сохраняет код `6` для старых листов `all_v1` (v1.0.x без FR); листы `all` версии v1.1.0 с FR используют код `8`.
 - **Поддержка LaTeX уровня 3:** рендеринг матриц, систем, окружений `align`/`align*` и `\boxed`, а также дробей (`\frac`), корней (`\sqrt`), интегралов, сумм, произведений, векторов и греческих/математических символов.
 - **Встроенное форматирование и рисунки:** используйте выделение `[hl]...[/hl]`, подчёркивание `[u]...[/u]`, зачёркивание `[s]...[/s]` и отдельные рисунки, например `[img:name|largura=70%|legenda=...]`.
-- **Режим заполнения PDF (PDF Regions):** загрузите PDF или изображение, нарисуйте области ответов и заполните каждую рукописным содержимым.
+- **Режим заполнения PDF (PDF Regions), артбуки и студия комиксов:** загрузите один или несколько PDF/изображений в единый документ (до `200` страниц), управляйте страницами через перетаскиваемую ленту миниатюр (сортировка, добавление и удаление), рисуйте области с горизонтальным/вертикальным выравниванием и используйте инструменты комиксов: пузыри `Прямоугольник`, `Скруглённый` и `Овал/Эллипс` (с переносом строк по форме эллипса), отступ (`0–25%`), свободный поворот (`-180°` до `+180°`), контур/ореол (`0–12 px` + цвет HEX), автоподбор масштаба, `4` встроенных пресета (*Речь (Овальный пузырь)*, *Шёпот (Мелкий)*, *SFX / Текст поверх рисунка*, *Подпись / Нарратив*) и до `32` пользовательских пресетов, сохраняемых в `.hwpy`.
+- **Размеры страниц, настройки по страницам и спуск полос буклета:** выбирайте физические пресеты (`Original`, `A4`, `A5`, `B5` Манга/Артбук `176 × 250 мм`, `Комикс US` `170 × 260 мм`, `Квадрат 21` `210 × 210 мм`, `A3`, `Letter`, `Legal` и `Свой` от `50` до `600 мм`), ориентацию `Книжная`/`Альбомная` и вписывание `Вписать`/`Заполнить`/`Растянуть`; применяйте недеструктивные настройки для каждой страницы (поворот `0°`/`90°`/`180°`/`270°`, переопределение вписывания, обрезка полей `0–45%` и очистка скана с точками белого/чёрного, оттенками серого и удалением шума); и экспортируйте векторный **буклет 2-up** с западным (`LTR`) или манга-порядком (`RTL`), настраиваемым листом (`Auto`, `A4 Альбом`, `A3 Альбом`, `Letter Альбом`), размещением пустых страниц и тонкими метками сгиба.
+- **Экспорт без потерь и несколько форматов:** выбирайте `Original / Без потерь` (сохраняет векторные PDF через PyMuPDF с однопроходной растеризацией), `Печать / Манга (600 DPI)`, `Стандарт (300 DPI)` и `Web / Discord (200 DPI)`; управляйте областью эффекта скана (`Только на чернилах`, чтобы сохранить исходный рисунок, или `Весь лист`); и экспортируйте в **PDF**, пронумерованную серию **PNG** или **CBZ** (Comic Book ZIP).
 - **Процедурная микровариация:** `--micro-variacao` задаёт небольшие вариации глифов, уменьшая повторяемость.
 - **Линовка в миллиметрах и свой лист:** используйте встроенные шаблоны линовки (`6 мм`, `7 мм`, `8 мм`, `10 мм` или `Без линовки`) либо загрузите собственный лист (`Свой лист (PDF/Изобр.)`) с автоматическим определением линий и рабочих полей.
 - **Живой ритм письма и режим скана листа:** добавляйте естественные колебания базовой линии и интервалов, переключайте цвета чернил (`Чёрные`, `Синие`, `Красные` или произвольный HEX), очищайте форматирование текста ИИ (`Очистить текст ИИ`) и применяйте реалистичную обработку под скан (слегка тёплая бумага, текстура и микроповорот).
@@ -50,20 +53,22 @@
 | Файл / Модуль | Назначение | Интерфейс / Точка входа |
 | --- | --- | --- |
 | [main.py](../main.py) | Основное настольное приложение (`v1.4.2`) на `pywebview` с 4 вкладками: **Писать**, **Мой почерк**, **Бланки и скан** и **Настройки** | GUI (`python main.py`) |
-| [src/handwrite/bridge.py](../src/handwrite/bridge.py) | Мост `HandwriteBridge` (`js_api` для `pywebview`): предпросмотр, непрерывный экспорт PDF или по регионам, цифровой захват глифов, drag-and-drop, разделитель, ярлык Windows и проверка обновлений | Внутренний API |
+| [src/handwrite/bridge.py](../src/handwrite/bridge.py) | Мост `HandwriteBridge` (`js_api` для `pywebview`): предпросмотр, непрерывный экспорт PDF/буклета/PNG/CBZ или по регионам, настройки страниц, цифровой захват глифов, drag-and-drop, разделитель, ярлык Windows и проверка обновлений | Внутренний API |
 | [src/handwrite/updater.py](../src/handwrite/updater.py) | Проверка SHA-256, загрузка в staging и атомарная замена исполняемого файла в Windows | Внутренний API |
 | [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Генерация бланков A4 в PDF с реперными маркерами, верхней полосой OMR и резервным `layout*.json` | CLI и API |
 | [src/handwrite/extractor.py](../src/handwrite/extractor.py) · [extrair_glifos.py](../extrair_glifos.py) | Нормализация освещения, поиск реперов и OMR, проективное выравнивание и извлечение глифов RGBA + `metadados.json` | CLI и API |
-| [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Рукописная вёрстка, процедурная микровариация, встроенное выделение/подчёркивание/зачёркивание, рисунки и экспорт PDF/PNG | CLI и API |
+| [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Рукописная вёрстка, процедурная микровариация, встроенное выделение/подчёркивание/зачёркивание, рисунки, физические размеры страниц и экспорт PDF/PNG без потерь через PyMuPDF | CLI и API |
+| [src/handwrite/artbook.py](../src/handwrite/artbook.py) | Спуск полос буклета 2-up (`LTR`/`RTL`) и недеструктивные настройки страниц (поворот, обрезка и очистка скана) | Внутренний API |
+| [src/handwrite/comics.py](../src/handwrite/comics.py) | Инструменты студии комиксов: овальные/скруглённые пузыри, контур/ореол, свободный поворот, пресеты областей и экспорт PNG/CBZ | Внутренний API |
 | [src/handwrite/markup.py](../src/handwrite/markup.py) | Парсер inline-разметки (`[hl]`, `[u]`, `[s]`) и блоков рисунков `[img:...]` | Внутренний API |
 | [src/handwrite/latex.py](../src/handwrite/latex.py) | Парсер и токенизатор LaTeX уровня 3: матрицы, системы, `align`/`align*` и `\boxed` | Внутренний API |
-| [src/handwrite/paper.py](../src/handwrite/paper.py) | Создание линованной/чистой страницы A4 и автоопределение линий и полей на своём листе (PDF/изображение) | Внутренний API |
-| [src/handwrite/scanner.py](../src/handwrite/scanner.py) | Визуальная обработка под скан (бумага off-white, наложение multiply, текстура и микроповорот) | Внутренний API |
+| [src/handwrite/paper.py](../src/handwrite/paper.py) | Линовка A4, физические пресеты страниц, пересчёт DPI/mm, сборка/редактирование многостраничных PDF/изображений, профили качества и распознавание своего листа | Внутренний API |
+| [src/handwrite/scanner.py](../src/handwrite/scanner.py) | Визуальная обработка под скан (весь лист или только чернила, с впитыванием, текстурой и микроповоротом) | Внутренний API |
 | [src/handwrite/profiles.py](../src/handwrite/profiles.py) | Управление профилями (создание, клонирование, удаление вариантов, базовая линия, атомарная запись и выбор рабочей папки) | Внутренний API |
 | [src/handwrite/projects.py](../src/handwrite/projects.py) | Чтение/запись проектов `.hwpy` (схема `1.0`) и очистка текста (`limpar_texto_ia`) | Внутренний API |
 | [scripts/gerar_demo_profile.py](../scripts/gerar_demo_profile.py) | Генератор синтетического профиля только для чтения `Demo` в `assets/demo_profile/` | Вспомогательный скрипт |
 | [ui/js/digital_pad.js](../ui/js/digital_pad.js) | Встроенный Digital Pad для захвата глифов | Модуль UI / frontend |
-| [ui/js/pdf_regions.js](../ui/js/pdf_regions.js) | Редактирование и заполнение областей PDF | Модуль UI / frontend |
+| [ui/js/pdf_regions.js](../ui/js/pdf_regions.js) | Редактирование и заполнение областей PDF, лента миниатюр, настройки страниц, буклет и инструменты комиксов | Модуль UI / frontend |
 
 ### Поддерживаемые форматы, линовки и параметры
 
@@ -75,6 +80,8 @@
 | **Проекты и разметка** | `.hwpy` (проекты), `layout*.json` (резервная разметка бланка) | `.hwpy` можно перетаскивать на любую вкладку |
 | **Быстрые цвета чернил** | `Чёрные` (`#141414`), `Синие`, `Красные` | Также поддерживается HEX `#RGB` или `#RRGGBB` (`--cor` в CLI) |
 | **Языки интерфейса** | `PT-BR`, `EN`, `ES`, `RU`, `FR` | Темы: `Системная`, `Светлая` и `Тёмная` |
+| **Физические размеры страниц** | `original`, `a4` (`210 × 297 мм`), `a5` (`148 × 210 мм`), `b5` (`176 × 250 мм`), `comic_us` (`170 × 260 мм`), `square_21` (`210 × 210 мм`), `a3` (`297 × 420 мм`), `letter` (`215,9 × 279,4 мм`), `legal` (`215,9 × 355,6 мм`), `custom` (`50–600 мм`) | Ориентация `portrait`/`landscape` и вписывание `contain`/`cover`/`stretch` |
+| **Качество и форматы экспорта** | `PDF` (обычный или буклет 2-up `LTR`/`RTL`), `PNG` (нумерованная серия), `CBZ` (Comic Book ZIP) | Профили `lossless` (по умолчанию), `print_600` (`600 DPI`), `standard_300` (`300 DPI`) и `web` (`200 DPI`); эффект скана `ink_only` или `full_page` |
 
 ## Установка и быстрый старт
 
@@ -170,7 +177,7 @@ REM 3. Отрендерить файл .txt (UTF-8) с линовкой 7 мм, 
 build_exe.bat
 ```
 
-Скрипт использует локальный файл `HandwritePy.spec` для сборки `dist\HandwritePy.exe` со встроенными `ui/`, `assets/demo_profile/` и `assets/icon.ico` (`assets/icon.png` исключён для уменьшения размера исполняемого файла), а также создаёт ярлык `HandwritePy.lnk` на рабочем столе.
+Скрипт использует локальный файл `HandwritePy.spec` для сборки `dist\HandwritePy.exe` со встроенными `ui/`, `assets/demo_profile/` и `assets/icon.ico` (`assets/icon.png` исключён для уменьшения размера исполняемого файла), генерирует манифест `dist\SHA256SUMS.txt`, а также создаёт ярлык `HandwritePy.lnk` на рабочем столе.
 
 ### Конфиденциальность
 
@@ -194,6 +201,8 @@ handwrite-py/
 ├── extrair_glifos.py                # CLI-обёртка -> handwrite.extractor
 ├── renderizar_texto.py              # CLI-обёртка -> handwrite.renderer / latex / paper / scanner
 ├── build_exe.bat                    # Скрипт сборки PyInstaller (Windows)
+├── LICENSE                          # Лицензия MIT
+├── pyproject.toml                   # Конфигурация ruff и pytest
 ├── requirements.txt                 # Зависимости Python
 ├── requirements-dev.txt             # Зависимости разработки и тестирования
 ├── HandwritePy.spec                 # Конфигурация упаковки PyInstaller
@@ -207,12 +216,14 @@ handwrite-py/
 │   └── bump_version.py              # Проверка и обновление версионных привязок
 ├── src/handwrite/
 │   ├── __init__.py                  # Версия (1.4.2) и публичный экспорт
+│   ├── artbook.py                   # Буклет 2-up (LTR/RTL) и недеструктивные настройки страниц
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
 │   ├── bridge_drops.py              # Drag-and-drop моста
 │   ├── bridge_figures.py            # Разрешение рисунков в мосте
 │   ├── bridge_pdf_regions.py        # Экспорт и заполнение PDF по областям
 │   ├── bridge_updates.py            # Интеграция проверки обновлений
 │   ├── bridge_utils.py              # Общие утилиты моста
+│   ├── comics.py                    # Студия комиксов (пузыри, ореол, поворот, пресеты, PNG/CBZ)
 │   ├── updater.py                   # Проверка SHA-256 и атомарная замена в Windows
 │   ├── sheets.py                    # Бланки A4, реперные метки и кодирование OMR
 │   ├── extractor.py                 # Проективное выравнивание, OMR и извлечение RGBA
@@ -236,13 +247,31 @@ handwrite-py/
 │   │   └── locales/                 # pt-BR.js, en.js, es.js, ru.js, fr.js
 │   └── styles/                      # tokens.css и app.css
 └── tests/
+    ├── _i18n_helper.py              # Хелпер для извлечения словарей i18n
     ├── test_pipeline.py             # Сквозной синтетический тест пайплайна
     ├── test_backend.py              # Профили, проекты, Demo и HandwriteBridge
     ├── test_omr_autodetect.py       # Автоопределение OMR, сортировка и ручной резерв
+    ├── test_digital_pad.py          # Прямой захват глифов в Digital Pad
+    ├── test_french_support.py       # Поддержка FR, покрытие Demo и совместимость OMR
+    ├── test_latex_level3.py         # Матрицы, системы, align/align* и \boxed
+    ├── test_highlights_and_figures.py # Inline-разметка и блоки рисунков
+    ├── test_pdf_regions.py          # Заполнение PDF по областям
+    ├── test_procedural_variation.py # Процедурная микровариация и CLI
     ├── test_ui_dnd_split.py         # Разделитель, drag-and-drop и паритет i18n
     ├── test_updates.py              # Проверка обновлений и паритет i18n
     ├── test_audit_lote1.py          # Регрессия и многопоточность (аудит пакет 1)
-    └── test_audit_lote2.py          # Регрессия и интеграция (аудит пакет 2)
+    ├── test_audit_lote2.py          # Регрессия и интеграция (аудит пакет 2)
+    ├── test_bump_version.py         # Согласованность и обновление версионных привязок
+    ├── test_latex_tokenizer.py      # Обработчики токенизатора LaTeX и безопасная деградация
+    ├── test_logging_setup.py        # Ротация логов UTF-8 и хуки исключений
+    ├── test_renderer_compose.py     # Пагинация, box mode и порядок слоёв
+    ├── test_renderer_items.py       # Выбор глифов и подготовка токенов
+    ├── test_safe_port.py            # Ограниченные порты WHATWG/Chromium и нативный drop
+    ├── test_updater.py              # Staging, проверка SHA-256 и мост updater
+    ├── test_page_sizing_and_artbook.py # Физические пресеты, DPI/mm и многостраничность
+    ├── test_export_quality_lossless.py # Lossless-экспорт PyMuPDF и чернила под скан
+    ├── test_artbook_lote_b.py       # Буклет 2-up, настройки страниц и миниатюры
+    └── test_comics_lote_c.py        # Пузыри, ореол, поворот, пресеты и PNG/CBZ
 ```
 
 Схема работы: статический фронтенд в `ui/` (`PT-BR`, `EN`, `ES`, `RU`, `FR`) взаимодействует через `pywebview` (`js_api`) с `HandwriteBridge` в [src/handwrite/bridge.py](../src/handwrite/bridge.py), который вызывает модули [src/handwrite/](../src/handwrite/__init__.py) со встроенным локальным HTTP-сервером (`http_server=True`).
@@ -261,7 +290,7 @@ handwrite-py/
 ### Внутренний пайплайн извлечения и рендеринга
 
 1. **Извлечение ([src/handwrite/extractor.py](../src/handwrite/extractor.py)):** нормализация освещения делением на оценённый локальный фон → поиск 4 реперных меток и проективного центра по пересечению диагоналей → гомография в `2480 × 3508 px` → опциональное чтение полосы OMR → извлечение альфа-канала каждой ячейки с фильтрацией шума и расчётом `baseline_offset` → атомарная запись `metadados.json` под реентерабельной блокировкой профиля.
-2. **Рендеринг ([src/handwrite/renderer.py](../src/handwrite/renderer.py), [src/handwrite/latex.py](../src/handwrite/latex.py), [src/handwrite/paper.py](../src/handwrite/paper.py), [src/handwrite/scanner.py](../src/handwrite/scanner.py)):** LaTeX уровня 3 (матрицы, системы, `align`/`align*`, `\boxed`), inline-разметка (`[hl]`, `[u]`, `[s]`) и рисунки `[img:...]` → перенос строк с человеческим ритмом и процедурной микровариацией → композиция на линованной A4 или своём листе → опциональная обработка под скан.
+2. **Рендеринг и экспорт ([src/handwrite/renderer.py](../src/handwrite/renderer.py), [src/handwrite/latex.py](../src/handwrite/latex.py), [src/handwrite/paper.py](../src/handwrite/paper.py), [src/handwrite/scanner.py](../src/handwrite/scanner.py), [src/handwrite/artbook.py](../src/handwrite/artbook.py), [src/handwrite/comics.py](../src/handwrite/comics.py)):** LaTeX уровня 3 (матрицы, системы, `align`/`align*`, `\boxed`), inline-разметка (`[hl]`, `[u]`, `[s]`) и рисунки `[img:...]` → перенос строк с человеческим ритмом и процедурной микровариацией (или эллиптический перенос для пузырей в `PDF Regions`) → композиция на линованной A4, заданном физическом формате или своём листе с недеструктивными настройками страниц → опциональный эффект скана (`ink_only` для сохранения рисунка или `full_page`) → экспорт PDF без потерь через PyMuPDF (с опциональным спуском полос буклета 2-up `LTR`/`RTL`), нумерованные PNG или CBZ.
 
 ### Актуальные параметры CLI
 
@@ -290,12 +319,19 @@ handwrite-py/
 | `renderizar_texto.py` | `--escaneado` | Применяет визуальную обработку под скан |
 | `renderizar_texto.py` | `--centralizar-equacoes` / `--sem-centralizar-equacoes` | Центрирует (по умолчанию) или выравнивает по левому краю блочные уравнения |
 | `renderizar_texto.py` | `--pular-primeira-linha` | Пропускает первую рабочую строку на каждой странице |
+| `renderizar_texto.py` | `--pagina` | Физический пресет страницы: `original` (по умолчанию), `a4`, `a5`, `b5`, `comic_us`, `square_21`, `a3`, `letter`, `legal`, `custom` |
+| `renderizar_texto.py` | `--largura-mm` / `--altura-mm` | Пользовательские ширина и высота в мм (`50`–`600 мм`, с `--pagina custom`) |
+| `renderizar_texto.py` | `--orientacao` | Ориентация страницы: `portrait` (по умолчанию) или `landscape` |
+| `renderizar_texto.py` | `--ajuste-fundo` | Режим вписывания фона: `contain` (по умолчанию), `cover` или `stretch` |
+| `renderizar_texto.py` | `--qualidade` | Профиль качества экспортируемого PDF: `lossless` (по умолчанию), `print_600`, `standard_300` или `web` |
 
 ### Ограничения интерфейса и хранение данных
 
 - **Drag-and-drop:** до `50 MiB` на файл и до `64` файлов за перетаскивание, с автоматической очисткой временных файлов при закрытии окна.
 - **Разделитель редактора:** диапазон от `0.28` до `0.72` (по умолчанию `0.50`).
-- **Быстрый предпросмотр:** ограничен `10` страницами (макс. ширина `1100 px`, качество JPEG `88`); экспорт PDF включает весь документ.
+- **Быстрый предпросмотр:** ограничен `10` страницами в непрерывном режиме (макс. ширина `1100 px` в непрерывном режиме и `1600 px` в `PDF Regions`, качество JPEG `92` — `src/handwrite/bridge.py`); экспорт PDF включает весь документ.
+- **Документы PDF/изображений (PDF Regions):** до `200` страниц на документ, `50 MiB` на файл, макс. размер растра `12000 px` и лимит `100 000 000` пикселей (`src/handwrite/paper.py`).
+- **Свой размер страницы и студия комиксов:** физические размеры от `50` до `600 мм`, до `32` пользовательских пресетов областей на проект, отступ `0–25%`, поворот от `-180°` до `+180°`, ореол `0–12 px` и обрезка краёв страницы `0–45%` (`src/handwrite/paper.py`, `src/handwrite/artbook.py`, `src/handwrite/comics.py`).
 - **Хранение в `.exe`:** по умолчанию `%LOCALAPPDATA%\HandwritePy`; портативный режим включается при наличии `portable.flag`, `.portable`, `perfis/`, `preferencias.json` или `glifos/metadados.json` рядом с `.exe`.
 - **Проекты `.hwpy`:** до `250` областей, `15 MiB` для встроенного PDF, `64 MiB` суммарно для рисунков и `128 MiB` для всего проекта (`src/handwrite/projects.py`).
 - **Логи:** `src/handwrite/logging_setup.py` записывает UTF-8 в `logs/app.log`, ротирует файл при `1 MiB` (`1_048_576` байт) и хранит `3` резервные копии.
@@ -317,7 +353,7 @@ handwrite-py/
 pytest tests -q
 ```
 
-CI выполняет `ruff check`, `python scripts/bump_version.py --check`, `pytest tests -q` и проверку синтаксиса JavaScript через `node --check` для `ui/js/*.js`.
+CI выполняет `ruff check`, `python scripts/bump_version.py --check`, `pytest tests -q` и проверку синтаксиса JavaScript через `node --check` для `ui/js/**/*.js`.
 
 ### Тестовые файлы
 
@@ -343,11 +379,17 @@ CI выполняет `ruff check`, `python scripts/bump_version.py --check`, `p
 | [tests/test_renderer_items.py](../tests/test_renderer_items.py) | Контекст, выбор без немедленного повтора, уникальные warnings и подготовка токенов |
 | [tests/test_safe_port.py](../tests/test_safe_port.py) | Фильтр портов WHATWG/Chromium, свободный localhost-порт и нативный drop |
 | [tests/test_updater.py](../tests/test_updater.py) | Возможности updater, staging, проверка SHA-256 и мост |
+| [tests/test_page_sizing_and_artbook.py](../tests/test_page_sizing_and_artbook.py) | Физические пресеты страниц, пересчёт DPI/mm, вписывание фона и сборка/редактирование многостраничных документов |
+| [tests/test_export_quality_lossless.py](../tests/test_export_quality_lossless.py) | Экспорт PDF lossless/вектор через PyMuPDF, однопроходный растр и эффект скана только на чернилах |
+| [tests/test_artbook_lote_b.py](../tests/test_artbook_lote_b.py) | Спуск полос буклета (`LTR`/`RTL`), недеструктивные настройки страниц, очистка скана и миниатюры |
+| [tests/test_comics_lote_c.py](../tests/test_comics_lote_c.py) | Студия комиксов: овальные/скруглённые пузыри, контур/ореол, свободный поворот, автоподбор, пресеты и экспорт PNG/CBZ |
 
 > **Примечание:** чтобы перегенерировать встроенный синтетический профиль в `assets/demo_profile/`, выполните `python scripts/gerar_demo_profile.py` (использует системные шрифты TTF).
 
 </details>
 
-## Авторы
+## Авторы и лицензия
 
 Разработка и поддержка: [MKDV13](https://github.com/MKDV13) — официальный репозиторий [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.4.2`).
+
+Распространяется под [лицензией MIT](../LICENSE).

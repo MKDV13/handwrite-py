@@ -37,8 +37,11 @@ CAPABILITY_KEYS = {
 
 
 @pytest.fixture(autouse=True)
-def _github_distribution_channel(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(updater, "get_channel", lambda: "github")
+def _github_distribution_channel():
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(updater, "get_channel", lambda: "github")
+        mp.setattr(bridge_mod, "get_channel", lambda: "github")
+        yield
 
 
 def test_get_update_capabilities_not_frozen_does_not_create_staging(
@@ -882,6 +885,7 @@ def test_bridge_update_download_lifecycle_and_constraints(
         "latest_version",
         "release_url",
         "error",
+        "channel",
     }
     assert check_res["ok"] is True
     assert check_res["has_update"] is True

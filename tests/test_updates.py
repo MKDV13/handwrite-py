@@ -21,6 +21,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import handwrite  # noqa: E402
+import handwrite.bridge as bridge_module  # noqa: E402
 from handwrite.bridge import (  # noqa: E402
     GITHUB_RELEASES_API_URL,
     GITHUB_RELEASES_WEB_URL,
@@ -32,6 +33,11 @@ from handwrite.bridge import (  # noqa: E402
     is_newer_version,
     parse_semver,
 )
+
+
+@pytest.fixture(autouse=True)
+def _use_github_channel(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bridge_module, "get_channel", lambda: "github")
 
 
 class _FakeHTTPResponse:
@@ -112,6 +118,7 @@ def test_check_for_updates_newer_release(tmp_path: Path) -> None:
         "latest_version": newer_ver,
         "release_url": newer_url,
         "error": None,
+        "channel": "github",
     }
     assert captured["url"] == GITHUB_RELEASES_API_URL
     assert captured["timeout"] == UPDATE_CHECK_TIMEOUT_S
@@ -188,6 +195,7 @@ def test_check_for_updates_handles_network_and_http_errors(
         "latest_version": None,
         "release_url": GITHUB_RELEASES_WEB_URL,
         "error": None,
+        "channel": "github",
     }
 
     with patch(

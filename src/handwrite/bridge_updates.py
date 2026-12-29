@@ -9,11 +9,15 @@ from handwrite.bridge import (
     Any,
     GITHUB_RELEASES_API_URL,
     GITHUB_RELEASES_WEB_URL,
+    ITCH_LATEST_URL,
+    STORE_PAGE_URL,
     UPDATE_CHECK_MAX_BYTES,
     UPDATE_CHECK_TIMEOUT_S,
+    _RestrictedStoreRedirectHandler,
     _RestrictedUpdateRedirectHandler,
     __version__,
     _err,
+    _is_allowed_store_url,
     _is_allowed_release_url,
     _ok,
     is_newer_version,
@@ -129,7 +133,55 @@ class BridgeUpdatesMixin:
 
     def check_for_updates(self, manual: bool = False) -> dict[str, Any]:
         """Consulta a ultima Release no GitHub sem bloquear nem lancar excecoes."""
+        import handwrite.bridge as _bridge
+
         current_version = __version__
+        channel = _bridge.get_channel()
+        if channel == "itch":
+            try:
+                req = urllib.request.Request(
+                    ITCH_LATEST_URL,
+                    headers={"User-Agent": f"HandwritePy/{current_version}"},
+                )
+                opener = urllib.request.build_opener(_RestrictedStoreRedirectHandler())
+                with opener.open(req, timeout=UPDATE_CHECK_TIMEOUT_S) as resp:
+                    raw_bytes = resp.read(UPDATE_CHECK_MAX_BYTES + 1)
+                if len(raw_bytes) > UPDATE_CHECK_MAX_BYTES:
+                    raise ValueError("Resposta da API do itch.io excede o limite de tamanho.")
+                data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+                if not isinstance(data, dict) or not isinstance(data.get("latest"), str):
+                    raise ValueError("Resposta invalida da API do itch.io.")
+                latest_version = data["latest"].strip()
+                if not latest_version:
+                    raise ValueError("Resposta invalida da API do itch.io.")
+                return {
+                    "ok": True,
+                    "has_update": is_newer_version(latest_version, current_version),
+                    "current_version": current_version,
+                    "latest_version": latest_version.lstrip("vV").strip() or latest_version,
+                    "release_url": STORE_PAGE_URL,
+                    "error": None,
+                    "channel": "itch",
+                }
+            except urllib.error.HTTPError as exc:
+                logger.warning("Falha HTTP ao verificar atualizações no itch.io: %s", exc)
+                err_msg = f"HTTP {exc.code}"
+            except urllib.error.URLError as exc:
+                logger.warning("Falha de rede ao verificar atualizações no itch.io: %s", exc)
+                err_msg = str(exc.reason or exc)
+            except Exception as exc:
+                logger.warning("Falha ao verificar atualizações no itch.io: %s", exc)
+                err_msg = str(exc)
+            return {
+                "ok": False,
+                "has_update": False,
+                "current_version": current_version,
+                "latest_version": None,
+                "release_url": STORE_PAGE_URL,
+                "error": err_msg if manual else None,
+                "channel": "itch",
+            }
+
         try:
             req = urllib.request.Request(
                 GITHUB_RELEASES_API_URL,
@@ -160,6 +212,7 @@ class BridgeUpdatesMixin:
                     "latest_version": None,
                     "release_url": GITHUB_RELEASES_WEB_URL,
                     "error": None,
+                    "channel": channel,
                 }
 
             latest_version = tag_name.lstrip("vV").strip() or tag_name
@@ -183,6 +236,7 @@ class BridgeUpdatesMixin:
                 "latest_version": latest_version,
                 "release_url": release_url,
                 "error": None,
+                "channel": channel,
             }
         except urllib.error.HTTPError as exc:
             logger.warning("Falha HTTP ao verificar atualizações: %s", exc)
@@ -201,6 +255,7 @@ class BridgeUpdatesMixin:
             "latest_version": None,
             "release_url": GITHUB_RELEASES_WEB_URL,
             "error": err_msg if manual else None,
+            "channel": channel,
         }
 
     def get_update_capabilities(self) -> dict[str, Any]:
@@ -216,8 +271,15 @@ class BridgeUpdatesMixin:
     def open_release_page(self, url: str | None = None) -> dict[str, Any]:
         """Valida e abre a pagina da Release no navegador padrao."""
         try:
-            target_url = str(url or "").strip() or GITHUB_RELEASES_WEB_URL
-            if not _is_allowed_release_url(target_url):
+            import handwrite.bridge as _bridge
+
+            if _bridge.get_channel() == "itch":
+                target_url = str(url or "").strip() or STORE_PAGE_URL
+                is_allowed = _is_allowed_store_url(target_url)
+            else:
+                target_url = str(url or "").strip() or GITHUB_RELEASES_WEB_URL
+                is_allowed = _is_allowed_release_url(target_url)
+            if not is_allowed:
                 return _err(f"URL de release nao permitida: {target_url}")
             webbrowser.open(target_url)
             return _ok({"url": target_url})
@@ -236,6 +298,11 @@ class BridgeUpdatesMixin:
         import handwrite.bridge as _bridge
 
         try:
+            if _bridge.get_channel() in ("itch", "source"):
+                return _err(
+                    "Auto-atualizacao nao suportada neste canal.",
+                    {"error_code": "not_capable", "reason": "store_channel"},
+                )
             caps = _bridge.get_update_capabilities(base_dir=self._base_dir)
             if not caps.get("can_self_update"):
                 return _err(
@@ -404,6 +471,11 @@ class BridgeUpdatesMixin:
 
         apply_reserved = False
         try:
+            if _bridge.get_channel() in ("itch", "source"):
+                return _err(
+                    "Auto-atualizacao nao suportada neste canal.",
+                    {"error_code": "not_capable", "reason": "store_channel"},
+                )
             caps = _bridge.get_update_capabilities(base_dir=self._base_dir)
             if not caps.get("can_self_update"):
                 with self._state_lock:

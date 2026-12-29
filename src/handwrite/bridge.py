@@ -178,6 +178,14 @@ GITHUB_REPO = "MKDV13/handwrite-py"
 GITHUB_RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 GITHUB_RELEASES_WEB_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 ALLOWED_RELEASE_PATH_PREFIX = f"/{GITHUB_REPO}/releases"
+STORE_PAGE_URL = "https://mkdv.itch.io/handwritepy"
+ITCH_API_HOST = "api.itch.io"
+ITCH_TARGET = "mkdv/handwritepy"
+ITCH_CHANNEL = "windows"
+ITCH_LATEST_URL = (
+    f"https://{ITCH_API_HOST}/wharf/latest?target={ITCH_TARGET}"
+    f"&channel_name={ITCH_CHANNEL}"
+)
 OPEN_IN_OS_SAFE_EXTS: frozenset[str] = frozenset({".pdf", ".png", ".jpg", ".jpeg"})
 UPDATE_CHECK_TIMEOUT_S = 4.0
 UPDATE_CHECK_MAX_BYTES = 512 * 1024
@@ -191,6 +199,28 @@ class _RestrictedUpdateRedirectHandler(urllib.request.HTTPRedirectHandler):
         if (
             parsed.scheme != "https"
             or parsed.netloc.lower() != "api.github.com"
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.port is not None
+        ):
+            raise urllib.error.HTTPError(
+                req.full_url,
+                code,
+                f"Redirecionamento nao permitido para: {newurl}",
+                headers,
+                fp,
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class _RestrictedStoreRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Permite redirects apenas para HTTPS no host da API do itch.io."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urlparse(str(newurl or "").strip())
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc.lower() != ITCH_API_HOST
             or parsed.username is not None
             or parsed.password is not None
             or parsed.port is not None
@@ -292,6 +322,15 @@ def _is_allowed_release_url(url: str | None) -> bool:
         ):
             return False
     return True
+
+
+def _is_allowed_store_url(url: str | None) -> bool:
+    """Aceita somente a página pública exata do canal itch.io."""
+    if not isinstance(url, str) or not url:
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        return False
+    return url in (STORE_PAGE_URL, f"{STORE_PAGE_URL}/")
 
 
 def _normalize_ui_language(lang: str | None, *, strict: bool = False) -> str:

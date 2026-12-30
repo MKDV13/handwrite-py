@@ -81,12 +81,17 @@ jobs:
       - name: Build Windows store package
         run: python scripts/build_store.py
       - name: Push Windows build to itch.io
-        if: startsWith(github.ref, 'refs/tags/v') && env.BUTLER_API_KEY != ''
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
           RELEASE_REF: ${{ github.ref }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:BUTLER_API_KEY)) {
+            Write-Host "Skipping itch.io upload because BUTLER_API_KEY is not configured."
+            exit 0
+          }
+
           $ErrorActionPreference = 'Stop'
           $tagVersion = $env:RELEASE_REF -replace '^refs/tags/v', ''
           if (-not $tagVersion) {
@@ -96,7 +101,7 @@ jobs:
           $butlerArchive = Join-Path $env:RUNNER_TEMP 'butler.zip'
           $butlerDirectory = Join-Path $env:RUNNER_TEMP 'butler'
           Invoke-WebRequest `
-            -Uri 'https://broth.itch.ovh/butler/windows-amd64/LATEST/archive/default' `
+            -Uri 'https://broth.itch.zone/butler/windows-amd64/LATEST/archive/default' `
             -OutFile $butlerArchive
           Expand-Archive -LiteralPath $butlerArchive -DestinationPath $butlerDirectory -Force
           $butler = Get-ChildItem -LiteralPath $butlerDirectory -Filter 'butler.exe' -Recurse |
@@ -114,6 +119,7 @@ jobs:
         with:
           name: HandwritePy-itch-windows
           path: dist/HandwritePy/
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
 

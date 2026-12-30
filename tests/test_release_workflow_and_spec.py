@@ -237,9 +237,34 @@ def test_butler_push_uses_itch_windows_channel_and_tag_version() -> None:
         "\n      - name:", 1
     )[0]
 
-    assert "env.BUTLER_API_KEY != ''" in butler_step
+    if_line = re.search(r"^\s*if:.*$", butler_step, re.MULTILINE)
+    assert if_line is not None
+    assert if_line.group().strip() == "if: startsWith(github.ref, 'refs/tags/v')"
+    run_script = butler_step.split("        run: |\n", 1)[1]
+    assert run_script.lstrip().startswith(
+        "if ([string]::IsNullOrWhiteSpace($env:BUTLER_API_KEY)) {"
+    )
+    assert "exit 0" in run_script
+    assert "BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}" in butler_step
     assert "mkdv/handwritepy:windows" in butler_step
     assert "mkdv13/" not in butler_step
     assert "--userversion $tagVersion" in butler_step
     assert "$env:RELEASE_REF -replace '^refs/tags/v', ''" in butler_step
     assert "& $butler.FullName push 'dist/HandwritePy' " in butler_step
+
+
+def test_release_workflow_uses_active_butler_domain() -> None:
+    workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
+
+    assert "broth.itch.zone" in workflow
+    assert "broth.itch.ovh" not in workflow
+
+
+def test_itch_artifact_includes_hidden_files() -> None:
+    workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
+    build = workflow.split("  build:\n", 1)[1].split("\n  publish:\n", 1)[0]
+    artifact_step = build.split(
+        "- name: Upload Windows build artifact\n", 1
+    )[1].split("\n      - name:", 1)[0]
+
+    assert "include-hidden-files: true" in artifact_step

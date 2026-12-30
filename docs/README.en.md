@@ -6,7 +6,7 @@
 
 Desktop application that turns typed text and LaTeX math into natural-looking handwritten pages using your own handwriting captured from printable A4 guide sheets.
 
-[![Version](https://img.shields.io/badge/version-v1.4.2-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
+[![Version](https://img.shields.io/badge/version-v1.5.0-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-16A34A?style=flat-square)](../LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
@@ -52,7 +52,7 @@ Key highlights:
 
 | File / Module | Role | Interface / Entrypoint |
 | --- | --- | --- |
-| [main.py](../main.py) | Main desktop application (`v1.4.2`) via `pywebview` with 4 tabs: **Write**, **My Handwriting**, **Guide Sheet & Scan**, and **Settings** | Desktop GUI (`python main.py`) |
+| [main.py](../main.py) | Main desktop application (`v1.5.0`) via `pywebview` with 4 tabs: **Write**, **My Handwriting**, **Guide Sheet & Scan**, and **Settings** | Desktop GUI (`python main.py`) |
 | [src/handwrite/bridge.py](../src/handwrite/bridge.py) | `HandwriteBridge` (`pywebview` `js_api`): previews, continuous or region-based PDF/booklet/PNG/CBZ export, per-page adjustments, digital glyph capture, drag-and-drop, splitter persistence, Windows shortcut, and update checker | Internal API |
 | [src/handwrite/updater.py](../src/handwrite/updater.py) | SHA-256 verification, staged downloads, and atomic Windows executable replacement | Internal API |
 | [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Generates A4 PDF guide sheets with corner fiducials, top OMR bar, and fallback `layout*.json` | CLI and API |
@@ -215,7 +215,7 @@ handwrite-py/
 │   ├── gerar_demo_profile.py        # Synthetic Demo profile generator
 │   └── bump_version.py              # Version anchor checking and updates
 ├── src/handwrite/
-│   ├── __init__.py                  # Version (1.4.2) and public exports
+│   ├── __init__.py                  # Version (1.5.0) and public exports
 │   ├── artbook.py                   # 2-up booklet (LTR/RTL) and non-destructive per-page adjustments
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
 │   ├── bridge_drops.py              # Bridge drag-and-drop
@@ -390,6 +390,6 @@ CI runs `ruff check`, `python scripts/bump_version.py --check`, `pytest tests -q
 
 ## Credits and License
 
-Developed and maintained by [MKDV13](https://github.com/MKDV13) — official repository [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.4.2`).
+Developed and maintained by [MKDV13](https://github.com/MKDV13) — official repository [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.5.0`).
 
 Distributed under the [MIT License](../LICENSE).

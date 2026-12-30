@@ -6,7 +6,7 @@
 
 Aplicação desktop que transforma texto digitado e expressões LaTeX em páginas manuscritas realistas usando sua própria caligrafia capturada em folhas-guia A4.
 
-[![Versão](https://img.shields.io/badge/versão-v1.4.2-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
+[![Versão](https://img.shields.io/badge/versão-v1.5.0-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
 [![Licença](https://img.shields.io/badge/licença-MIT-16A34A?style=flat-square)](LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
@@ -52,7 +52,7 @@ Principais diferenciais:
 
 | Arquivo / Módulo | Papel no projeto | Interface / Ponto de entrada |
 | --- | --- | --- |
-| [main.py](main.py) | Aplicação desktop principal (`v1.4.2`) via `pywebview` com 4 abas: **Escrever**, **Minha Caligrafia**, **Folha-Guia & Scan** e **Configurações** | GUI desktop (`python main.py`) |
+| [main.py](main.py) | Aplicação desktop principal (`v1.5.0`) via `pywebview` com 4 abas: **Escrever**, **Minha Caligrafia**, **Folha-Guia & Scan** e **Configurações** | GUI desktop (`python main.py`) |
 | [src/handwrite/bridge.py](src/handwrite/bridge.py) | Ponte `HandwriteBridge` (`js_api` do `pywebview`): renderização de prévias, exportação PDF/livreto/PNG/CBZ contínua ou por regiões, ajustes por página, captura de glifos digitais, drag-and-drop, divisória, atalho Windows e verificador de atualizações | API interna |
 | [src/handwrite/updater.py](src/handwrite/updater.py) | Verificação SHA-256, download em staging e troca atômica do executável no Windows | API interna |
 | [src/handwrite/sheets.py](src/handwrite/sheets.py) · [gerar_folha.py](gerar_folha.py) | Geração de folhas-guia A4 em PDF com marcadores fiduciais, barra OMR no topo e `layout*.json` de respaldo | CLI e API |
@@ -215,7 +215,7 @@ handwrite-py/
 │   ├── gerar_demo_profile.py        # Gerador do perfil sintético Demo
 │   └── bump_version.py              # Verificação e atualização das âncoras de versão
 ├── src/handwrite/
-│   ├── __init__.py                  # Versão (1.4.2) e exportações públicas
+│   ├── __init__.py                  # Versão (1.5.0) e exportações públicas
 │   ├── artbook.py                   # Livreto 2-up (LTR/RTL) e ajustes não-destrutivos por página
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
 │   ├── bridge_drops.py              # Drag-and-drop da ponte
@@ -390,6 +390,6 @@ O CI executa `ruff check`, `python scripts/bump_version.py --check`, `pytest tes
 
 ## Créditos e Licença
 
-Projeto desenvolvido e mantido por [MKDV13](https://github.com/MKDV13) — repositório oficial [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.4.2`).
+Projeto desenvolvido e mantido por [MKDV13](https://github.com/MKDV13) — repositório oficial [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.5.0`).
 
 Distribuído sob a [Licença MIT](LICENSE).

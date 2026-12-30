@@ -202,18 +202,17 @@ def test_release_workflow_contract() -> None:
     build = workflow.split("  build:\n", 1)[1].split("\n  publish:\n", 1)[0]
     publish = workflow.split("\n  publish:\n", 1)[1]
 
-    assert re.search(r"fail-fast:\s*true", build)
-    assert re.search(
-        r"channel:\s*github\s*\n\s*artifact_name:\s*HandwritePy-windows", build
-    )
-    assert re.search(
-        r"channel:\s*itch\s*\n\s*artifact_name:\s*HandwritePy-itch-windows", build
-    )
-    assert "HANDWRITE_BUILD_CHANNEL: ${{ matrix.channel }}" in build
-    assert "python scripts/verify_release_exe.py --exe dist/HandwritePy.exe" in build
-    assert "name: ${{ matrix.artifact_name }}" in build
+    assert 'python-version: "3.12"' in build
+    assert "python scripts/gen_third_party_notices.py --check" in build
+    assert "run: python scripts/build_store.py" in build
+    assert "python -m PyInstaller" not in build
+    assert "scripts/verify_release_exe.py" not in build
+    assert "name: HandwritePy-itch-windows" in build
+    assert "path: dist/HandwritePy/" in build
     assert "run: pytest tests -q" in build
-    assert build.index("run: pytest tests -q") < build.index("name: Build Windows executable")
+    assert build.index("run: pytest tests -q") < build.index(
+        "run: python scripts/build_store.py"
+    )
     assert "https://mkdv.itch.io/handwritepy" in publish
     assert "HandwritePy-itch-windows" not in publish
     assert "python scripts/bump_version.py --check" in build
@@ -243,3 +242,4 @@ def test_butler_push_uses_itch_windows_channel_and_tag_version() -> None:
     assert "mkdv13/" not in butler_step
     assert "--userversion $tagVersion" in butler_step
     assert "$env:RELEASE_REF -replace '^refs/tags/v', ''" in butler_step
+    assert "& $butler.FullName push 'dist/HandwritePy' " in butler_step

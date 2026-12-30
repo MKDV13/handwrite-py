@@ -1,9 +1,25 @@
 # -*- mode: python ; coding: utf-8 -*-
+import json
+import os
+
 from PyInstaller.utils.hooks import collect_all
 
 datas = [('ui', 'ui'), ('assets/demo_profile', 'assets/demo_profile'), ('assets/icon.ico', 'assets')]
 binaries = []
 hiddenimports = ['pypdf', 'cv2', 'bottle', 'handwrite.bridge']
+build_channel = os.environ.get('HANDWRITE_BUILD_CHANNEL', '').strip().lower()
+if build_channel:
+    if build_channel not in {'github', 'itch'}:
+        raise ValueError(
+            "HANDWRITE_BUILD_CHANNEL must be either 'github' or 'itch'."
+        )
+    build_dir = os.path.join(SPECPATH, 'build')
+    os.makedirs(build_dir, exist_ok=True)
+    channel_file = os.path.join(build_dir, '_channel.json')
+    with open(channel_file, 'w', encoding='utf-8') as file:
+        json.dump({'channel': build_channel}, file)
+    datas.append((channel_file, '.'))
+
 tmp_ret = collect_all('webview')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('pythonnet')

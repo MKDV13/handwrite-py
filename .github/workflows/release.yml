@@ -10,6 +10,14 @@ permissions:
 
 jobs:
   build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - channel: github
+            artifact_name: HandwritePy-windows
+          - channel: itch
+            artifact_name: HandwritePy-itch-windows
     runs-on: windows-latest
     permissions:
       contents: read
@@ -66,16 +74,20 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
+      - name: Check version consistency
+        run: python scripts/bump_version.py --check
       - name: Install dependencies
         run: |
           python -m pip install -r requirements.txt
           python -m pip install -r requirements-dev.txt
       - name: Lint Python
         run: ruff check src tests scripts main.py gerar_folha.py extrair_glifos.py renderizar_texto.py
-      - name: Test updater
-        run: pytest tests/test_updater.py tests/test_updates.py -q
+      - name: Test release requirements
+        run: pytest tests/test_updater.py tests/test_updates.py tests/test_updates_store_channel.py tests/test_distribution_channel.py tests/test_ui_update_channel.py tests/test_no_agpl_dependencies.py tests/test_bump_version.py tests/test_release_workflow_and_spec.py -q
       - name: Build Windows executable
         run: python -m PyInstaller --noconfirm --clean HandwritePy.spec
+        env:
+          HANDWRITE_BUILD_CHANNEL: ${{ matrix.channel }}
       - name: Generate and verify checksum manifest
         shell: pwsh
         run: |
@@ -108,10 +120,12 @@ jobs:
           if ($actualManifest -cne $expectedManifest) {
             throw "SHA-256 manifest does not match dist/HandwritePy.exe."
           }
+      - name: Verify built executable
+        run: python scripts/verify_release_exe.py --exe dist/HandwritePy.exe --expected-channel ${{ matrix.channel }} --checksums dist/SHA256SUMS.txt
       - name: Upload Windows build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: HandwritePy-windows
+          name: ${{ matrix.artifact_name }}
           path: |
             dist/HandwritePy.exe
             dist/SHA256SUMS.txt

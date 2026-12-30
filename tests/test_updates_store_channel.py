@@ -58,7 +58,7 @@ def _use_channel(monkeypatch: pytest.MonkeyPatch, channel: str) -> None:
 @pytest.mark.parametrize(
     ("latest", "has_update"),
     [
-        ("1.5.0", True),
+        (f"{int(__version__.split('.', 1)[0]) + 1}.0.0", True),
         (__version__, False),
     ],
 )

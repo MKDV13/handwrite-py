@@ -17,6 +17,7 @@ from typing import Any
 
 import cv2  # noqa: F401
 import numpy as np
+from pypdf import PdfReader, PdfWriter
 from PIL import Image, ImageOps
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.utils import ImageReader  # noqa: F401
@@ -77,7 +78,6 @@ from handwrite.paper import (
     _amostrar_cor_borda_papel,  # noqa: F401
     _carregar_fundo_personalizado,
     _criar_pagina_a4,
-    _salvar_pdf_atomico,
     abrir_documento_completo,  # noqa: F401
     abrir_documento_raster,  # noqa: F401
     ajustar_imagem_para_pagina,  # noqa: F401
@@ -494,6 +494,20 @@ def _resolver_caminhos_saida(
     pdf_path = destino / "documento.pdf"
     pngs = [destino / f"pagina_{i + 1:03d}.png" for i in range(num_paginas)]
     return pdf_path, pngs
+
+
+def _salvar_pdf_pypdf_atomico(writer: PdfWriter, destino_pdf: Path) -> Path:
+    destino_pdf.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = destino_pdf.with_suffix(f"{destino_pdf.suffix}.tmp")
+    try:
+        with tmp_path.open("wb") as stream:
+            writer.write(stream)
+        tmp_path.replace(destino_pdf)
+    except Exception:
+        with contextlib.suppress(FileNotFoundError):
+            tmp_path.unlink()
+        raise
+    return destino_pdf
 
 
 def renderizar_paginas(
@@ -1172,8 +1186,6 @@ def renderizar_texto(
     export_quality: str = "lossless",
 ) -> dict[str, Any]:
     """Renderiza arquivo .txt UTF-8 (ou segmentos coloridos) para PNGs e PDF."""
-    import pymupdf
-
     quality_cfg = normalizar_qualidade_exportacao(export_quality=export_quality)
     quality_eff = quality_cfg["export_quality"]
     render_info: dict[str, Any] = {}
@@ -1258,13 +1270,18 @@ def renderizar_texto(
             with contextlib.suppress(Exception):
                 pagina_img.close()
 
-    out_pdf_doc = pymupdf.Document()
+    report_pdf = io.BytesIO()
+    report_canvas: Canvas | None = None
+    out_pdf_writer = PdfWriter()
+    out_pdf_writer.add_metadata({"/Title": "handwrite-py - Texto renderizado"})
     try:
-        out_pdf_doc.set_metadata({"title": "handwrite-py - Texto renderizado"})
+        if page_sizes_pt:
+            report_canvas = Canvas(report_pdf, pagesize=page_sizes_pt[0])
         for png_path, (pg_w_pt, pg_h_pt) in zip(
             png_outs, page_sizes_pt, strict=False
         ):
-            out_page = out_pdf_doc.new_page(width=pg_w_pt, height=pg_h_pt)
+            assert report_canvas is not None
+            report_canvas.setPageSize((pg_w_pt, pg_h_pt))
             if quality_eff == "web":
                 with Image.open(png_path) as src_im:
                     rgb_web = src_im.convert("RGB")
@@ -1284,10 +1301,14 @@ def renderizar_texto(
                                 optimize=True,
                                 subsampling=0,
                             )
-                            out_page.insert_image(
-                                out_page.rect,
-                                stream=buf_web.getvalue(),
-                                keep_proportion=False,
+                            buf_web.seek(0)
+                            report_canvas.drawImage(
+                                ImageReader(buf_web),
+                                0,
+                                0,
+                                width=pg_w_pt,
+                                height=pg_h_pt,
+                                preserveAspectRatio=False,
                             )
                         finally:
                             buf_web.close()
@@ -1295,14 +1316,23 @@ def renderizar_texto(
                     finally:
                         rgb_web.close()
             else:
-                out_page.insert_image(
-                    out_page.rect,
-                    filename=str(png_path),
-                    keep_proportion=False,
+                report_canvas.drawImage(
+                    str(png_path),
+                    0,
+                    0,
+                    width=pg_w_pt,
+                    height=pg_h_pt,
+                    preserveAspectRatio=False,
                 )
-        _salvar_pdf_atomico(out_pdf_doc, pdf_out)
+            report_canvas.showPage()
+        if report_canvas is not None:
+            report_canvas.save()
+            report_pdf.seek(0)
+            report_reader = PdfReader(report_pdf)
+            out_pdf_writer.append_pages_from_reader(report_reader)
+            _salvar_pdf_pypdf_atomico(out_pdf_writer, pdf_out)
     finally:
-        out_pdf_doc.close()
+        report_pdf.close()
 
     return {
         "pdf": str(pdf_out),

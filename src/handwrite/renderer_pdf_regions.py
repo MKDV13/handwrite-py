@@ -1,8 +1,12 @@
-"""Funcoes de pdf regions do renderer (exportacao vetorial/lossless via PyMuPDF)."""
+"""Funcoes de pdf regions do renderer (exportacao vetorial/lossless)."""
 
 from __future__ import annotations
 
-import pymupdf
+import math
+
+from pypdf import PdfReader, PdfWriter, Transformation
+from pypdf.generic import RectangleObject
+from reportlab.lib.utils import ImageReader
 
 import handwrite.renderer as _renderer
 from handwrite.artbook import (
@@ -21,6 +25,7 @@ from handwrite.comics import (
 )
 from handwrite.renderer import (
     Any,
+    Canvas,
     DOCUMENT_EXPORT_DPI,
     Image,
     MICRO_VARIACAO_DEFAULT,
@@ -33,7 +38,7 @@ from handwrite.renderer import (
     _finalizar_tinta_escaneada,
     _normalizar_micro_variacao,
     _renderizar_paginas_core,
-    _salvar_pdf_atomico,
+    _salvar_pdf_pypdf_atomico,
     _validate_finite_float,
     _validate_strict_int,
     abrir_documento_completo,
@@ -179,24 +184,61 @@ def _calcular_dims_visuais_pagina(
     return max(1.0, bw * fw), max(1.0, bh * fh)
 
 
+def _draw_pil_image(
+    canvas: Canvas,
+    image: Image.Image,
+    rect: tuple[float, float, float, float],
+    buffers: list[io.BytesIO],
+) -> None:
+    x, y, width, height = rect
+    image_buffer = io.BytesIO()
+    image.save(image_buffer, format="PNG")
+    image_buffer.seek(0)
+    canvas.drawImage(
+        ImageReader(image_buffer),
+        x,
+        y,
+        width=width,
+        height=height,
+        preserveAspectRatio=False,
+        mask="auto",
+    )
+    buffers.append(image_buffer)
+
+
+def _merge_reportlab_layer(
+    out_page: Any,
+    canvas: Canvas,
+    buffer: io.BytesIO,
+) -> None:
+    canvas.showPage()
+    canvas.save()
+    buffer.seek(0)
+    layer_reader = PdfReader(buffer)
+    out_page.merge_page(layer_reader.pages[0])
+
+
 def _inserir_fundo_lossless_pdf(
     out_page: Any,
+    source_page: Any | None,
     handle: Any,
     p_idx: int,
     pg_w_pt: float,
     pg_h_pt: float,
     target_mm: tuple[float, float] | None,
     fit_mode_eff: str,
+    underlay_canvas: Canvas,
+    underlay_buffer: io.BytesIO,
+    underlay_images: list[io.BytesIO],
     *,
     page_adj: dict[str, Any] | None = None,
     export_dpi: int = DOCUMENT_EXPORT_DPI,
 ) -> None:
-    """Insere pagina PDF vetorial ou imagem com pixels nativos sem rasterizar/downscale."""
+    """Insere o fundo lossless usando imagem PNG ou conteudo PDF vetorial."""
     adj_norm = normalizar_ajuste_pagina(page_adj) if page_adj else None
     has_adj = bool(adj_norm and ajuste_ativo(adj_norm))
     needs_px = bool(adj_norm and ajuste_requer_raster_pixels(adj_norm))
     rot = int(adj_norm["rotation_deg"]) % 360 if adj_norm else 0
-    pymupdf_rot = (-rot) % 360
     swapped = rot in (90, 270)
     crop_vis = (
         (
@@ -220,33 +262,43 @@ def _inserir_fundo_lossless_pdf(
             fit_mode=fit_mode_eff,
             adjustment=adj_norm,
         )
-        buf = io.BytesIO()
         try:
-            cleaned.save(buf, format="PNG")
-            out_page.insert_image(
-                out_page.rect, stream=buf.getvalue(), keep_proportion=False
+            _draw_pil_image(
+                underlay_canvas,
+                cleaned,
+                (0.0, 0.0, pg_w_pt, pg_h_pt),
+                underlay_images,
             )
         finally:
-            buf.close()
             cleaned.close()
+        _merge_reportlab_layer(out_page, underlay_canvas, underlay_buffer)
         return
 
     if handle.is_pdf:
-        raw_rect = handle.pdf_doc[p_idx].rect
+        if source_page is None:
+            raise ValueError("PdfReader nao foi inicializado para o fundo vetorial.")
+        source_page.transfer_rotation_to_content()
+        source_box = source_page.cropbox
+        src_x0 = float(source_box.left)
+        src_y0 = float(source_box.bottom)
+        src_x1 = float(source_box.right)
+        src_y1 = float(source_box.top)
+        src_w = max(1e-3, src_x1 - src_x0)
+        src_h = max(1e-3, src_y1 - src_y0)
         if has_adj and any(c > 0.0 for c in crop_vis):
             ol, ot, or_, ob = mapear_crop_visual_para_origem(*crop_vis, rot)
-            sx0 = raw_rect.x0 + raw_rect.width * ol
-            sy0 = raw_rect.y0 + raw_rect.height * ot
-            sx1 = raw_rect.x0 + raw_rect.width * (1.0 - or_)
-            sy1 = raw_rect.y0 + raw_rect.height * (1.0 - ob)
-            base_rect = pymupdf.Rect(
-                sx0, sy0, max(sx0 + 1.0, sx1), max(sy0 + 1.0, sy1)
-            )
+            sx0 = src_x0 + src_w * ol
+            sy0 = src_y0 + src_h * ob
+            sx1 = src_x0 + src_w * (1.0 - or_)
+            sy1 = src_y0 + src_h * (1.0 - ot)
+            base_rect = (sx0, sy0, max(sx0 + 1e-3, sx1), max(sy0 + 1e-3, sy1))
         else:
-            base_rect = raw_rect
+            base_rect = (src_x0, src_y0, src_x1, src_y1)
 
-        vis_src_w = float(base_rect.height) if swapped else float(base_rect.width)
-        vis_src_h = float(base_rect.width) if swapped else float(base_rect.height)
+        base_w = base_rect[2] - base_rect[0]
+        base_h = base_rect[3] - base_rect[1]
+        vis_src_w = base_h if swapped else base_w
+        vis_src_h = base_w if swapped else base_h
 
         if target_mm is None:
             geom = {
@@ -254,7 +306,6 @@ def _inserir_fundo_lossless_pdf(
                 "src_clip": (0.0, 0.0, vis_src_w, vis_src_h),
                 "keep_proportion": False,
             }
-            clip_r = base_rect
         else:
             geom = calcular_geometria_encaixe(
                 vis_src_w, vis_src_h, pg_w_pt, pg_h_pt, fit_mode_eff
@@ -265,38 +316,68 @@ def _inserir_fundo_lossless_pdf(
             ):
                 b_rgb = handle.amostrar_cor_borda(p_idx)
                 if b_rgb != (255, 255, 255):
-                    out_page.draw_rect(
-                        out_page.rect,
-                        fill=(b_rgb[0] / 255.0, b_rgb[1] / 255.0, b_rgb[2] / 255.0),
-                        color=None,
+                    underlay_canvas.setFillColorRGB(
+                        b_rgb[0] / 255.0, b_rgb[1] / 255.0, b_rgb[2] / 255.0
                     )
-            if fit_mode_eff == "cover":
-                vx0, vy0, vx1, vy1 = geom["src_clip"]
-                vcl = max(0.0, vx0 / max(1e-6, vis_src_w))
-                vct = max(0.0, vy0 / max(1e-6, vis_src_h))
-                vcr = max(0.0, (vis_src_w - vx1) / max(1e-6, vis_src_w))
-                vcb = max(0.0, (vis_src_h - vy1) / max(1e-6, vis_src_h))
-                col, cot, cor, cob = mapear_crop_visual_para_origem(
-                    vcl, vct, vcr, vcb, rot
-                )
-                cx0 = base_rect.x0 + base_rect.width * col
-                cy0 = base_rect.y0 + base_rect.height * cot
-                cx1 = base_rect.x0 + base_rect.width * (1.0 - cor)
-                cy1 = base_rect.y0 + base_rect.height * (1.0 - cob)
-                clip_r = pymupdf.Rect(
-                    cx0, cy0, max(cx0 + 1e-3, cx1), max(cy0 + 1e-3, cy1)
-                )
-            else:
-                clip_r = base_rect
+                    underlay_canvas.rect(0, 0, pg_w_pt, pg_h_pt, stroke=0, fill=1)
 
-        out_page.show_pdf_page(
-            pymupdf.Rect(*geom["dest_rect"]),
-            handle.pdf_doc,
-            p_idx,
-            rotate=pymupdf_rot,
-            keep_proportion=bool(geom["keep_proportion"]),
-            clip=clip_r,
+        clip_rect = base_rect
+        if fit_mode_eff == "cover" and target_mm is not None:
+            vx0, vy0, vx1, vy1 = geom["src_clip"]
+            vcl = max(0.0, vx0 / max(1e-6, vis_src_w))
+            vct = max(0.0, vy0 / max(1e-6, vis_src_h))
+            vcr = max(0.0, (vis_src_w - vx1) / max(1e-6, vis_src_w))
+            vcb = max(0.0, (vis_src_h - vy1) / max(1e-6, vis_src_h))
+            col, cot, cor, cob = mapear_crop_visual_para_origem(
+                vcl, vct, vcr, vcb, rot
+            )
+            bx0, by0, bx1, by1 = base_rect
+            bw = bx1 - bx0
+            bh = by1 - by0
+            clip_rect = (
+                bx0 + bw * col,
+                by0 + bh * cob,
+                bx0 + bw * (1.0 - cor),
+                by0 + bh * (1.0 - cot),
+            )
+
+        source_page.cropbox = RectangleObject(clip_rect)
+        _merge_reportlab_layer(out_page, underlay_canvas, underlay_buffer)
+        dx0, dy0, dx1, dy1 = geom["dest_rect"]
+        dest_x = float(dx0)
+        dest_y = float(pg_h_pt - dy1)
+        dest_w = float(dx1 - dx0)
+        dest_h = float(dy1 - dy0)
+        clip_x0, clip_y0, clip_x1, clip_y1 = clip_rect
+        theta = math.radians(-rot)
+        a = math.cos(theta)
+        b = math.sin(theta)
+        c = -math.sin(theta)
+        d = math.cos(theta)
+        corners = (
+            (clip_x0, clip_y0),
+            (clip_x0, clip_y1),
+            (clip_x1, clip_y0),
+            (clip_x1, clip_y1),
         )
+        rotated = [(a * x + c * y, b * x + d * y) for x, y in corners]
+        min_x = min(x for x, _ in rotated)
+        max_x = max(x for x, _ in rotated)
+        min_y = min(y for _, y in rotated)
+        max_y = max(y for _, y in rotated)
+        scale_x = dest_w / max(1e-6, max_x - min_x)
+        scale_y = dest_h / max(1e-6, max_y - min_y)
+        transform = Transformation(
+            (
+                a * scale_x,
+                b * scale_y,
+                c * scale_x,
+                d * scale_y,
+                dest_x - min_x * scale_x,
+                dest_y - min_y * scale_y,
+            )
+        )
+        out_page.merge_transformed_page(source_page, transform, over=True)
         return
 
     raw_img = handle.base_img
@@ -313,14 +394,13 @@ def _inserir_fundo_lossless_pdf(
     try:
         orig_w, orig_h = base_img.size
         if target_mm is None:
-            buf = io.BytesIO()
-            try:
-                base_img.save(buf, format="PNG")
-                out_page.insert_image(
-                    out_page.rect, stream=buf.getvalue(), keep_proportion=False
-                )
-            finally:
-                buf.close()
+            _draw_pil_image(
+                underlay_canvas,
+                base_img,
+                (0.0, 0.0, pg_w_pt, pg_h_pt),
+                underlay_images,
+            )
+            _merge_reportlab_layer(out_page, underlay_canvas, underlay_buffer)
             return
 
         geom = calcular_geometria_encaixe(
@@ -333,15 +413,16 @@ def _inserir_fundo_lossless_pdf(
             ix1 = max(ix0 + 1, min(orig_w, int(round(cx1))))
             iy1 = max(iy0 + 1, min(orig_h, int(round(cy1))))
             cropped = base_img.crop((ix0, iy0, ix1, iy1))
-            buf = io.BytesIO()
             try:
-                cropped.save(buf, format="PNG")
-                out_page.insert_image(
-                    out_page.rect, stream=buf.getvalue(), keep_proportion=False
+                _draw_pil_image(
+                    underlay_canvas,
+                    cropped,
+                    (0.0, 0.0, pg_w_pt, pg_h_pt),
+                    underlay_images,
                 )
             finally:
-                buf.close()
                 cropped.close()
+            _merge_reportlab_layer(out_page, underlay_canvas, underlay_buffer)
             return
 
         if fit_mode_eff == "contain":
@@ -349,29 +430,28 @@ def _inserir_fundo_lossless_pdf(
             if dx0 > 0.5 or dy0 > 0.5 or dx1 < pg_w_pt - 0.5 or dy1 < pg_h_pt - 0.5:
                 b_rgb = _amostrar_cor_borda_papel(base_img)
                 if b_rgb != (255, 255, 255):
-                    out_page.draw_rect(
-                        out_page.rect,
-                        fill=(b_rgb[0] / 255.0, b_rgb[1] / 255.0, b_rgb[2] / 255.0),
-                        color=None,
+                    underlay_canvas.setFillColorRGB(
+                        b_rgb[0] / 255.0, b_rgb[1] / 255.0, b_rgb[2] / 255.0
                     )
+                    underlay_canvas.rect(0, 0, pg_w_pt, pg_h_pt, stroke=0, fill=1)
 
-        buf = io.BytesIO()
-        try:
-            base_img.save(buf, format="PNG")
-            out_page.insert_image(
-                pymupdf.Rect(*geom["dest_rect"]),
-                stream=buf.getvalue(),
-                keep_proportion=bool(geom["keep_proportion"]),
-            )
-        finally:
-            buf.close()
+        dx0, dy0, dx1, dy1 = geom["dest_rect"]
+        dest_rect = (
+            float(dx0),
+            float(pg_h_pt - dy1),
+            float(dx1 - dx0),
+            float(dy1 - dy0),
+        )
+        _draw_pil_image(underlay_canvas, base_img, dest_rect, underlay_images)
+        _merge_reportlab_layer(out_page, underlay_canvas, underlay_buffer)
     finally:
         if owns_img:
             base_img.close()
 
 
 def _renderizar_regiao_lossless_em_pagina(
-    out_page: Any,
+    out_page: Canvas,
+    image_buffers: list[io.BytesIO],
     reg: dict[str, Any],
     p_idx: int,
     r_idx: int,
@@ -396,12 +476,12 @@ def _renderizar_regiao_lossless_em_pagina(
     preloaded_glyphs: Any,
     cell_height_px: float,
 ) -> tuple[dict[str, Any], list[str], bool]:
-    """Renderiza e insere uma regiao diretamente sobre a pagina PDF lossless."""
-    reg_rect_pt = pymupdf.Rect(
+    """Renderiza uma regiao vetorialmente sobre o canvas PDF lossless."""
+    reg_rect_pt = (
         reg["x"] * pg_w_pt,
-        reg["y"] * pg_h_pt,
-        (reg["x"] + reg["w"]) * pg_w_pt,
-        (reg["y"] + reg["h"]) * pg_h_pt,
+        pg_h_pt - (reg["y"] + reg["h"]) * pg_h_pt,
+        reg["w"] * pg_w_pt,
+        reg["h"] * pg_h_pt,
     )
     box_w_300 = max(1, int(round(reg["w"] * page_w_300)))
     box_h_300 = max(1, int(round(reg["h"] * page_h_300)))
@@ -428,14 +508,17 @@ def _renderizar_regiao_lossless_em_pagina(
     is_rotated = abs(reg_rotation_deg) >= 1e-3
 
     if reg_bg_fill == "white" and not is_rotated:
+        rx, ry, rw, rh = reg_rect_pt
+        out_page.setFillColorRGB(1.0, 1.0, 1.0)
         if reg_bg_shape == "ellipse":
-            out_page.draw_oval(reg_rect_pt, fill=(1.0, 1.0, 1.0), color=None)
+            out_page.ellipse(rx, ry, rx + rw, ry + rh, stroke=0, fill=1)
         elif reg_bg_shape == "rounded":
-            out_page.draw_rect(
-                reg_rect_pt, fill=(1.0, 1.0, 1.0), color=None, radius=0.18
+            radius = min(rw, rh) * 0.18
+            out_page.roundRect(
+                rx, ry, rw, rh, radius, stroke=0, fill=1
             )
         else:
-            out_page.draw_rect(reg_rect_pt, fill=(1.0, 1.0, 1.0), color=None)
+            out_page.rect(rx, ry, rw, rh, stroke=0, fill=1)
 
     if not reg["text"].strip():
         if reg_bg_fill == "white" and is_rotated:
@@ -445,21 +528,26 @@ def _renderizar_regiao_lossless_em_pagina(
             buf = io.BytesIO()
             try:
                 rot_bg.save(buf, format="PNG")
-                rw_pt = float(rot_bg.width) * float(reg_rect_pt.width) / float(max(1, box_w_300))
-                rh_pt = float(rot_bg.height) * float(reg_rect_pt.height) / float(max(1, box_h_300))
-                cx_pt = (reg_rect_pt.x0 + reg_rect_pt.x1) / 2.0
-                cy_pt = (reg_rect_pt.y0 + reg_rect_pt.y1) / 2.0
-                rot_rect_pt = pymupdf.Rect(
-                    cx_pt - rw_pt / 2.0,
-                    cy_pt - rh_pt / 2.0,
-                    cx_pt + rw_pt / 2.0,
-                    cy_pt + rh_pt / 2.0,
+                rx, ry, rw, rh = reg_rect_pt
+                rotated_w_pt = float(rot_bg.width) * rw / float(max(1, box_w_300))
+                rotated_h_pt = float(rot_bg.height) * rh / float(max(1, box_h_300))
+                cx_pt = rx + rw / 2.0
+                cy_pt = ry + rh / 2.0
+                rot_rect_pt = (
+                    cx_pt - rotated_w_pt / 2.0,
+                    cy_pt - rotated_h_pt / 2.0,
+                    rotated_w_pt,
+                    rotated_h_pt,
                 )
-                out_page.insert_image(
-                    rot_rect_pt, stream=buf.getvalue(), keep_proportion=False
+                buf.seek(0)
+                out_page.drawImage(
+                    ImageReader(buf),
+                    *rot_rect_pt,
+                    preserveAspectRatio=False,
+                    mask="auto",
                 )
+                image_buffers.append(buf)
             finally:
-                buf.close()
                 rot_bg.close()
         return (
             {
@@ -579,27 +667,25 @@ def _renderizar_regiao_lossless_em_pagina(
             rot_rgba = rotacionar_regiao_rgba(region_rgba, reg_rotation_deg)
             region_rgba.close()
             region_rgba = rot_rgba
-            rw_pt = float(region_rgba.width) * float(reg_rect_pt.width) / float(max(1, box_w_300))
-            rh_pt = float(region_rgba.height) * float(reg_rect_pt.height) / float(max(1, box_h_300))
-            cx_pt = (reg_rect_pt.x0 + reg_rect_pt.x1) / 2.0
-            cy_pt = (reg_rect_pt.y0 + reg_rect_pt.y1) / 2.0
-            insert_rect = pymupdf.Rect(
-                cx_pt - rw_pt / 2.0,
-                cy_pt - rh_pt / 2.0,
-                cx_pt + rw_pt / 2.0,
-                cy_pt + rh_pt / 2.0,
+            rx, ry, rw, rh = reg_rect_pt
+            rotated_w_pt = (
+                float(region_rgba.width) * rw / float(max(1, box_w_300))
+            )
+            rotated_h_pt = (
+                float(region_rgba.height) * rh / float(max(1, box_h_300))
+            )
+            cx_pt = rx + rw / 2.0
+            cy_pt = ry + rh / 2.0
+            insert_rect = (
+                cx_pt - rotated_w_pt / 2.0,
+                cy_pt - rotated_h_pt / 2.0,
+                rotated_w_pt,
+                rotated_h_pt,
             )
         else:
             insert_rect = reg_rect_pt
 
-        buf = io.BytesIO()
-        try:
-            region_rgba.save(buf, format="PNG")
-            out_page.insert_image(
-                insert_rect, stream=buf.getvalue(), keep_proportion=False
-            )
-        finally:
-            buf.close()
+        _draw_pil_image(out_page, region_rgba, insert_rect, image_buffers)
     finally:
         region_rgba.close()
 
@@ -687,8 +773,11 @@ def renderizar_lista_pdf_regioes(
     overflow_ids: list[str] = []
     ausentes_total: set[str] = set()
     pdf_out_str: str | None = None
-    out_pdf_doc: Any | None = None
+    out_pdf_writer: PdfWriter | None = None
     pdf_out: Path | None = None
+    source_stream: Any | None = None
+    source_reader: PdfReader | None = None
+    source_pdf_writer: PdfWriter | None = None
     keep_pages_in_memory = bool(retornar_paginas or saida_pdf is None)
     use_lossless_pdf = (
         saida_pdf is not None
@@ -701,10 +790,9 @@ def renderizar_lista_pdf_regioes(
         if pdf_out.suffix.lower() != ".pdf":
             pdf_out = pdf_out.with_name(f"{pdf_out.name}.pdf")
         pdf_out.parent.mkdir(parents=True, exist_ok=True)
-        # Usa pymupdf.Document() (nao pymupdf.open) para manter contagem de abertura de entrada unica.
-        out_pdf_doc = pymupdf.Document()
-        out_pdf_doc.set_metadata(
-            {"title": "handwrite-py - Lista preenchida por regioes"}
+        out_pdf_writer = PdfWriter()
+        out_pdf_writer.add_metadata(
+            {"/Title": "handwrite-py - Lista preenchida por regioes"}
         )
 
     preloaded_glyphs = _carregar_glifos(Path(dir_glifos))
@@ -714,6 +802,14 @@ def renderizar_lista_pdf_regioes(
 
     try:
         with abrir_documento_completo(documento, filename=filename) as handle:
+            if handle.is_pdf and use_lossless_pdf:
+                source_stream = (
+                    io.BytesIO(documento)
+                    if isinstance(documento, bytes)
+                    else Path(documento).open("rb")
+                )
+                source_reader = PdfReader(source_stream, strict=False)
+                source_pdf_writer = PdfWriter(clone_from=source_reader)
             page_count = int(handle.info["page_count"])
             pages_info = handle.info["pages"]
 
@@ -757,20 +853,43 @@ def renderizar_lista_pdf_regioes(
                     page_h_300 = max(1, int(round(h_300_f)))
                 pg_size = (float(w_pt), float(h_pt))
 
-                # Caminho A: Exportacao vetorial/lossless direta em PyMuPDF.
-                if use_lossless_pdf and out_pdf_doc is not None:
-                    out_page = out_pdf_doc.new_page(width=pg_size[0], height=pg_size[1])
-                    _inserir_fundo_lossless_pdf(
-                        out_page,
-                        handle,
-                        p_idx,
-                        pg_size[0],
-                        pg_size[1],
-                        target_mm,
-                        eff_fit_mode,
-                        page_adj=p_adj,
-                        export_dpi=dpi,
+                # Caminho A: composicao vetorial/lossless com pypdf e reportlab.
+                if use_lossless_pdf and out_pdf_writer is not None:
+                    out_page = out_pdf_writer.add_blank_page(
+                        width=pg_size[0], height=pg_size[1]
                     )
+                    underlay_buffer = io.BytesIO()
+                    underlay_canvas = Canvas(
+                        underlay_buffer, pagesize=pg_size, pageCompression=1
+                    )
+                    underlay_images: list[io.BytesIO] = []
+                    try:
+                        _inserir_fundo_lossless_pdf(
+                            out_page,
+                            source_pdf_writer.pages[p_idx]
+                            if source_pdf_writer is not None
+                            else None,
+                            handle,
+                            p_idx,
+                            pg_size[0],
+                            pg_size[1],
+                            target_mm,
+                            eff_fit_mode,
+                            underlay_canvas,
+                            underlay_buffer,
+                            underlay_images,
+                            page_adj=p_adj,
+                            export_dpi=dpi,
+                        )
+                    finally:
+                        underlay_buffer.close()
+                        for image_buffer in underlay_images:
+                            image_buffer.close()
+                    overlay_buffer = io.BytesIO()
+                    overlay_canvas = Canvas(
+                        overlay_buffer, pagesize=pg_size, pageCompression=1
+                    )
+                    overlay_images: list[io.BytesIO] = []
                     needs_line_detect = any(
                         reg["text"].strip()
                         and reg["espacamento_linha_mm"] is None
@@ -796,7 +915,8 @@ def renderizar_lista_pdf_regioes(
                                 )
                         for r_idx, reg in page_regions:
                             r_meta, r_aus, r_ov = _renderizar_regiao_lossless_em_pagina(
-                                out_page,
+                                overlay_canvas,
+                                overlay_images,
                                 reg,
                                 p_idx,
                                 r_idx,
@@ -824,9 +944,15 @@ def renderizar_lista_pdf_regioes(
                             ausentes_total.update(r_aus)
                             if r_ov:
                                 overflow_ids.append(reg["id"])
+                        _merge_reportlab_layer(
+                            out_page, overlay_canvas, overlay_buffer
+                        )
                     finally:
                         if ref_rgb is not None:
                             ref_rgb.close()
+                        overlay_buffer.close()
+                        for image_buffer in overlay_images:
+                            image_buffer.close()
                     page_sizes_pt.append(pg_size)
                     if not keep_pages_in_memory:
                         continue
@@ -846,7 +972,9 @@ def renderizar_lista_pdf_regioes(
                 camada_tinta_page: Image.Image | None = None
                 final_page_img: Image.Image | None = None
                 appended_page = False
-                collect_meta_now = not (use_lossless_pdf and out_pdf_doc is not None)
+                collect_meta_now = not (
+                    use_lossless_pdf and out_pdf_writer is not None
+                )
                 try:
                     page_w, page_h = page_rgb.size
                     has_active_regions = any(
@@ -1213,29 +1341,41 @@ def renderizar_lista_pdf_regioes(
                     if collect_meta_now:
                         page_sizes_pt.append(pg_size)
 
-                    if out_pdf_doc is not None and not use_lossless_pdf:
-                        out_page = out_pdf_doc.new_page(
+                    if out_pdf_writer is not None and not use_lossless_pdf:
+                        out_page = out_pdf_writer.add_blank_page(
                             width=pg_size[0], height=pg_size[1]
                         )
-                        buf = io.BytesIO()
+                        page_buffer = io.BytesIO()
+                        image_buffer = io.BytesIO()
+                        page_canvas = Canvas(
+                            page_buffer, pagesize=pg_size, pageCompression=1
+                        )
                         try:
                             if quality_eff == "web":
                                 final_page_img.save(
-                                    buf,
+                                    image_buffer,
                                     format="JPEG",
                                     quality=88,
                                     optimize=True,
                                     subsampling=0,
                                 )
                             else:
-                                final_page_img.save(buf, format="PNG")
-                            out_page.insert_image(
-                                out_page.rect,
-                                stream=buf.getvalue(),
-                                keep_proportion=False,
+                                final_page_img.save(image_buffer, format="PNG")
+                            image_buffer.seek(0)
+                            page_canvas.drawImage(
+                                ImageReader(image_buffer),
+                                0,
+                                0,
+                                width=pg_size[0],
+                                height=pg_size[1],
+                                preserveAspectRatio=False,
+                            )
+                            _merge_reportlab_layer(
+                                out_page, page_canvas, page_buffer
                             )
                         finally:
-                            buf.close()
+                            image_buffer.close()
+                            page_buffer.close()
 
                     if keep_pages_in_memory:
                         rendered_pages.append(final_page_img)
@@ -1252,8 +1392,8 @@ def renderizar_lista_pdf_regioes(
                             with contextlib.suppress(Exception):
                                 page_rgb.close()
 
-            if out_pdf_doc is not None and pdf_out is not None:
-                _salvar_pdf_atomico(out_pdf_doc, pdf_out)
+            if out_pdf_writer is not None and pdf_out is not None:
+                _salvar_pdf_pypdf_atomico(out_pdf_writer, pdf_out)
                 pdf_out_str = str(pdf_out)
     except Exception:
         for pg in rendered_pages:
@@ -1262,9 +1402,8 @@ def renderizar_lista_pdf_regioes(
         rendered_pages.clear()
         raise
     finally:
-        if out_pdf_doc is not None:
-            with contextlib.suppress(Exception):
-                out_pdf_doc.close()
+        if source_stream is not None:
+            source_stream.close()
         _fechar_cache_glifos(preloaded_glyphs[1])
 
     return {

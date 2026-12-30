@@ -7,10 +7,13 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pymupdf
+import pypdfium2 as pdfium
 import pytest
 from _i18n_helper import _extract_i18n_dictionaries
 from PIL import Image, ImageDraw
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import RectangleObject
+from reportlab.pdfgen.canvas import Canvas
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
@@ -21,7 +24,6 @@ if str(SRC_DIR) not in sys.path:
 
 from handwrite.bridge import HandwriteBridge, PDF_REGIONS_PREVIEW_MAX_WIDTH_PX, PREVIEW_MAX_WIDTH_PX  # noqa: E402
 from handwrite.paper import (  # noqa: E402
-    abrir_documento_completo,
     calcular_geometria_encaixe,
     mm_to_pt,
     mm_to_px,
@@ -37,23 +39,61 @@ DEMO_DIR = ROOT_DIR / "assets" / "demo_profile"
 
 
 def _make_vector_pdf(path: Path, sizes_mm: list[tuple[float, float]]) -> Path:
-    doc = pymupdf.Document()
+    canvas: Canvas | None = None
     for idx, (w_mm, h_mm) in enumerate(sizes_mm):
-        page = doc.new_page(width=mm_to_pt(w_mm), height=mm_to_pt(h_mm))
-        page.insert_text(
-            (36, 48),
-            f"VETOR_UNICO_PAGINA_{idx + 1}",
-            fontsize=14,
-            color=(0, 0, 0),
+        page_size = (mm_to_pt(w_mm), mm_to_pt(h_mm))
+        if canvas is None:
+            canvas = Canvas(str(path), pagesize=page_size)
+        else:
+            canvas.setPageSize(page_size)
+        canvas.setFillColorRGB(0, 0, 0)
+        canvas.setFont("Helvetica", 14)
+        canvas.drawString(36, page_size[1] - 48, f"VETOR_UNICO_PAGINA_{idx + 1}")
+        canvas.setStrokeColorRGB(0.2, 0.2, 0.2)
+        canvas.setLineWidth(1.0)
+        canvas.rect(
+            30,
+            30,
+            page_size[0] - 60,
+            page_size[1] - 100,
+            stroke=1,
+            fill=0,
         )
-        page.draw_rect(
-            pymupdf.Rect(30, 70, mm_to_pt(w_mm) - 30, mm_to_pt(h_mm) - 30),
-            color=(0.2, 0.2, 0.2),
-            width=1.0,
-        )
-    doc.save(str(path))
-    doc.close()
+        canvas.showPage()
+    if canvas is not None:
+        canvas.save()
     return path
+
+
+def _pdf_image_dimensions(page) -> list[tuple[int, int]]:
+    resources = page.get("/Resources")
+    if resources is None:
+        return []
+    xobjects = resources.get_object().get("/XObject")
+    if xobjects is None:
+        return []
+    images: list[tuple[int, int]] = []
+    for ref in xobjects.get_object().values():
+        image = ref.get_object()
+        if image.get("/Subtype") == "/Image":
+            images.append((int(image["/Width"]), int(image["/Height"])))
+    return images
+
+
+def _rasterize_pdf_page(
+    path: Path, dpi: int = 150, page_index: int = 0
+) -> Image.Image:
+    document = pdfium.PdfDocument(str(path))
+    page = document[page_index]
+    bitmap = page.render(scale=float(dpi) / 72.0)
+    try:
+        image = bitmap.to_pil().convert("RGB")
+        image.load()
+        return image
+    finally:
+        bitmap.close()
+        page.close()
+        document.close()
 
 
 def _make_highres_image(
@@ -68,6 +108,23 @@ def _make_highres_image(
         draw.line([(x, 0), (x, size[1])], fill=(20, 20, 20), width=2)
     im.save(path, format="PNG", dpi=dpi)
     return path
+
+
+def _image_as_pdf(image_path: Path, pdf_path: Path) -> Path:
+    with Image.open(image_path) as image:
+        page_size = (image.width * 72.0 / 300.0, image.height * 72.0 / 300.0)
+    canvas = Canvas(str(pdf_path), pagesize=page_size)
+    canvas.drawImage(
+        str(image_path),
+        0,
+        0,
+        width=page_size[0],
+        height=page_size[1],
+        preserveAspectRatio=False,
+    )
+    canvas.showPage()
+    canvas.save()
+    return pdf_path
 
 
 def test_normalizar_qualidade_exportacao_e_geometria() -> None:
@@ -127,14 +184,157 @@ def test_exportacao_lossless_preserva_vetores_em_contain_cover_stretch(
             retornar_paginas=False,
         )
         assert res["pages"] == []
-        with pymupdf.open(str(out_pdf)) as doc:
-            assert len(doc) == 2
-            for pg in doc:
-                assert abs(pg.rect.width - mm_to_pt(210.0)) < 0.5
-                assert abs(pg.rect.height - mm_to_pt(297.0)) < 0.5
-            # Texto vetorial preservado tanto na pagina com regiao quanto na pagina de arte pura!
-            assert "VETOR_UNICO_PAGINA_1" in doc[0].get_text()
-            assert "VETOR_UNICO_PAGINA_2" in doc[1].get_text()
+        reader = PdfReader(str(out_pdf))
+        assert len(reader.pages) == 2
+        for page in reader.pages:
+            assert abs(float(page.mediabox.width) - mm_to_pt(210.0)) < 0.5
+            assert abs(float(page.mediabox.height) - mm_to_pt(297.0)) < 0.5
+        # Texto vetorial preservado tanto na pagina com regiao quanto na pagina de arte pura!
+        assert "VETOR_UNICO_PAGINA_1" in reader.pages[0].extract_text()
+        assert "VETOR_UNICO_PAGINA_2" in reader.pages[1].extract_text()
+
+
+def test_exportacao_lossless_cropbox_rotate_e_crop_visual(tmp_path: Path) -> None:
+    source_path = tmp_path / "crop_rotate.pdf"
+    canvas = Canvas(str(source_path), pagesize=(600, 800))
+    canvas.setFillColorRGB(1, 0, 1)
+    canvas.rect(0, 0, 600, 800, stroke=0, fill=1)
+    for x, y, color in (
+        (100, 400, (1, 0, 0)),
+        (300, 400, (0, 1, 0)),
+        (100, 100, (0, 0, 1)),
+        (300, 100, (1, 1, 0)),
+    ):
+        canvas.setFillColorRGB(*color)
+        canvas.rect(x, y, 200, 300, stroke=0, fill=1)
+    canvas.showPage()
+    canvas.save()
+
+    source_reader = PdfReader(str(source_path))
+    fixture_writer = PdfWriter()
+    fixture_writer.append_pages_from_reader(source_reader)
+    fixture_page = fixture_writer.pages[0]
+    fixture_page.cropbox = RectangleObject((100, 100, 500, 700))
+    fixture_page.rotate(90)
+    source_path_rotated = tmp_path / "crop_rotate_source.pdf"
+    with source_path_rotated.open("wb") as stream:
+        fixture_writer.write(stream)
+
+    output_path = tmp_path / "crop_rotate_output.pdf"
+    renderizar_lista_pdf_regioes(
+        documento=source_path_rotated,
+        regioes=[],
+        dir_glifos=DEMO_DIR,
+        export_quality="lossless",
+        page_adjustments={
+            "0": {
+                "rotation_deg": 90,
+                "crop_left": 0.1,
+                "crop_top": 0.1,
+                "crop_right": 0.1,
+                "crop_bottom": 0.1,
+            }
+        },
+        saida_pdf=output_path,
+        retornar_paginas=False,
+    )
+
+    output_page = PdfReader(str(output_path)).pages[0]
+    assert abs(float(output_page.mediabox.width) - 320.0) < 2.0
+    assert abs(float(output_page.mediabox.height) - 480.0) < 2.0
+    rendered = _rasterize_pdf_page(output_path, dpi=72)
+    pixels = np.asarray(rendered)
+    red = (pixels[:, :, 0] > 220) & (pixels[:, :, 1] < 40) & (pixels[:, :, 2] < 40)
+    green = (pixels[:, :, 1] > 220) & (pixels[:, :, 0] < 40) & (pixels[:, :, 2] < 40)
+    blue = (pixels[:, :, 2] > 220) & (pixels[:, :, 0] < 40) & (pixels[:, :, 1] < 40)
+    yellow = (pixels[:, :, 0] > 220) & (pixels[:, :, 1] > 220) & (pixels[:, :, 2] < 40)
+    magenta = (
+        (pixels[:, :, 0] > 220)
+        & (pixels[:, :, 1] < 40)
+        & (pixels[:, :, 2] > 220)
+    )
+    assert all(np.count_nonzero(mask) > 1000 for mask in (red, green, blue, yellow))
+    assert np.count_nonzero(magenta) == 0
+    rendered.close()
+
+
+def test_cover_aplica_clip_vetorial_ao_conteudo_fora_do_destino(
+    tmp_path: Path,
+) -> None:
+    source_path = tmp_path / "cover_source.pdf"
+    canvas = Canvas(str(source_path), pagesize=(100, 100))
+    canvas.setFillColorRGB(1, 0, 0)
+    canvas.rect(0, 0, 100, 100, stroke=0, fill=1)
+    canvas.setFillColorRGB(0, 0, 1)
+    canvas.rect(10, 0, 80, 100, stroke=0, fill=1)
+    canvas.showPage()
+    canvas.save()
+
+    output_path = tmp_path / "cover_output.pdf"
+    renderizar_lista_pdf_regioes(
+        documento=source_path,
+        regioes=[],
+        dir_glifos=DEMO_DIR,
+        export_quality="lossless",
+        page_size_preset="a5",
+        page_fit_mode="cover",
+        saida_pdf=output_path,
+        retornar_paginas=False,
+    )
+
+    rendered = _rasterize_pdf_page(output_path, dpi=72)
+    pixels = np.asarray(rendered)
+    red = (pixels[:, :, 0] > 220) & (pixels[:, :, 1] < 40) & (pixels[:, :, 2] < 40)
+    blue = (pixels[:, :, 2] > 220) & (pixels[:, :, 0] < 40) & (pixels[:, :, 1] < 40)
+    assert np.count_nonzero(red) == 0
+    assert np.count_nonzero(blue) > 10000
+    rendered.close()
+
+
+def test_pdf_reader_stream_fechado_quando_exportacao_falha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from handwrite import renderer_pdf_regions
+
+    source_path = _make_vector_pdf(tmp_path / "stream_source.pdf", [(148.0, 210.0)])
+    opened_streams = []
+    original_reader = renderer_pdf_regions.PdfReader
+
+    def tracking_reader(stream, *args, **kwargs):
+        reader = original_reader(stream, *args, **kwargs)
+        if kwargs.get("strict") is False:
+            opened_streams.append(stream)
+        return reader
+
+    def fail_region(*args, **kwargs):
+        raise RuntimeError("falha simulada na renderizacao da regiao")
+
+    monkeypatch.setattr(renderer_pdf_regions, "PdfReader", tracking_reader)
+    monkeypatch.setattr(
+        renderer_pdf_regions,
+        "_renderizar_regiao_lossless_em_pagina",
+        fail_region,
+    )
+    with pytest.raises(RuntimeError, match="falha simulada"):
+        renderizar_lista_pdf_regioes(
+            documento=source_path,
+            regioes=[
+                {
+                    "id": "r1",
+                    "page": 0,
+                    "x": 0.1,
+                    "y": 0.2,
+                    "w": 0.8,
+                    "h": 0.3,
+                    "text": "Falha",
+                }
+            ],
+            dir_glifos=DEMO_DIR,
+            saida_pdf=tmp_path / "falha.pdf",
+            retornar_paginas=False,
+        )
+    assert len(opened_streams) == 1
+    assert opened_streams[0].closed
 
 
 def test_imagem_alta_res_72dpi_preserva_pixels_nativos_em_lossless(
@@ -156,15 +356,14 @@ def test_imagem_alta_res_72dpi_preserva_pixels_nativos_em_lossless(
         retornar_paginas=False,
     )
 
-    with pymupdf.open(str(out_pdf)) as doc:
-        rect = doc[0].rect
-        assert abs(rect.width - mm_to_pt(148.0)) < 0.5
-        assert abs(rect.height - mm_to_pt(210.0)) < 0.5
-        imgs = doc[0].get_images(full=True)
-        assert len(imgs) == 1
-        # Resolucao nativa 3000x4200 intacta (sem downscale para 1748x2480 de 300 DPI A5!)
-        assert imgs[0][2] == 3000
-        assert imgs[0][3] == 4200
+    reader = PdfReader(str(out_pdf))
+    page = reader.pages[0]
+    assert abs(float(page.mediabox.width) - mm_to_pt(148.0)) < 0.5
+    assert abs(float(page.mediabox.height) - mm_to_pt(210.0)) < 0.5
+    imgs = _pdf_image_dimensions(page)
+    assert len(imgs) == 1
+    # Resolucao nativa 3000x4200 intacta (sem downscale para 1748x2480 de 300 DPI A5!)
+    assert imgs[0] == (3000, 4200)
 
 
 def test_ink_only_vs_full_page_preserva_pixels_fora_da_regiao(tmp_path: Path) -> None:
@@ -173,6 +372,7 @@ def test_ink_only_vs_full_page_preserva_pixels_fora_da_regiao(tmp_path: Path) ->
     draw = ImageDraw.Draw(im)
     draw.line([(40, 40), (760, 40)], fill=(0, 0, 0), width=2)
     im.save(bg_path, format="PNG")
+    bg_pdf = _image_as_pdf(bg_path, tmp_path / "arte_limpa.pdf")
 
     reg = [
         {
@@ -186,6 +386,8 @@ def test_ink_only_vs_full_page_preserva_pixels_fora_da_regiao(tmp_path: Path) ->
         }
     ]
 
+    out_ink = tmp_path / "ink_only.pdf"
+    out_full = tmp_path / "full_page.pdf"
     r_ink = renderizar_lista_pdf_regioes(
         documento=bg_path,
         regioes=reg,
@@ -194,8 +396,10 @@ def test_ink_only_vs_full_page_preserva_pixels_fora_da_regiao(tmp_path: Path) ->
         modo_escaneado=True,
         scan_effect_scope="ink_only",
         dpi=150,
+        saida_pdf=out_ink,
+        retornar_paginas=False,
     )
-    r_full = renderizar_lista_pdf_regioes(
+    renderizar_lista_pdf_regioes(
         documento=bg_path,
         regioes=reg,
         dir_glifos=DEMO_DIR,
@@ -203,14 +407,24 @@ def test_ink_only_vs_full_page_preserva_pixels_fora_da_regiao(tmp_path: Path) ->
         modo_escaneado=True,
         scan_effect_scope="full_page",
         dpi=150,
+        saida_pdf=out_full,
+        retornar_paginas=False,
     )
-    with abrir_documento_completo(bg_path) as h:
-        base_150, _, _ = h.rasterizar(0, 150)
-
+    base_150 = _rasterize_pdf_page(bg_pdf)
+    ink_150 = _rasterize_pdf_page(out_ink)
+    full_150 = _rasterize_pdf_page(out_full)
     arr_base = np.asarray(base_150)
-    arr_ink = np.asarray(r_ink["pages"][0])
-    arr_full = np.asarray(r_full["pages"][0])
+    arr_ink = np.asarray(ink_150)
+    arr_full = np.asarray(full_150)
+    page_w_300 = int(round(r_ink["page_sizes_pt"][0][0] * 300.0 / 72.0))
+    page_h_300 = int(round(r_ink["page_sizes_pt"][0][1] * 300.0 / 72.0))
+    page_w_150 = arr_ink.shape[1]
+    page_h_150 = arr_ink.shape[0]
     x0, y0, x1, y1 = r_ink["regions_meta"][0]["bbox_px"]
+    x0 = int(round(x0 * page_w_150 / page_w_300))
+    x1 = int(round(x1 * page_w_150 / page_w_300))
+    y0 = int(round(y0 * page_h_150 / page_h_300))
+    y1 = int(round(y1 * page_h_150 / page_h_300))
     outside = np.ones((arr_base.shape[0], arr_base.shape[1]), dtype=bool)
     outside[y0:y1, x0:x1] = False
 
@@ -218,10 +432,10 @@ def test_ink_only_vs_full_page_preserva_pixels_fora_da_regiao(tmp_path: Path) ->
     assert np.array_equal(arr_ink[outside], arr_base[outside])
     # Em full_page, a folha inteira recebe textura/rotacao bicubica
     assert not np.array_equal(arr_full[outside], arr_base[outside])
-
     base_150.close()
-    r_ink["pages"][0].close()
-    r_full["pages"][0].close()
+    ink_150.close()
+    full_150.close()
+
 
 
 def test_perfis_print_600_e_web_em_ambos_modos(tmp_path: Path) -> None:
@@ -238,10 +452,9 @@ def test_perfis_print_600_e_web_em_ambos_modos(tmp_path: Path) -> None:
         saida_pdf=out_600,
         retornar_paginas=False,
     )
-    with pymupdf.open(str(out_600)) as doc600:
-        img_info = doc600[0].get_images(full=True)[0]
-        assert img_info[2] == mm_to_px(148.0, 600)
-        assert img_info[3] == mm_to_px(210.0, 600)
+    page_600 = PdfReader(str(out_600)).pages[0]
+    img_info = _pdf_image_dimensions(page_600)[0]
+    assert img_info == (mm_to_px(148.0, 600), mm_to_px(210.0, 600))
 
     out_web = tmp_path / "out_web.pdf"
     renderizar_lista_pdf_regioes(
@@ -254,11 +467,10 @@ def test_perfis_print_600_e_web_em_ambos_modos(tmp_path: Path) -> None:
         saida_pdf=out_web,
         retornar_paginas=False,
     )
-    with pymupdf.open(str(out_web)) as doc_web:
-        img_web = doc_web[0].get_images(full=True)[0]
-        assert img_web[2] == mm_to_px(148.0, 200)
-        assert img_web[3] == mm_to_px(210.0, 200)
-        assert abs(doc_web[0].rect.width - mm_to_pt(148.0)) < 0.5
+    page_web = PdfReader(str(out_web)).pages[0]
+    img_web = _pdf_image_dimensions(page_web)[0]
+    assert img_web == (mm_to_px(148.0, 200), mm_to_px(210.0, 200))
+    assert abs(float(page_web.mediabox.width) - mm_to_pt(148.0)) < 0.5
 
     # Modo continuo: fundo PDF A5 -> A4 com export_quality lossless e web
     out_cont_ll = tmp_path / "cont_ll.pdf"
@@ -285,11 +497,14 @@ def test_perfis_print_600_e_web_em_ambos_modos(tmp_path: Path) -> None:
         modo_escaneado=False,
         ritmo_humano=False,
     )
-    with pymupdf.open(str(out_cont_ll)) as d_ll, pymupdf.open(str(out_cont_web)) as d_web:
-        assert abs(d_ll[0].rect.width - mm_to_pt(210.0)) < 0.5
-        assert abs(d_web[0].rect.width - mm_to_pt(210.0)) < 0.5
-        assert d_ll[0].get_images(full=True)[0][2] == mm_to_px(210.0, 300)
-        assert abs(d_web[0].get_images(full=True)[0][2] - mm_to_px(210.0, 200)) <= 1
+    page_cont_ll = PdfReader(str(out_cont_ll)).pages[0]
+    page_cont_web = PdfReader(str(out_cont_web)).pages[0]
+    assert abs(float(page_cont_ll.mediabox.width) - mm_to_pt(210.0)) < 0.5
+    assert abs(float(page_cont_web.mediabox.width) - mm_to_pt(210.0)) < 0.5
+    assert _pdf_image_dimensions(page_cont_ll)[0][0] == mm_to_px(210.0, 300)
+    assert abs(
+        _pdf_image_dimensions(page_cont_web)[0][0] - mm_to_px(210.0, 200)
+    ) <= 1
 
 
 def test_bridge_preview_nitida_hwpy_e_i18n(tmp_path: Path) -> None:
@@ -313,8 +528,7 @@ def test_bridge_preview_nitida_hwpy_e_i18n(tmp_path: Path) -> None:
         output_path=str(out_pdf),
     )
     assert res["ok"] is True
-    with pymupdf.open(str(out_pdf)) as doc:
-        assert "VETOR_UNICO_PAGINA_1" in doc[0].get_text()
+    assert "VETOR_UNICO_PAGINA_1" in PdfReader(str(out_pdf)).pages[0].extract_text()
 
     # Round-trip .hwpy + retrocompatibilidade
     hwpy = tmp_path / "q.hwpy"

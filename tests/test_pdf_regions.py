@@ -8,10 +8,13 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pymupdf
+import pypdfium2
 import pytest
+from pypdf import PdfReader, PdfWriter
 from _i18n_helper import _extract_i18n_dictionaries
 from PIL import Image, ImageDraw
+from reportlab.lib.colors import Color
+from reportlab.pdfgen import canvas
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
@@ -42,26 +45,23 @@ def _criar_pdf_multipagina(
     com_pautas_pag0: bool = False,
 ) -> Path:
     """Cria PDF A4 sintetico com enunciados impressos e opcionalmente linhas pautadas."""
-    doc = pymupdf.open()
+    pdf_canvas = canvas.Canvas(
+        str(destino), pagesize=(595.28, 841.89), pageCompression=1
+    )
     for idx in range(num_paginas):
-        page = doc.new_page(width=595.28, height=841.89)
-        page.insert_text(
-            (60, 72),
-            f"Exercicio {idx + 1}: Responda no quadro abaixo.",
-            fontsize=14,
-            color=(0, 0, 0),
+        pdf_canvas.setFont("Helvetica", 14)
+        pdf_canvas.setFillColorRGB(0, 0, 0)
+        pdf_canvas.drawString(
+            60, 841.89 - 72, f"Exercicio {idx + 1}: Responda no quadro abaixo."
         )
         # Borda cinza bem clara ao redor da area de resposta (apenas na pagina 0 se pautada)
         if idx == 0 and com_pautas_pag0:
+            pdf_canvas.setStrokeColor(Color(0.65, 0.72, 0.80))
+            pdf_canvas.setLineWidth(0.9)
             for y_line in range(220, 420, 28):
-                page.draw_line(
-                    (70, y_line),
-                    (525, y_line),
-                    color=(0.65, 0.72, 0.80),
-                    width=0.9,
-                )
-    doc.save(str(destino))
-    doc.close()
+                pdf_canvas.line(70, 841.89 - y_line, 525, 841.89 - y_line)
+        pdf_canvas.showPage()
+    pdf_canvas.save()
     return destino
 
 
@@ -183,8 +183,7 @@ def test_inspecao_multipagina_imagem_validacao_e_preservacao_paginas(
     )
     assert out_pdf.is_file()
     assert res["page_count"] == 3
-    with pymupdf.open(str(out_pdf)) as doc_out:
-        assert len(doc_out) == 3
+    assert len(PdfReader(str(out_pdf)).pages) == 3
 
     # Pagina 1 (sem regioes) permanece identica a pagina original rasterizada
     orig_p1, _, _ = rasterizar_pagina_documento(pdf_path, page_index=1, dpi=120)
@@ -220,15 +219,15 @@ def test_renderizar_lista_pdf_regioes_imagem_e_pdf_protegido(tmp_path: Path) -> 
         page.close()
 
     protected_path = tmp_path / "protegido.pdf"
-    protected = pymupdf.open()
-    protected.new_page()
-    protected.save(
-        str(protected_path),
-        encryption=pymupdf.PDF_ENCRYPT_AES_256,
-        owner_pw="owner-secret",
-        user_pw="user-secret",
+    protected = PdfWriter()
+    protected.add_blank_page(width=595.28, height=841.89)
+    protected.encrypt(
+        user_password="user-secret",
+        owner_password="owner-secret",
+        algorithm="RC4-128",
     )
-    protected.close()
+    with protected_path.open("wb") as stream:
+        protected.write(stream)
     with pytest.raises(ValueError, match="protegido por senha"):
         renderizar_lista_pdf_regioes(
             documento=protected_path,
@@ -829,7 +828,7 @@ def test_lote4_paridade_pautas_120_vs_300_dpi(tmp_path: Path) -> None:
         img_300.close()
 
 
-def test_lote4_abertura_unica_pymupdf_streaming_e_cleanup_excecao(
+def test_lote4_abertura_unica_pdfium_streaming_e_cleanup_excecao(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from handwrite import renderer as renderer_mod
@@ -851,14 +850,29 @@ def test_lote4_abertura_unica_pymupdf_streaming_e_cleanup_excecao(
     ]
 
     open_count = 0
-    orig_open = pymupdf.open
+    closed_docs: list[int] = []
+    orig_open = pypdfium2.PdfDocument
+
+    class _TrackedDocument:
+        def __init__(self, doc):
+            self._doc = doc
+
+        def __len__(self):
+            return len(self._doc)
+
+        def __getitem__(self, index):
+            return self._doc[index]
+
+        def close(self):
+            closed_docs.append(1)
+            self._doc.close()
 
     def _counting_open(*args, **kwargs):
         nonlocal open_count
         open_count += 1
-        return orig_open(*args, **kwargs)
+        return _TrackedDocument(orig_open(*args, **kwargs))
 
-    monkeypatch.setattr(pymupdf, "open", _counting_open)
+    monkeypatch.setattr(pypdfium2, "PdfDocument", _counting_open)
 
     # 1. Abertura unica com retornar_paginas=True
     r_mem = renderizar_lista_pdf_regioes(
@@ -870,6 +884,7 @@ def test_lote4_abertura_unica_pymupdf_streaming_e_cleanup_excecao(
         retornar_paginas=True,
     )
     assert open_count == 1
+    assert closed_docs == [1]
     assert len(r_mem["pages"]) == 3
     for pg in r_mem["pages"]:
         pg.close()
@@ -887,13 +902,14 @@ def test_lote4_abertura_unica_pymupdf_streaming_e_cleanup_excecao(
         retornar_paginas=False,
     )
     assert open_count == 1
+    assert closed_docs == [1, 1]
     assert r_stream["pages"] == []
     assert out_pdf.is_file()
-    with orig_open(str(out_pdf)) as doc_out:
-        assert len(doc_out) == 3
+    assert len(PdfReader(str(out_pdf)).pages) == 3
 
     # 3. Excecao no meio de PDF multipagina fecha paginas ja renderizadas
-    monkeypatch.undo()
+    open_count = 0
+    closed_docs.clear()
     closed_imgs: list[int] = []
     real_compor = renderer_mod._compor_regiao_rgba_em_pagina
     call_counter = 0
@@ -925,6 +941,8 @@ def test_lote4_abertura_unica_pymupdf_streaming_e_cleanup_excecao(
             retornar_paginas=True,
         )
     assert 1 in closed_imgs and 2 in closed_imgs
+    assert open_count == 1
+    assert closed_docs == [1]
 
 
 def test_lote4_box_mode_colisao_pos_figura_matriz_overflow_e_legenda(

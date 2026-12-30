@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pymupdf
+from pypdf import PdfReader
 import pytest
 from PIL import Image
 
@@ -247,9 +247,8 @@ def test_pagina_nao_a4_e_scanner_altura_acima_32767(tmp_path: Path) -> None:
     assert Path(res["pngs"][0]).is_file()
     with Image.open(res["pngs"][0]) as im_out:
         assert im_out.size == (2480, 2480)
-    with pymupdf.open(str(pdf_out)) as doc:
-        rect = doc[0].rect
-        assert abs((rect.width / rect.height) - 1.0) < 0.02
+    page = PdfReader(str(pdf_out)).pages[0]
+    assert abs((float(page.mediabox.width) / float(page.mediabox.height)) - 1.0) < 0.02
 
     # scanner.py com altura > 32767 px nao falha por limite SHRT_MAX do OpenCV
     camada = Image.new("RGBA", (16, 32800), (0, 0, 0, 0))

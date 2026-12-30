@@ -8,8 +8,11 @@ import zipfile
 from pathlib import Path
 
 import numpy as np
-import pymupdf
+import pypdfium2
+from pypdf import PdfWriter
 from PIL import Image
+from reportlab.lib.colors import Color
+from reportlab.pdfgen import canvas
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
@@ -36,18 +39,32 @@ from handwrite.renderer_pdf_regions import renderizar_lista_pdf_regioes  # noqa:
 
 
 def _criar_pdf_fundo_escuro(path: Path, w: float = 300.0, h: float = 300.0) -> Path:
-    doc = pymupdf.Document()
+    pdf_canvas = canvas.Canvas(str(path), pagesize=(w, h), pageCompression=1)
+    pdf_canvas.setFillColor(Color(20 / 255.0, 20 / 255.0, 20 / 255.0))
+    pdf_canvas.rect(0, 0, w, h, fill=1, stroke=0)
+    pdf_canvas.showPage()
+    pdf_canvas.save()
+    return path
+
+
+def _rasterizar_pdf_page(path: Path, page_index: int, dpi: int = 150) -> Image.Image:
+    doc = pypdfium2.PdfDocument(str(path))
     try:
-        page = doc.new_page(width=w, height=h)
-        page.draw_rect(
-            page.rect,
-            color=None,
-            fill=(20 / 255.0, 20 / 255.0, 20 / 255.0),
-        )
-        doc.save(str(path))
+        page = doc[page_index]
+        try:
+            bitmap = page.render(scale=dpi / 72.0, rev_byteorder=True)
+            try:
+                pil_image = bitmap.to_pil()
+                try:
+                    return pil_image.convert("RGB")
+                finally:
+                    pil_image.close()
+            finally:
+                bitmap.close()
+        finally:
+            page.close()
     finally:
         doc.close()
-    return path
 
 
 def test_desenhar_fundo_balao_formas_e_antialiasing() -> None:
@@ -155,13 +172,13 @@ def test_halo_branco_visivel_sobre_arte_escura_preview_e_lossless(
     for pg in res["pages"]:
         pg.close()
 
-    with pymupdf.open(str(out_pdf)) as doc:
-        pix = doc[0].get_pixmap(dpi=150, colorspace=pymupdf.csRGB, alpha=False)
-        exp_arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
-            pix.height, pix.width, 3
-        )
+    exp_img = _rasterizar_pdf_page(out_pdf, 0)
+    try:
+        exp_arr = np.asarray(exp_img, dtype=np.uint8)
         white_pixels_exp = int(np.sum((exp_arr[:, :, 0] > 230) & (exp_arr[:, :, 1] > 230) & (exp_arr[:, :, 2] > 230)))
         assert white_pixels_exp > 100, "Halo branco deve aparecer sobre fundo escuro no PDF lossless"
+    finally:
+        exp_img.close()
 
 
 def test_rotacao_livre_balao_e_recorte_borda_seguro(tmp_path: Path) -> None:
@@ -206,12 +223,12 @@ def test_rotacao_livre_balao_e_recorte_borda_seguro(tmp_path: Path) -> None:
         for pg in res["pages"]:
             pg.close()
 
-    with pymupdf.open(str(out_pdf)) as doc:
-        pix = doc[0].get_pixmap(colorspace=pymupdf.csRGB, alpha=False)
-        exp_arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
-            pix.height, pix.width, 3
-        )
+    exp_img = _rasterizar_pdf_page(out_pdf, 0, dpi=300)
+    try:
+        exp_arr = np.asarray(exp_img, dtype=np.uint8)
         assert int(np.sum(exp_arr[:, :, 0] > 240)) > 500
+    finally:
+        exp_img.close()
 
     # Verifica sentido horario em rotacionar_regiao_rgba
     asym = Image.new("RGBA", (60, 20), (0, 0, 0, 0))
@@ -328,11 +345,11 @@ def test_export_pngs_e_cbz_ambos_modos(tmp_path: Path) -> None:
     # Via HandwriteBridge em ambos os modos
     bridge = HandwriteBridge(base_dir=tmp_path)
     src = _criar_pdf_fundo_escuro(tmp_path / "comic_2p.pdf")
-    doc = pymupdf.Document()
-    doc.new_page(width=200.0, height=200.0)
-    doc.new_page(width=200.0, height=200.0)
-    doc.save(str(src))
-    doc.close()
+    comic_writer = PdfWriter()
+    comic_writer.add_blank_page(width=200.0, height=200.0)
+    comic_writer.add_blank_page(width=200.0, height=200.0)
+    with src.open("wb") as stream:
+        comic_writer.write(stream)
 
     assert bridge.load_pdf_regions_document(str(src))["ok"] is True
     out_reg_dir = tmp_path / "reg_pngs"

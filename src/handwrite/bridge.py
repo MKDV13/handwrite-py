@@ -1372,8 +1372,6 @@ class HandwriteBridge(
             has_pdfs = any(src.suffix.lower() == ".pdf" for src in origens)
             with contextlib.ExitStack() as stack:
                 if has_pdfs:
-                    import pymupdf
-
                     tmp_dir = stack.enter_context(
                         tempfile.TemporaryDirectory(prefix="handwrite_scan_")
                     )
@@ -1382,11 +1380,19 @@ class HandwriteBridge(
                     page_counter = 0
                     for src in origens:
                         if src.suffix.lower() == ".pdf":
-                            with pymupdf.open(str(src)) as doc:
-                                if getattr(doc, "needs_pass", False):
+                            import pypdfium2
+
+                            try:
+                                doc = pypdfium2.PdfDocument(str(src))
+                            except Exception as exc:
+                                if "password" in str(exc).lower():
                                     raise ValueError(
                                         f"O arquivo PDF '{src.name}' esta protegido por senha e nao pode ser importado."
-                                    )
+                                    ) from exc
+                                raise ValueError(
+                                    f"Arquivo PDF invalido: {exc}"
+                                ) from exc
+                            try:
                                 if len(doc) == 0:
                                     raise ValueError(
                                         f"O arquivo PDF '{src.name}' nao possui paginas."
@@ -1395,34 +1401,55 @@ class HandwriteBridge(
                                     raise ValueError(
                                         f"O arquivo PDF '{src.name}' excede o limite de {DOCUMENT_MAX_PAGES} paginas."
                                     )
-                                for page in doc:
+                                for page_idx in range(len(doc)):
                                     page_counter += 1
                                     if page_counter > DOCUMENT_MAX_PAGES:
                                         raise ValueError(
                                             f"Total de paginas excede o limite de {DOCUMENT_MAX_PAGES}."
                                         )
-                                    rect = page.rect
-                                    scale = calcular_escala_raster_pdf(
-                                        rect.width, rect.height, 300
-                                    )
-                                    pix = page.get_pixmap(
-                                        matrix=pymupdf.Matrix(scale, scale),
-                                        colorspace=pymupdf.csRGB,
-                                        alpha=False,
-                                    )
-                                    if (
-                                        pix.width * pix.height > DOCUMENT_MAX_PIXELS
-                                        or max(pix.width, pix.height)
-                                        > DOCUMENT_MAX_RASTER_DIM
-                                    ):
-                                        raise ValueError(
-                                            f"Pagina {page_counter} de '{src.name}' excede os limites de rasterizacao."
+                                    page = doc[page_idx]
+                                    try:
+                                        page_w, page_h = page.get_size()
+                                        scale = calcular_escala_raster_pdf(
+                                            page_w, page_h, 300
                                         )
-                                    img_out = (
-                                        tmp_path / f"pdf_pagina_{page_counter:03d}.png"
-                                    )
-                                    pix.save(str(img_out))
-                                    imagens_para_processar.append(img_out)
+                                        bitmap = page.render(
+                                            scale=scale,
+                                            rev_byteorder=True,
+                                            fill_color=(255, 255, 255, 255),
+                                        )
+                                        try:
+                                            if (
+                                                bitmap.width * bitmap.height
+                                                > DOCUMENT_MAX_PIXELS
+                                                or max(bitmap.width, bitmap.height)
+                                                > DOCUMENT_MAX_RASTER_DIM
+                                            ):
+                                                raise ValueError(
+                                                    f"Pagina {page_counter} de '{src.name}' excede os limites de rasterizacao."
+                                                )
+                                            pil_image = bitmap.to_pil()
+                                            try:
+                                                rgb_image = pil_image.convert("RGB")
+                                                try:
+                                                    img_out = (
+                                                        tmp_path
+                                                        / f"pdf_pagina_{page_counter:03d}.png"
+                                                    )
+                                                    rgb_image.save(str(img_out))
+                                                    imagens_para_processar.append(
+                                                        img_out
+                                                    )
+                                                finally:
+                                                    rgb_image.close()
+                                            finally:
+                                                pil_image.close()
+                                        finally:
+                                            bitmap.close()
+                                    finally:
+                                        page.close()
+                            finally:
+                                doc.close()
                         else:
                             imagens_para_processar.append(src)
                 else:

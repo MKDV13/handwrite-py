@@ -11,6 +11,7 @@ from typing import Any
 
 import cv2
 import numpy as np
+import pypdfium2 as pdfium
 from PIL import Image, ImageDraw, ImageOps
 
 from handwrite.profiles import reject_unc_path
@@ -435,23 +436,9 @@ def _carregar_fundo_personalizado(
 
     if is_pdf:
         if fit_mode is not None:
-            import pymupdf
-
-            try:
-                doc_ctx = pymupdf.open(str(caminho_path))
-            except Exception as exc:
-                raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
-            with doc_ctx as doc:
-                if getattr(doc, "needs_pass", False):
-                    raise ValueError(
-                        f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
-                    )
-                if len(doc) == 0:
-                    raise ValueError(
-                        f"O arquivo PDF '{safe_name}' nao possui paginas."
-                    )
-                fundo_rgb = _rasterizar_pagina_pdf_exata(
-                    doc[0], can_w, can_h, fit_mode=fit_mode
+            with abrir_documento_completo(caminho_path) as doc:
+                fundo_rgb = doc.rasterizar_ajustado(
+                    0, can_w, can_h, fit_mode=fit_mode
                 )
             eff_w, eff_h = fundo_rgb.size
         else:
@@ -808,11 +795,7 @@ def calcular_escala_raster_pdf(w_pt: float, h_pt: float, target_dpi: int) -> flo
 
 
 def _inspecionar_pdf_doc(doc: Any, safe_name: str) -> dict[str, Any]:
-    """Extrai metadados de paginas de um documento PyMuPDF ja aberto."""
-    if getattr(doc, "needs_pass", False):
-        raise ValueError(
-            f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
-        )
+    """Extrai metadados de paginas de um documento PDFium ja aberto."""
     page_count = len(doc)
     if page_count == 0:
         raise ValueError(f"O arquivo PDF '{safe_name}' nao possui paginas.")
@@ -822,9 +805,11 @@ def _inspecionar_pdf_doc(doc: Any, safe_name: str) -> dict[str, Any]:
         )
     pages: list[dict[str, Any]] = []
     for idx in range(page_count):
-        rect = doc[idx].rect
-        w_pt = max(1.0, float(rect.width))
-        h_pt = max(1.0, float(rect.height))
+        page = doc[idx]
+        try:
+            w_pt, h_pt = _pdfium_page_size(page)
+        finally:
+            page.close()
         w_300, h_300 = _limitar_dimensao_canonica(
             max(1, int(round(w_pt * DOCUMENT_EXPORT_DPI / 72.0))),
             max(1, int(round(h_pt * DOCUMENT_EXPORT_DPI / 72.0))),
@@ -855,13 +840,7 @@ def _rasterizar_pagina_pdf_doc(
     target_dpi: int,
     safe_name: str,
 ) -> tuple[Image.Image, float, float]:
-    """Rasteriza uma pagina de um documento PyMuPDF ja aberto em RGB."""
-    import pymupdf
-
-    if getattr(doc, "needs_pass", False):
-        raise ValueError(
-            f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
-        )
+    """Rasteriza uma pagina de um documento PDFium ja aberto em RGB."""
     page_count = len(doc)
     if page_count == 0:
         raise ValueError(f"O arquivo PDF '{safe_name}' nao possui paginas.")
@@ -874,23 +853,78 @@ def _rasterizar_pagina_pdf_doc(
             f"Pagina {page_index} fora do intervalo (total: {page_count})."
         )
     page = doc[page_index]
-    rect = page.rect
-    w_pt = max(1.0, float(rect.width))
-    h_pt = max(1.0, float(rect.height))
-    scale = calcular_escala_raster_pdf(w_pt, h_pt, target_dpi)
-    pix = page.get_pixmap(
-        matrix=pymupdf.Matrix(scale, scale),
-        colorspace=pymupdf.csRGB,
-        alpha=False,
+    try:
+        w_pt, h_pt = _pdfium_page_size(page)
+        scale = calcular_escala_raster_pdf(w_pt, h_pt, target_dpi)
+        img = _render_pdfium_page_rgb(page, scale)
+        if (
+            img.width * img.height > DOCUMENT_MAX_PIXELS
+            or max(img.size) > DOCUMENT_MAX_RASTER_DIM
+        ):
+            img.close()
+            raise ValueError("Pagina PDF excede os limites maximos de rasterizacao.")
+        return img, w_pt, h_pt
+    finally:
+        page.close()
+
+
+def _pdfium_page_size(page: Any) -> tuple[float, float]:
+    width, height = page.get_size()
+    return max(1.0, float(width)), max(1.0, float(height))
+
+
+def _render_pdfium_page_rgb(
+    page: Any,
+    scale: float,
+    *,
+    rotation: int = 0,
+    crop: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0),
+) -> Image.Image:
+    bitmap = page.render(
+        scale=scale,
+        rotation=rotation,
+        crop=crop,
+        rev_byteorder=True,
+        fill_color=(255, 255, 255, 255),
     )
-    if (
-        pix.width * pix.height > DOCUMENT_MAX_PIXELS
-        or max(pix.width, pix.height) > DOCUMENT_MAX_RASTER_DIM
-    ):
-        raise ValueError("Pagina PDF excede os limites maximos de rasterizacao.")
-    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-    img.load()
-    return img, w_pt, h_pt
+    try:
+        pil_image = bitmap.to_pil()
+        try:
+            img = pil_image.convert("RGB")
+            img.load()
+            return img
+        finally:
+            pil_image.close()
+    finally:
+        bitmap.close()
+
+
+def _abrir_pdfium_doc(origem: str | bytes, safe_name: str) -> Any:
+    try:
+        return pdfium.PdfDocument(origem)
+    except Exception as exc:
+        error_text = str(exc).lower()
+        if "password" in error_text or "senha" in error_text:
+            raise ValueError(
+                f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
+            ) from exc
+        raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
+
+
+def _ler_paginas_pdf(stream: Any, safe_name: str) -> tuple[Any, Any]:
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(stream, strict=False)
+        if reader.is_encrypted:
+            raise ValueError(
+                f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
+            )
+        return reader, reader.pages
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
 
 
 def _validar_params_raster(page_index: int, dpi: int) -> tuple[int, int]:
@@ -942,94 +976,76 @@ def _rasterizar_pagina_pdf_exata(
     rotation_deg: int = 0,
     crop_visual: tuple[float, float, float, float] | None = None,
 ) -> Image.Image:
-    """Rasteriza uma pagina PyMuPDF diretamente nas dimensoes alvo em uma unica passagem."""
-    import pymupdf
-    from handwrite.artbook import mapear_crop_visual_para_origem
-
+    """Rasteriza uma pagina PDFium diretamente nas dimensoes alvo em RGB."""
     tw, th = _limitar_alvo_raster(target_w_px, target_h_px)
     rot = int(rotation_deg) % 360
-    rect = page.rect
-    if crop_visual is not None and any(c > 0.0 for c in crop_visual):
-        cl, ct, cr, cb = crop_visual
-        ol, ot, or_, ob = mapear_crop_visual_para_origem(cl, ct, cr, cb, rot)
-        sx0 = rect.x0 + rect.width * ol
-        sy0 = rect.y0 + rect.height * ot
-        sx1 = rect.x0 + rect.width * (1.0 - or_)
-        sy1 = rect.y0 + rect.height * (1.0 - ob)
-        src_rect = pymupdf.Rect(sx0, sy0, max(sx0 + 1.0, sx1), max(sy0 + 1.0, sy1))
-    else:
-        src_rect = rect
-
-    src_w = max(1.0, float(src_rect.width))
-    src_h = max(1.0, float(src_rect.height))
+    src_w, src_h = _pdfium_page_size(page)
     swapped = rot in (90, 270)
     vis_w = src_h if swapped else src_w
     vis_h = src_w if swapped else src_h
-
-    geom = calcular_geometria_encaixe(vis_w, vis_h, float(tw), float(th), fit_mode)
     mode = str(fit_mode or "contain").strip().lower()
-
-    if mode == "cover":
-        vx0, vy0, vx1, vy1 = geom["src_clip"]
-        vcl = max(0.0, vx0 / vis_w)
-        vct = max(0.0, vy0 / vis_h)
-        vcr = max(0.0, (vis_w - vx1) / vis_w)
-        vcb = max(0.0, (vis_h - vy1) / vis_h)
-        col, cot, cor, cob = mapear_crop_visual_para_origem(vcl, vct, vcr, vcb, rot)
-        cx0 = src_rect.x0 + src_w * col
-        cy0 = src_rect.y0 + src_h * cot
-        cx1 = src_rect.x0 + src_w * (1.0 - cor)
-        cy1 = src_rect.y0 + src_h * (1.0 - cob)
-        clip_rect = pymupdf.Rect(cx0, cy0, max(cx0 + 1e-3, cx1), max(cy0 + 1e-3, cy1))
-        pre_tw, pre_th = (th, tw) if swapped else (tw, th)
-        sx = float(pre_tw) / max(1e-6, clip_rect.width)
-        sy = float(pre_th) / max(1e-6, clip_rect.height)
-        pix = page.get_pixmap(
-            matrix=pymupdf.Matrix(sx, sy),
-            clip=clip_rect,
-            colorspace=pymupdf.csRGB,
-            alpha=False,
+    if mode not in PAGE_FIT_MODES:
+        raise ValueError(
+            f"Modo de ajuste de pagina invalido: {fit_mode!r}. "
+            f"Use: {', '.join(PAGE_FIT_MODES)}."
         )
-        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-        img.load()
-        img = _transpose_cw(img, rot)
-        if img.size != (tw, th):
-            fixed = img.resize((tw, th), resample=Image.Resampling.LANCZOS)
+
+    left, top, right, bottom = (
+        tuple(float(v) for v in crop_visual)
+        if crop_visual is not None
+        else (0.0, 0.0, 0.0, 0.0)
+    )
+    crop_w = max(1e-6, vis_w * (1.0 - left - right))
+    crop_h = max(1e-6, vis_h * (1.0 - top - bottom))
+    if mode == "cover":
+        geom = calcular_geometria_encaixe(crop_w, crop_h, float(tw), float(th), mode)
+        x0, y0, x1, y1 = geom["src_clip"]
+        extra_l = x0 / crop_w
+        extra_t = y0 / crop_h
+        extra_r = (crop_w - x1) / crop_w
+        extra_b = (crop_h - y1) / crop_h
+        remaining_w = 1.0 - left - right
+        remaining_h = 1.0 - top - bottom
+        left += extra_l * remaining_w
+        right += extra_r * remaining_w
+        top += extra_t * remaining_h
+        bottom += extra_b * remaining_h
+        crop_w = max(1e-6, vis_w * (1.0 - left - right))
+        crop_h = max(1e-6, vis_h * (1.0 - top - bottom))
+        scale = max(tw / crop_w, th / crop_h)
+        img = _render_pdfium_page_rgb(
+            page,
+            scale,
+            rotation=rot,
+            crop=(left * vis_w, bottom * vis_h, right * vis_w, top * vis_h),
+        )
+        try:
+            return img.resize((tw, th), resample=Image.Resampling.LANCZOS)
+        finally:
             img.close()
-            return fixed
-        return img
 
     if mode == "stretch":
-        pre_tw, pre_th = (th, tw) if swapped else (tw, th)
-        pix = page.get_pixmap(
-            matrix=pymupdf.Matrix(float(pre_tw) / src_w, float(pre_th) / src_h),
-            clip=src_rect,
-            colorspace=pymupdf.csRGB,
-            alpha=False,
+        scale = max(tw / crop_w, th / crop_h)
+        img = _render_pdfium_page_rgb(
+            page,
+            scale,
+            rotation=rot,
+            crop=(left * vis_w, bottom * vis_h, right * vis_w, top * vis_h),
         )
-        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-        img.load()
-        img = _transpose_cw(img, rot)
-        if img.size != (tw, th):
-            fixed = img.resize((tw, th), resample=Image.Resampling.LANCZOS)
+        try:
+            return img.resize((tw, th), resample=Image.Resampling.LANCZOS)
+        finally:
             img.close()
-            return fixed
-        return img
 
-    # mode == "contain"
-    dx0, dy0, dx1, dy1 = geom["dest_rect"]
-    eff_w = max(1, min(tw, int(round(dx1 - dx0))))
-    eff_h = max(1, min(th, int(round(dy1 - dy0))))
-    pre_ew, pre_eh = (eff_h, eff_w) if swapped else (eff_w, eff_h)
-    pix = page.get_pixmap(
-        matrix=pymupdf.Matrix(float(pre_ew) / src_w, float(pre_eh) / src_h),
-        clip=src_rect,
-        colorspace=pymupdf.csRGB,
-        alpha=False,
+    scale = min(tw / crop_w, th / crop_h)
+    eff_w = max(1, min(tw, int(round(crop_w * scale))))
+    eff_h = max(1, min(th, int(round(crop_h * scale))))
+    content = _render_pdfium_page_rgb(
+        page,
+        scale,
+        rotation=rot,
+        crop=(left * vis_w, bottom * vis_h, right * vis_w, top * vis_h),
     )
-    content = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-    content.load()
-    content = _transpose_cw(content, rot)
     if content.size != (eff_w, eff_h):
         fixed = content.resize((eff_w, eff_h), resample=Image.Resampling.LANCZOS)
         content.close()
@@ -1104,7 +1120,11 @@ class DocumentoAberto:
                 raise IndexError(
                     f"Pagina {p_idx} fora do intervalo (total: {n_pages})."
                 )
-            rect = self.pdf_doc[p_idx].rect
+            page = self.pdf_doc[p_idx]
+            try:
+                page_w, page_h = _pdfium_page_size(page)
+            finally:
+                page.close()
             rot = int(adj_norm["rotation_deg"]) % 360
             crop_vis = (
                 float(adj_norm["crop_left"]),
@@ -1113,26 +1133,32 @@ class DocumentoAberto:
                 float(adj_norm["crop_bottom"]),
             )
             ol, ot, or_, ob = mapear_crop_visual_para_origem(*crop_vis, rot)
-            src_w = max(1.0, float(rect.width) * (1.0 - ol - or_))
-            src_h = max(1.0, float(rect.height) * (1.0 - ot - ob))
+            src_w = max(1.0, page_w * (1.0 - ol - or_))
+            src_h = max(1.0, page_h * (1.0 - ot - ob))
             vis_w_pt = src_h if rot in (90, 270) else src_w
             vis_h_pt = src_w if rot in (90, 270) else src_h
             scale = calcular_escala_raster_pdf(vis_w_pt, vis_h_pt, dpi_eff)
             tw_px = max(1, int(round(vis_w_pt * scale)))
             th_px = max(1, int(round(vis_h_pt * scale)))
-            img = _rasterizar_pagina_pdf_exata(
-                self.pdf_doc[p_idx],
-                tw_px,
-                th_px,
-                fit_mode="stretch",
-                rotation_deg=rot,
-                crop_visual=crop_vis,
-            )
-            cleaned = aplicar_ajustes_imagem_pagina(
-                img, adj_norm, aplicar_geometria=False
-            )
-            img.close()
-            return cleaned, vis_w_pt, vis_h_pt
+            page = self.pdf_doc[p_idx]
+            try:
+                img = _rasterizar_pagina_pdf_exata(
+                    page,
+                    tw_px,
+                    th_px,
+                    fit_mode="stretch",
+                    rotation_deg=rot,
+                    crop_visual=crop_vis,
+                )
+            finally:
+                page.close()
+            try:
+                cleaned = aplicar_ajustes_imagem_pagina(
+                    img, adj_norm, aplicar_geometria=False
+                )
+                return cleaned, vis_w_pt, vis_h_pt
+            finally:
+                img.close()
 
         if p_idx != 0:
             raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")
@@ -1223,19 +1249,24 @@ class DocumentoAberto:
                 float(adj_norm["crop_bottom"]),
             )
             eff_fit = str(adj_norm["fit_mode"] or fit_mode)
-            img = _rasterizar_pagina_pdf_exata(
-                self.pdf_doc[p_idx],
-                target_w_px,
-                target_h_px,
-                fit_mode=eff_fit,
-                rotation_deg=rot,
-                crop_visual=crop_vis,
-            )
-            cleaned = aplicar_ajustes_imagem_pagina(
-                img, adj_norm, aplicar_geometria=False
-            )
-            img.close()
-            return cleaned
+            page = self.pdf_doc[p_idx]
+            try:
+                img = _rasterizar_pagina_pdf_exata(
+                    page,
+                    target_w_px,
+                    target_h_px,
+                    fit_mode=eff_fit,
+                    rotation_deg=rot,
+                    crop_visual=crop_vis,
+                )
+            finally:
+                page.close()
+            try:
+                return aplicar_ajustes_imagem_pagina(
+                    img, adj_norm, aplicar_geometria=False
+                )
+            finally:
+                img.close()
 
         if p_idx != 0:
             raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")
@@ -1260,22 +1291,16 @@ class DocumentoAberto:
             return _amostrar_cor_borda_papel(self.base_img)
         assert self.pdf_doc is not None
         page = self.pdf_doc[int(page_index)]
-        rect = page.rect
-        max_pt = max(1.0, float(rect.width), float(rect.height))
-        scale = min(1.0, 240.0 / max_pt)
-        import pymupdf
-
-        pix = page.get_pixmap(
-            matrix=pymupdf.Matrix(scale, scale),
-            colorspace=pymupdf.csRGB,
-            alpha=False,
-        )
-        thumb = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
         try:
-            thumb.load()
-            return _amostrar_cor_borda_papel(thumb)
+            w_pt, h_pt = _pdfium_page_size(page)
+            scale = min(1.0, 240.0 / max(w_pt, h_pt))
+            thumb = _render_pdfium_page_rgb(page, scale)
+            try:
+                return _amostrar_cor_borda_papel(thumb)
+            finally:
+                thumb.close()
         finally:
-            thumb.close()
+            page.close()
 
 
 @contextlib.contextmanager
@@ -1291,19 +1316,10 @@ def abrir_documento_completo(
     )
 
     if is_pdf:
-        import pymupdf
-
-        open_kwargs: dict[str, Any] = (
-            {"filename": str(caminho)}
-            if caminho is not None
-            else {"stream": raw_bytes, "filetype": "pdf"}
+        doc = _abrir_pdfium_doc(
+            str(caminho) if caminho is not None else (raw_bytes or b""), safe_name
         )
         try:
-            doc_ctx = pymupdf.open(**open_kwargs)
-        except Exception as exc:
-            raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
-
-        with doc_ctx as doc:
             doc_info = _inspecionar_pdf_doc(doc, safe_name)
             yield DocumentoAberto(
                 info=doc_info,
@@ -1311,6 +1327,8 @@ def abrir_documento_completo(
                 safe_name=safe_name,
                 pdf_doc=doc,
             )
+        finally:
+            doc.close()
         return
 
     src_img: Path | bytes = caminho if caminho is not None else (raw_bytes or b"")
@@ -1383,20 +1401,13 @@ def inspecionar_documento_paginas(
     )
 
     if is_pdf:
-        import pymupdf
-
-        open_kwargs: dict[str, Any] = (
-            {"filename": str(caminho)}
-            if caminho is not None
-            else {"stream": raw_bytes, "filetype": "pdf"}
+        doc = _abrir_pdfium_doc(
+            str(caminho) if caminho is not None else (raw_bytes or b""), safe_name
         )
         try:
-            doc_ctx = pymupdf.open(**open_kwargs)
-        except Exception as exc:
-            raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
-
-        with doc_ctx as doc:
             return _inspecionar_pdf_doc(doc, safe_name)
+        finally:
+            doc.close()
 
     src_img: Path | bytes = caminho if caminho is not None else (raw_bytes or b"")
     try:
@@ -1447,20 +1458,13 @@ def rasterizar_pagina_documento(
     )
 
     if is_pdf:
-        import pymupdf
-
-        open_kwargs: dict[str, Any] = (
-            {"filename": str(caminho)}
-            if caminho is not None
-            else {"stream": raw_bytes, "filetype": "pdf"}
+        doc = _abrir_pdfium_doc(
+            str(caminho) if caminho is not None else (raw_bytes or b""), safe_name
         )
         try:
-            doc_ctx = pymupdf.open(**open_kwargs)
-        except Exception as exc:
-            raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
-
-        with doc_ctx as doc:
             return _rasterizar_pagina_pdf_doc(doc, p_idx, target_dpi, safe_name)
+        finally:
+            doc.close()
 
     if p_idx != 0:
         raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")
@@ -1599,7 +1603,8 @@ def _salvar_pdf_atomico(doc: Any, destino_pdf: Path) -> Path:
     destino_pdf.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = destino_pdf.with_suffix(f"{destino_pdf.suffix}.tmp")
     try:
-        doc.save(str(tmp_path), garbage=3, deflate=True)
+        with tmp_path.open("wb") as stream:
+            doc.write(stream)
         tmp_path.replace(destino_pdf)
     except Exception:
         with contextlib.suppress(OSError):
@@ -1615,14 +1620,17 @@ def montar_pdf_de_arquivos(
     max_bytes: int = DOCUMENT_MAX_BYTES,
 ) -> Path:
     """Combina PDFs e/ou imagens em um unico PDF preservando dimensoes fisicas reais."""
-    import pymupdf
+    import io
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+    from pypdf import PdfReader, PdfWriter
 
     if not origens:
         raise ValueError("Informe ao menos um arquivo para montar o PDF.")
     destino = Path(destino_pdf)
-    out_doc = pymupdf.open()
+    out_doc = PdfWriter()
     total_pages = 0
-    try:
+    with contextlib.ExitStack() as stack:
         for origem in origens:
             is_pdf, caminho, _, safe_name = _validar_documento_origem(
                 origem, max_bytes=max_bytes
@@ -1630,15 +1638,14 @@ def montar_pdf_de_arquivos(
             assert caminho is not None
             if is_pdf:
                 try:
-                    src_ctx = pymupdf.open(str(caminho))
+                    src_stream = stack.enter_context(caminho.open("rb"))
+                    src_doc, src_pages = _ler_paginas_pdf(src_stream, safe_name)
                 except Exception as exc:
+                    if isinstance(exc, ValueError):
+                        raise
                     raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
-                with src_ctx as src_doc:
-                    if getattr(src_doc, "needs_pass", False):
-                        raise ValueError(
-                            f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
-                        )
-                    n_pages = len(src_doc)
+                try:
+                    n_pages = len(src_pages)
                     if n_pages == 0:
                         raise ValueError(
                             f"O arquivo PDF '{safe_name}' nao possui paginas."
@@ -1647,8 +1654,13 @@ def montar_pdf_de_arquivos(
                         raise ValueError(
                             f"O documento excede o limite de {DOCUMENT_MAX_PAGES} paginas."
                         )
-                    out_doc.insert_pdf(src_doc)
+                    for page in src_pages:
+                        out_doc.add_page(page)
                     total_pages += n_pages
+                except ValueError:
+                    raise
+                except Exception as exc:
+                    raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
             else:
                 if total_pages + 1 > DOCUMENT_MAX_PAGES:
                     raise ValueError(
@@ -1659,13 +1671,25 @@ def montar_pdf_de_arquivos(
                     _, _, w_pt, h_pt = _calcular_dimensoes_imagem_canonicas(
                         img.width, img.height, dpi_meta
                     )
-                    buf = io.BytesIO()
-                    try:
-                        img.save(buf, format="PNG")
-                        page = out_doc.new_page(width=w_pt, height=h_pt)
-                        page.insert_image(page.rect, stream=buf.getvalue())
-                    finally:
-                        buf.close()
+                    page_buf = io.BytesIO()
+                    page_canvas = canvas.Canvas(
+                        page_buf, pagesize=(w_pt, h_pt), pageCompression=1
+                    )
+                    page_canvas.drawImage(
+                        ImageReader(img),
+                        0,
+                        0,
+                        width=w_pt,
+                        height=h_pt,
+                        preserveAspectRatio=False,
+                        mask="auto",
+                    )
+                    page_canvas.showPage()
+                    page_canvas.save()
+                    page_buf.seek(0)
+                    stack.callback(page_buf.close)
+                    page_doc = PdfReader(page_buf, strict=False)
+                    out_doc.add_page(page_doc.pages[0])
                 finally:
                     img.close()
                 total_pages += 1
@@ -1673,8 +1697,6 @@ def montar_pdf_de_arquivos(
         if total_pages == 0:
             raise ValueError("Nenhuma pagina valida foi adicionada ao PDF.")
         return _salvar_pdf_atomico(out_doc, destino)
-    finally:
-        out_doc.close()
 
 
 def anexar_arquivos_ao_pdf(
@@ -1701,7 +1723,7 @@ def reordenar_pagina_pdf(
     max_bytes: int = DOCUMENT_MAX_BYTES,
 ) -> Path:
     """Move a pagina de from_index para to_index e salva o PDF resultante."""
-    import pymupdf
+    from pypdf import PdfWriter
 
     is_pdf, caminho, _, safe_name = _validar_documento_origem(
         origem_pdf, max_bytes=max_bytes
@@ -1719,15 +1741,12 @@ def reordenar_pagina_pdf(
         return montar_pdf_de_arquivos([caminho], destino, max_bytes=max_bytes)
 
     try:
-        doc_ctx = pymupdf.open(str(caminho))
+        src_stream = caminho.open("rb")
     except Exception as exc:
         raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
-    with doc_ctx as doc:
-        if getattr(doc, "needs_pass", False):
-            raise ValueError(
-                f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
-            )
-        n_pages = len(doc)
+    with src_stream:
+        doc, pages = _ler_paginas_pdf(src_stream, safe_name)
+        n_pages = len(pages)
         if not (0 <= f_idx < n_pages) or not (0 <= t_idx < n_pages):
             raise IndexError(
                 f"Indices de pagina invalidos ({f_idx} -> {t_idx}) para total {n_pages}."
@@ -1735,8 +1754,10 @@ def reordenar_pagina_pdf(
         order = list(range(n_pages))
         item = order.pop(f_idx)
         order.insert(t_idx, item)
-        doc.select(order)
-        return _salvar_pdf_atomico(doc, destino)
+        writer = PdfWriter()
+        for idx in order:
+            writer.add_page(pages[idx])
+        return _salvar_pdf_atomico(writer, destino)
 
 
 def remover_pagina_pdf(
@@ -1747,7 +1768,7 @@ def remover_pagina_pdf(
     max_bytes: int = DOCUMENT_MAX_BYTES,
 ) -> Path:
     """Remove uma pagina do PDF (exigindo ao menos 2 paginas) e salva o resultado."""
-    import pymupdf
+    from pypdf import PdfWriter
 
     is_pdf, caminho, _, safe_name = _validar_documento_origem(
         origem_pdf, max_bytes=max_bytes
@@ -1761,20 +1782,20 @@ def remover_pagina_pdf(
 
     destino = Path(destino_pdf)
     try:
-        doc_ctx = pymupdf.open(str(caminho))
+        src_stream = caminho.open("rb")
     except Exception as exc:
         raise ValueError(f"Arquivo PDF invalido: {exc}") from exc
-    with doc_ctx as doc:
-        if getattr(doc, "needs_pass", False):
-            raise ValueError(
-                f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
-            )
-        n_pages = len(doc)
+    with src_stream:
+        doc, pages = _ler_paginas_pdf(src_stream, safe_name)
+        n_pages = len(pages)
         if n_pages < 2:
             raise ValueError("Nao e possivel remover a unica pagina do documento.")
         if not (0 <= p_idx < n_pages):
             raise IndexError(
                 f"Indice de pagina invalido ({p_idx}) para total {n_pages}."
             )
-        doc.delete_page(p_idx)
-        return _salvar_pdf_atomico(doc, destino)
+        writer = PdfWriter()
+        for idx, page in enumerate(pages):
+            if idx != p_idx:
+                writer.add_page(page)
+        return _salvar_pdf_atomico(writer, destino)

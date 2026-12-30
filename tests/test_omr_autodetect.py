@@ -9,7 +9,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import pymupdf
+import pypdfium2
 from PIL import Image
 
 from _i18n_helper import _extract_i18n_dictionaries
@@ -44,12 +44,30 @@ from handwrite.sheets import (  # noqa: E402
 def _rasterizar_pdf_para_pngs(pdf_path: Path, out_dir: Path, prefix: str = "pag") -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = []
-    with pymupdf.open(str(pdf_path)) as doc:
-        for idx, page in enumerate(doc, start=1):
-            pix = page.get_pixmap(dpi=300)
-            dest = out_dir / f"{prefix}_{idx}.png"
-            pix.save(str(dest))
-            paths.append(dest)
+    doc = pypdfium2.PdfDocument(str(pdf_path))
+    try:
+        for idx in range(len(doc)):
+            page = doc[idx]
+            try:
+                bitmap = page.render(scale=300 / 72.0, rev_byteorder=True)
+                try:
+                    pil_image = bitmap.to_pil()
+                    try:
+                        rgb_image = pil_image.convert("RGB")
+                        try:
+                            dest = out_dir / f"{prefix}_{idx + 1}.png"
+                            rgb_image.save(dest, format="PNG")
+                            paths.append(dest)
+                        finally:
+                            rgb_image.close()
+                    finally:
+                        pil_image.close()
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
+    finally:
+        doc.close()
     return paths
 
 

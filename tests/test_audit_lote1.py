@@ -13,9 +13,11 @@ from unittest.mock import patch
 
 import cv2
 import numpy as np
-import pymupdf
 import pytest
+from pypdf import PdfReader, PdfWriter
 from PIL import Image
+from reportlab.lib.utils import ImageReader
+from reportlab.pdfgen import canvas
 
 from _i18n_helper import _extract_i18n_dictionaries
 
@@ -160,22 +162,45 @@ def _render_pagina_layout_sintetica(layout: dict, page_idx: int, dest_png: Path)
 
 
 def _png_para_pdf(png_path: Path, pdf_path: Path, *, password: str | None = None) -> Path:
-    doc = pymupdf.open()
     with Image.open(png_path) as im:
         w, h = im.size
-    page = doc.new_page(width=w * 72.0 / 300.0, height=h * 72.0 / 300.0)
-    page.insert_image(page.rect, filename=str(png_path))
-    if password:
-        doc.save(
-            str(pdf_path),
-            encryption=pymupdf.PDF_ENCRYPT_AES_256,
-            user_pw=password,
-            owner_pw=f"{password}_owner",
+        page_size = (w * 72.0 / 300.0, h * 72.0 / 300.0)
+        buf = io.BytesIO()
+        pdf_canvas = canvas.Canvas(buf, pagesize=page_size, pageCompression=1)
+        pdf_canvas.drawImage(
+            ImageReader(im),
+            0,
+            0,
+            width=page_size[0],
+            height=page_size[1],
+            preserveAspectRatio=False,
+            mask="auto",
         )
-    else:
-        doc.save(str(pdf_path))
-    doc.close()
+        pdf_canvas.showPage()
+        pdf_canvas.save()
+    buf.seek(0)
+    reader = PdfReader(buf)
+    writer = PdfWriter()
+    writer.add_page(reader.pages[0])
+    if password:
+        writer.encrypt(
+            user_password=password,
+            owner_password=f"{password}_owner",
+            algorithm="RC4-128",
+        )
+    with pdf_path.open("wb") as stream:
+        writer.write(stream)
+    buf.close()
     return pdf_path
+
+
+def _criar_pdf_em_branco(destino: Path, paginas: int, width: float, height: float) -> Path:
+    writer = PdfWriter()
+    for _ in range(paginas):
+        writer.add_blank_page(width=width, height=height)
+    with destino.open("wb") as stream:
+        writer.write(stream)
+    return destino
 
 
 def test_frozen_base_dir_user_data_e_modo_portatil(
@@ -633,16 +658,9 @@ def test_crit02_unc_contencao_perfil_hwpy_extractor_e_renderer(tmp_path: Path) -
         bridge._resolve_profile_dir(r"\\attacker\share\perfil")
 
     # _hydrate_pdf_document_from_project prioriza data_b64, ignora UNC e nao re-embute path externo
-    doc_emb = pymupdf.open()
-    doc_emb.new_page(width=200, height=200)
-    pdf_emb_bytes = doc_emb.tobytes()
-    doc_emb.close()
-
-    doc_ext = pymupdf.open()
-    doc_ext.new_page(width=300, height=300)
-    ext_pdf = tmp_path / "externo_local.pdf"
-    doc_ext.save(str(ext_pdf))
-    doc_ext.close()
+    embedded_pdf = _criar_pdf_em_branco(tmp_path / "embedded.pdf", 1, 200, 200)
+    pdf_emb_bytes = embedded_pdf.read_bytes()
+    ext_pdf = _criar_pdf_em_branco(tmp_path / "externo_local.pdf", 1, 300, 300)
 
     state_both = {
         "mode": "pdf_regions",
@@ -786,10 +804,7 @@ def test_alt01_open_in_os_e_metodos_internos_renomeados(
 def test_alt02_limites_raster_pdf_e_fundo_png_alfa(tmp_path: Path) -> None:
     # PDF gigante respeita teto sem piso fixo de 36 DPI
     giant_pdf = tmp_path / "giant.pdf"
-    doc = pymupdf.open()
-    doc.new_page(width=20000, height=20000)
-    doc.save(str(giant_pdf))
-    doc.close()
+    _criar_pdf_em_branco(giant_pdf, 1, 20000, 20000)
 
     img, _, _ = rasterizar_pagina_documento(giant_pdf, page_index=0, dpi=300)
     try:
@@ -800,11 +815,7 @@ def test_alt02_limites_raster_pdf_e_fundo_png_alfa(tmp_path: Path) -> None:
 
     # PDF com mais paginas que DOCUMENT_MAX_PAGES e rejeitado
     many_pdf = tmp_path / "many.pdf"
-    doc_many = pymupdf.open()
-    for _ in range(DOCUMENT_MAX_PAGES + 1):
-        doc_many.new_page(width=100, height=100)
-    doc_many.save(str(many_pdf))
-    doc_many.close()
+    _criar_pdf_em_branco(many_pdf, DOCUMENT_MAX_PAGES + 1, 100, 100)
     with pytest.raises(ValueError):
         rasterizar_pagina_documento(many_pdf, page_index=0, dpi=72)
 

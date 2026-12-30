@@ -1,21 +1,45 @@
-MIT License
+HandwritePy Source-Available End-User License Agreement
 
 Copyright (c) 2026 Matheus Kennedy Duarte Vieira (MKDV13)
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This license applies to HandwritePy source code and versions released after
+v1.5.0. It does not replace the historical MIT license for versions up to
+v1.5.0; those versions remain licensed under MIT as recorded in
+LICENSE-MIT-1.5.0.txt.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Personal use
+
+You may view the source code, compile it from source, and modify your local
+copy solely for your personal, non-commercial use, including study. You may
+submit changes as contributions through Pull Requests, subject to the
+repository's contribution process.
+
+2. Restrictions
+
+Without the author's prior written permission, you may not redistribute,
+host, publish, or resell any precompiled executable or binary of HandwritePy,
+whether original or modified. You may not package or otherwise provide the
+software to third parties.
+
+3. Official binaries
+
+Official precompiled binaries are available exclusively through channels
+authorized by the author at https://mkdv.itch.io/handwritepy.
+
+4. Third-party components
+
+Third-party component notices and applicable licenses are listed in
+THIRD_PARTY_NOTICES.txt distributed with official binaries. Those components
+remain subject to their respective licenses.
+
+5. Disclaimer and limitation of liability
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+AUTHOR OR COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+All rights not expressly granted by this license are reserved by the author.

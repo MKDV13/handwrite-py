@@ -6,8 +6,8 @@
 
 Aplicación de escritorio que transforma texto escrito y expresiones LaTeX en páginas manuscritas realistas utilizando tu propia caligrafía capturada en hojas-guía A4 imprimibles.
 
-[![Versión](https://img.shields.io/badge/versión-v1.5.0-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
-[![Licencia](https://img.shields.io/badge/licencia-MIT-16A34A?style=flat-square)](../LICENSE)
+[![Versión](https://img.shields.io/badge/versión-v1.5.0-2563EB?style=flat-square)](https://mkdv.itch.io/handwritepy)
+[![Licencia](https://img.shields.io/badge/licencia-Source--Available-6F42C1?style=flat-square)](../LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
 ![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20pypdf%20%C2%B7%20pypdfium2-4B5563?style=flat-square)
@@ -39,7 +39,7 @@ Aspectos destacados:
 - **Usabilidad de escritorio:**
   - **Arrastrar y soltar (drag-and-drop):** suelta archivos de proyecto `.hwpy` en cualquier pestaña, PDFs/imágenes/`layout*.json` en **Hoja-Guía & Escaneo** y hojas de fondo personalizadas (PDF/imagen) en **Escribir**.
   - **Divisor arrastrable:** redimensiona los paneles del editor y la vista previa entre `28%` y `72%` (doble clic para restablecer al `50%`; la preferencia se guarda automáticamente).
-  - **Comprobador de actualizaciones:** verificación automática y manual mediante GitHub Releases (`MKDV13/handwrite-py`); las descargas se validan con `SHA256SUMS.txt` antes del reemplazo atómico del ejecutable en Windows.
+  - **Comprobador de actualizaciones:** las versiones de la tienda comprueban si hay una versión nueva y redirigen a la página oficial de itch.io; también se puede actualizar mediante la aplicación de itch.
   - **Acceso directo en Windows y persistencia segura:** botón en **Configuración** para crear `HandwritePy.lnk` en el Escritorio y persistencia segura en `%LOCALAPPDATA%\HandwritePy` en modo ejecutable.
 - **Proyectos e idiomas:** guarda y vuelve a abrir proyectos `.hwpy`, cambia el idioma de la interfaz entre `PT-BR`, `EN`, `ES`, `RU` y `FR`, y elige entre los temas `Sistema`, `Claro` u `Oscuro`.
 
@@ -54,7 +54,7 @@ Aspectos destacados:
 | --- | --- | --- |
 | [main.py](../main.py) | Aplicación de escritorio principal (`v1.5.0`) mediante `pywebview` con 4 pestañas: **Escribir**, **Mi Caligrafía**, **Hoja-Guía & Escaneo** y **Configuración** | GUI de escritorio (`python main.py`) |
 | [src/handwrite/bridge.py](../src/handwrite/bridge.py) | Puente `HandwriteBridge` (`js_api` de `pywebview`): vistas previas, exportación PDF/cuadernillo/PNG/CBZ continua o por regiones, ajustes por página, captura digital de glifos, drag-and-drop, divisor, acceso directo de Windows y comprobador de actualizaciones | API interna |
-| [src/handwrite/updater.py](../src/handwrite/updater.py) | Verificación SHA-256, descargas en staging y reemplazo atómico del ejecutable en Windows | API interna |
+| [src/handwrite/updater.py](../src/handwrite/updater.py) | Las versiones de la tienda comprueban si hay versiones nuevas y dirigen a la página oficial de itch.io o a la aplicación de itch | API interna |
 | [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Generación de hojas-guía A4 en PDF con fiduciales, barra OMR superior y `layout*.json` de respaldo | CLI y API |
 | [src/handwrite/extractor.py](../src/handwrite/extractor.py) · [extrair_glifos.py](../extrair_glifos.py) | Normalización de iluminación, detección de fiduciales y OMR, rectificación proyectiva y extracción de glifos RGBA + `metadados.json` | CLI y API |
 | [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Composición manuscrita, microvariación procedural, resaltado/subrayado/tachado inline, figuras integradas, tamaños físicos de página y exportación PDF/PNG sin pérdida vía pypdf y pypdfium2 | CLI y API |
@@ -160,11 +160,13 @@ REM 3. Renderizar un archivo .txt UTF-8 con rayado de 7 mm, LaTeX, ritmo humano 
 
 ## Ejecutable de Windows y Privacidad
 
-Descarga el ejecutable portátil `HandwritePy.exe` desde [GitHub Releases](https://github.com/MKDV13/handwrite-py/releases/latest). En el modo ejecutable independiente:
+El binario oficial listo para Windows está disponible exclusivamente en [itch.io](https://mkdv.itch.io/handwritepy). En el modo ejecutable independiente:
 
 - Los perfiles y la configuración se guardan de forma segura en `%LOCALAPPDATA%\HandwritePy` (o en la carpeta del ejecutable en modo portátil si existen `portable.flag`, `.portable`, `perfis/`, `preferencias.json` o `glifos/metadados.json`).
 - Puedes crear el acceso directo `HandwritePy.lnk` en el Escritorio directamente desde **Configuración**.
-- La aplicación comprueba actualizaciones automática y manualmente vía GitHub Releases (`MKDV13/handwrite-py`) con validación estricta de URL y SemVer.
+- Las versiones de la tienda comprueban si hay una versión nueva y redirigen a la página oficial de itch.io; también puedes actualizar mediante la aplicación de itch.
+
+También puedes clonar el código fuente y ejecutarlo o compilarlo localmente para uso personal y no comercial conforme a la [licencia Source-Available](../LICENSE). El binario listo para usar puede activar Windows SmartScreen en el primer inicio; consulta el aviso siguiente.
 
 > [!WARNING]
 > **Aviso de Windows SmartScreen:** el ejecutable portátil `HandwritePy.exe` no cuenta con un certificado pago de firma de código. En la primera ejecución, Windows SmartScreen puede mostrar *"Windows protegió su PC"*. Haz clic en **Más información → Ejecutar de todas formas** para abrir la aplicación.
@@ -201,7 +203,8 @@ handwrite-py/
 ├── extrair_glifos.py                # Wrapper CLI -> handwrite.extractor
 ├── renderizar_texto.py              # Wrapper CLI -> handwrite.renderer / latex / paper / scanner
 ├── build_exe.bat                    # Script de empaquetado PyInstaller (Windows)
-├── LICENSE                          # Licencia MIT
+├── LICENSE                          # EULA Source-Available
+├── LICENSE-MIT-1.5.0.txt            # Licencia MIT histórica hasta v1.5.0
 ├── pyproject.toml                   # Configuración de ruff y pytest
 ├── requirements.txt                 # Dependencias de Python
 ├── requirements-dev.txt             # Dependencias de desarrollo y pruebas
@@ -369,7 +372,7 @@ CI ejecuta `ruff check`, `python scripts/bump_version.py --check`, `pytest tests
 | [tests/test_pdf_regions.py](../tests/test_pdf_regions.py) | Modo de relleno PDF por regiones |
 | [tests/test_procedural_variation.py](../tests/test_procedural_variation.py) | Microvariación procedural y flag CLI |
 | [tests/test_ui_dnd_split.py](../tests/test_ui_dnd_split.py) | Divisor arrastrable, drag-and-drop y paridad de claves i18n |
-| [tests/test_updates.py](../tests/test_updates.py) | Comprobador de actualizaciones vía GitHub Releases, SemVer y seguridad de URL |
+| [tests/test_updates.py](../tests/test_updates.py) | Comprobación de actualizaciones de la tienda y paridad i18n |
 | [tests/test_audit_lote1.py](../tests/test_audit_lote1.py) | Regresión y concurrencia (auditoría Lote 1) |
 | [tests/test_audit_lote2.py](../tests/test_audit_lote2.py) | Regresión e integración (auditoría Lote 2) |
 | [tests/test_bump_version.py](../tests/test_bump_version.py) | Consistencia y actualización atómica de anclas de versión |
@@ -392,4 +395,4 @@ CI ejecuta `ruff check`, `python scripts/bump_version.py --check`, `pytest tests
 
 Desarrollado y mantenido por [MKDV13](https://github.com/MKDV13) — repositorio oficial [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.5.0`).
 
-Distribuido bajo la [Licencia MIT](../LICENSE).
+Distribuido bajo la [EULA Source-Available](../LICENSE). Las versiones hasta `v1.5.0` siguen bajo MIT, según [LICENSE-MIT-1.5.0.txt](../LICENSE-MIT-1.5.0.txt).

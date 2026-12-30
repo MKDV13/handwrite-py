@@ -6,8 +6,8 @@
 
 Настольное приложение, которое превращает набранный текст и математические формулы LaTeX в реалистичные рукописные страницы на основе вашего собственного почерка, собранного с печатных бланков формата A4.
 
-[![Версия](https://img.shields.io/badge/версия-v1.5.0-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
-[![Лицензия](https://img.shields.io/badge/лицензия-MIT-16A34A?style=flat-square)](../LICENSE)
+[![Версия](https://img.shields.io/badge/версия-v1.5.0-2563EB?style=flat-square)](https://mkdv.itch.io/handwritepy)
+[![Лицензия](https://img.shields.io/badge/лицензия-Source--Available-6F42C1?style=flat-square)](../LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
 ![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20pypdf%20%C2%B7%20pypdfium2-4B5563?style=flat-square)
@@ -39,7 +39,7 @@
 - **Удобство работы:**
   - **Drag-and-drop:** перетаскивайте файлы проектов `.hwpy` на любой вкладке, отсканированные PDF/изображения/`layout*.json` на вкладку **Бланки и скан**, а также собственный фоновый лист (PDF/изображение) на вкладку **Писать**.
   - **Перетаскиваемый разделитель:** изменяйте ширину панелей редактора и предпросмотра в диапазоне от `28%` до `72%` (двойной клик сбрасывает на `50%`; значение сохраняется автоматически).
-  - **Проверка обновлений:** автоматическая и ручная проверка через GitHub Releases (`MKDV13/handwrite-py`); загрузка проверяется по `SHA256SUMS.txt` перед атомарной заменой исполняемого файла в Windows.
+  - **Проверка обновлений:** сборки магазина проверяют наличие новой версии и перенаправляют на официальную страницу itch.io; обновиться также можно через приложение itch.
   - **Ярлык Windows и надёжное хранение данных:** кнопка в **Настройках** для создания `HandwritePy.lnk` на рабочем столе и безопасное сохранение данных в `%LOCALAPPDATA%\HandwritePy` в режиме исполняемого файла.
 - **Проекты и локализация:** сохраняйте и открывайте проекты `.hwpy`, переключайте язык интерфейса между `PT-BR`, `EN`, `ES`, `RU` и `FR`, а также выбирайте тему (`Системная`, `Светлая` или `Тёмная`).
 
@@ -54,7 +54,7 @@
 | --- | --- | --- |
 | [main.py](../main.py) | Основное настольное приложение (`v1.5.0`) на `pywebview` с 4 вкладками: **Писать**, **Мой почерк**, **Бланки и скан** и **Настройки** | GUI (`python main.py`) |
 | [src/handwrite/bridge.py](../src/handwrite/bridge.py) | Мост `HandwriteBridge` (`js_api` для `pywebview`): предпросмотр, непрерывный экспорт PDF/буклета/PNG/CBZ или по регионам, настройки страниц, цифровой захват глифов, drag-and-drop, разделитель, ярлык Windows и проверка обновлений | Внутренний API |
-| [src/handwrite/updater.py](../src/handwrite/updater.py) | Проверка SHA-256, загрузка в staging и атомарная замена исполняемого файла в Windows | Внутренний API |
+| [src/handwrite/updater.py](../src/handwrite/updater.py) | Сборки магазина проверяют новые версии и направляют на официальную страницу itch.io или в приложение itch | Внутренний API |
 | [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Генерация бланков A4 в PDF с реперными маркерами, верхней полосой OMR и резервным `layout*.json` | CLI и API |
 | [src/handwrite/extractor.py](../src/handwrite/extractor.py) · [extrair_glifos.py](../extrair_glifos.py) | Нормализация освещения, поиск реперов и OMR, проективное выравнивание и извлечение глифов RGBA + `metadados.json` | CLI и API |
 | [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Рукописная вёрстка, процедурная микровариация, встроенное выделение/подчёркивание/зачёркивание, рисунки, физические размеры страниц и экспорт PDF/PNG без потерь через pypdf и pypdfium2 | CLI и API |
@@ -160,11 +160,13 @@ REM 3. Отрендерить файл .txt (UTF-8) с линовкой 7 мм, 
 
 ## Исполняемый файл Windows и конфиденциальность
 
-Скачайте портативный `HandwritePy.exe` со страницы [GitHub Releases](https://github.com/MKDV13/handwrite-py/releases/latest). В автономном режиме `.exe`:
+Официальная готовая версия для Windows доступна только на [itch.io](https://mkdv.itch.io/handwritepy). В автономном режиме `.exe`:
 
 - Профили и настройки надёжно сохраняются в `%LOCALAPPDATA%\HandwritePy` (или в папке исполняемого файла в портативном режиме при наличии `portable.flag`, `.portable`, `perfis/`, `preferencias.json` или `glifos/metadados.json`).
 - В **Настройках** можно создать ярлык `HandwritePy.lnk` на рабочем столе.
-- Приложение автоматически и вручную проверяет обновления через GitHub Releases (`MKDV13/handwrite-py`) со строгой валидацией URL и SemVer.
+- Сборки магазина проверяют наличие новой версии и перенаправляют на официальную страницу itch.io; обновиться также можно через приложение itch.
+
+Также можно клонировать исходный код и запускать или собирать его локально для личного некоммерческого использования согласно [лицензии Source-Available](../LICENSE). Готовая версия может вызвать предупреждение Windows SmartScreen при первом запуске; см. предупреждение ниже.
 
 > [!WARNING]
 > **Предупреждение Windows SmartScreen:** портативный `HandwritePy.exe` не подписан платным сертификатом подписи кода. При первом запуске Windows SmartScreen может показать *«Система Windows защитила ваш компьютер»*. Нажмите **Подробнее → Выполнить в любом случае**, чтобы запустить приложение.
@@ -201,7 +203,8 @@ handwrite-py/
 ├── extrair_glifos.py                # CLI-обёртка -> handwrite.extractor
 ├── renderizar_texto.py              # CLI-обёртка -> handwrite.renderer / latex / paper / scanner
 ├── build_exe.bat                    # Скрипт сборки PyInstaller (Windows)
-├── LICENSE                          # Лицензия MIT
+├── LICENSE                          # EULA Source-Available
+├── LICENSE-MIT-1.5.0.txt            # Историческая лицензия MIT до v1.5.0
 ├── pyproject.toml                   # Конфигурация ruff и pytest
 ├── requirements.txt                 # Зависимости Python
 ├── requirements-dev.txt             # Зависимости разработки и тестирования
@@ -369,7 +372,7 @@ CI выполняет `ruff check`, `python scripts/bump_version.py --check`, `p
 | [tests/test_pdf_regions.py](../tests/test_pdf_regions.py) | Заполнение PDF по областям |
 | [tests/test_procedural_variation.py](../tests/test_procedural_variation.py) | Процедурная микровариация и CLI |
 | [tests/test_ui_dnd_split.py](../tests/test_ui_dnd_split.py) | Разделитель, drag-and-drop и паритет ключей i18n |
-| [tests/test_updates.py](../tests/test_updates.py) | Проверка обновлений через GitHub Releases, SemVer и безопасность URL |
+| [tests/test_updates.py](../tests/test_updates.py) | Проверка обновлений сборки магазина и паритет i18n |
 | [tests/test_audit_lote1.py](../tests/test_audit_lote1.py) | Регрессия и многопоточность (аудит пакет 1) |
 | [tests/test_audit_lote2.py](../tests/test_audit_lote2.py) | Регрессия и интеграция (аудит пакет 2) |
 | [tests/test_bump_version.py](../tests/test_bump_version.py) | Согласованность и атомарное обновление версионных привязок |
@@ -392,4 +395,4 @@ CI выполняет `ruff check`, `python scripts/bump_version.py --check`, `p
 
 Разработка и поддержка: [MKDV13](https://github.com/MKDV13) — официальный репозиторий [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.5.0`).
 
-Распространяется под [лицензией MIT](../LICENSE).
+Распространяется по [EULA Source-Available](../LICENSE). Версии до `v1.5.0` включительно остаются под MIT согласно [LICENSE-MIT-1.5.0.txt](../LICENSE-MIT-1.5.0.txt).

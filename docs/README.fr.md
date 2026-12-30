@@ -6,8 +6,8 @@
 
 Application de bureau qui transforme du texte saisi et des expressions LaTeX en pages manuscrites réalistes à partir de votre propre écriture capturée sur des feuilles-guides A4 imprimables.
 
-[![Version](https://img.shields.io/badge/version-v1.5.0-2563EB?style=flat-square)](https://github.com/MKDV13/handwrite-py/releases/latest)
-[![Licence](https://img.shields.io/badge/licence-MIT-16A34A?style=flat-square)](../LICENSE)
+[![Version](https://img.shields.io/badge/version-v1.5.0-2563EB?style=flat-square)](https://mkdv.itch.io/handwritepy)
+[![Licence](https://img.shields.io/badge/licence-Source--Available-6F42C1?style=flat-square)](../LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
 ![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20pypdf%20%C2%B7%20pypdfium2-4B5563?style=flat-square)
@@ -39,7 +39,7 @@ Points clés :
 - **Ergonomie desktop :**
   - **Glisser-déposer (drag-and-drop) :** déposez des projets `.hwpy` sur n'importe quel onglet, des PDF/images/`layout*.json` sur **Feuille-Guide & Scan** (*Guide Sheet & Scan*), et une feuille de fond personnalisée (PDF/image) sur **Écrire** (*Write*).
   - **Séparateur redimensionnable :** ajustez la largeur entre l'éditeur et l'aperçu de `28%` à `72%` (double-clic pour réinitialiser à `50%` ; préférence sauvegardée automatiquement).
-  - **Vérificateur de mises à jour :** vérification automatique et manuelle via GitHub Releases (`MKDV13/handwrite-py`) ; les téléchargements sont vérifiés par `SHA256SUMS.txt` avant le remplacement atomique de l'exécutable sous Windows.
+  - **Vérificateur de mises à jour :** les builds de la boutique recherchent les nouvelles versions et redirigent vers la page officielle itch.io ; les mises à jour peuvent aussi être effectuées avec l'application itch.
   - **Raccourci Windows et persistance sécurisée :** bouton dans **Paramètres** (*Settings*) pour créer `HandwritePy.lnk` sur le Bureau, et persistance sécurisée dans `%LOCALAPPDATA%\HandwritePy` en mode exécutable.
 - **Projets et localisation :** enregistrez et rouvrez des projets `.hwpy`, choisissez la langue de l'interface parmi `PT-BR`, `EN`, `ES`, `RU` et `FR`, ainsi que le thème (`Système`, `Clair` ou `Sombre`).
 
@@ -54,7 +54,7 @@ Points clés :
 | --- | --- | --- |
 | [main.py](../main.py) | Application de bureau principale (`v1.5.0`) via `pywebview` avec 4 onglets : **Écrire**, **Ma Calligraphie**, **Feuille-Guide & Scan** et **Paramètres** | GUI desktop (`python main.py`) |
 | [src/handwrite/bridge.py](../src/handwrite/bridge.py) | Passerelle `HandwriteBridge` (`js_api` de `pywebview`) : aperçus, export PDF/livret/PNG/CBZ continu ou par régions, réglages par page, capture numérique des glyphes, drag-and-drop, séparateur, raccourci Windows et vérificateur de mises à jour | API interne |
-| [src/handwrite/updater.py](../src/handwrite/updater.py) | Vérification SHA-256, téléchargement en staging et remplacement atomique de l'exécutable sous Windows | API interne |
+| [src/handwrite/updater.py](../src/handwrite/updater.py) | Les builds de la boutique recherchent les nouvelles versions et redirigent vers la page officielle itch.io ou l'application itch | API interne |
 | [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Génération des feuilles-guides A4 en PDF avec marqueurs fiduciaires, barre OMR en haut et `layout*.json` de secours | CLI et API |
 | [src/handwrite/extractor.py](../src/handwrite/extractor.py) · [extrair_glifos.py](../extrair_glifos.py) | Normalisation d'éclairage, détection des fiduciaires et de l'OMR, redressement projectif et extraction de glyphes RGBA + `metadados.json` | CLI et API |
 | [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Composition manuscrite, micro-variation procédurale, surlignage/soulignement/barré inline, figures intégrées, formats physiques de page et export PDF/PNG sans perte via pypdf et pypdfium2 | CLI et API |
@@ -160,11 +160,13 @@ REM 3. Rendre un fichier .txt UTF-8 avec réglure 7 mm, LaTeX, rythme humain et 
 
 ## Exécutable Windows et Confidentialité
 
-Téléchargez l'exécutable portable `HandwritePy.exe` sur [GitHub Releases](https://github.com/MKDV13/handwrite-py/releases/latest). En mode exécutable autonome :
+Le binaire officiel prêt à l'emploi pour Windows est disponible exclusivement sur [itch.io](https://mkdv.itch.io/handwritepy). En mode exécutable autonome :
 
 - Les profils et paramètres sont sauvegardés de manière sûre dans `%LOCALAPPDATA%\HandwritePy` (ou dans le dossier de l'exécutable en mode portable si `portable.flag`, `.portable`, `perfis/`, `preferencias.json` ou `glifos/metadados.json` est présent).
 - Vous pouvez créer le raccourci `HandwritePy.lnk` sur le Bureau directement depuis **Paramètres**.
-- L'application vérifie automatiquement et manuellement les mises à jour via GitHub Releases (`MKDV13/handwrite-py`) avec validation stricte d'URL et de SemVer.
+- Les builds de la boutique vérifient les nouvelles versions et redirigent vers la page officielle itch.io ; les mises à jour peuvent aussi être effectuées avec l'application itch.
+
+Vous pouvez également cloner le code source et l'exécuter ou le compiler localement pour un usage personnel et non commercial, conformément à la [licence Source-Available](../LICENSE). Le binaire prêt à l'emploi peut déclencher Windows SmartScreen au premier lancement ; consultez l'avertissement ci-dessous.
 
 > [!WARNING]
 > **Avertissement Windows SmartScreen :** l'exécutable portable `HandwritePy.exe` n'est pas signé par un certificat payant de signature de code. Au premier lancement, Windows SmartScreen peut afficher *« Windows a protégé votre ordinateur »*. Cliquez sur **Informations complémentaires → Exécuter quand même** pour ouvrir l'application.
@@ -201,7 +203,8 @@ handwrite-py/
 ├── extrair_glifos.py                # Wrapper CLI -> handwrite.extractor
 ├── renderizar_texto.py              # Wrapper CLI -> handwrite.renderer / latex / paper / scanner
 ├── build_exe.bat                    # Script de packaging PyInstaller (Windows)
-├── LICENSE                          # Licence MIT
+├── LICENSE                          # EULA Source-Available
+├── LICENSE-MIT-1.5.0.txt            # Licence MIT historique jusqu'à v1.5.0
 ├── pyproject.toml                   # Configuration de ruff et pytest
 ├── requirements.txt                 # Dépendances Python
 ├── requirements-dev.txt             # Dépendances de développement et de test
@@ -369,7 +372,7 @@ La CI exécute `ruff check`, `python scripts/bump_version.py --check`, `pytest t
 | [tests/test_pdf_regions.py](../tests/test_pdf_regions.py) | Mode de remplissage PDF par régions |
 | [tests/test_procedural_variation.py](../tests/test_procedural_variation.py) | Micro-variation procédurale et option CLI |
 | [tests/test_ui_dnd_split.py](../tests/test_ui_dnd_split.py) | Séparateur, drag-and-drop et parité des clés i18n |
-| [tests/test_updates.py](../tests/test_updates.py) | Vérificateur de mises à jour GitHub Releases, SemVer et sécurité d'URL |
+| [tests/test_updates.py](../tests/test_updates.py) | Vérification des mises à jour de la boutique et parité i18n |
 | [tests/test_audit_lote1.py](../tests/test_audit_lote1.py) | Régression et concurrence (audit lot 1) |
 | [tests/test_audit_lote2.py](../tests/test_audit_lote2.py) | Régression et intégration (audit lot 2) |
 | [tests/test_bump_version.py](../tests/test_bump_version.py) | Cohérence et mise à jour atomique des ancres de version |
@@ -392,4 +395,4 @@ La CI exécute `ruff check`, `python scripts/bump_version.py --check`, `pytest t
 
 Développé et maintenu par [MKDV13](https://github.com/MKDV13) — dépôt officiel [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.5.0`).
 
-Distribué sous la [Licence MIT](../LICENSE).
+Distribué sous la [EULA Source-Available](../LICENSE). Les versions jusqu'à `v1.5.0` restent sous MIT, conformément à [LICENSE-MIT-1.5.0.txt](../LICENSE-MIT-1.5.0.txt).

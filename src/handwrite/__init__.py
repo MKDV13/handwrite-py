@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "1.5.0"
+__version__ = "1.5.1"
 from handwrite.bridge import HandwriteBridge
 from handwrite.extractor import extrair_glifos
 from handwrite.profiles import (

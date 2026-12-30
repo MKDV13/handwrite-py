@@ -82,8 +82,8 @@ jobs:
           python -m pip install -r requirements-dev.txt
       - name: Lint Python
         run: ruff check src tests scripts main.py gerar_folha.py extrair_glifos.py renderizar_texto.py
-      - name: Test release requirements
-        run: pytest tests/test_updater.py tests/test_updates.py tests/test_updates_store_channel.py tests/test_distribution_channel.py tests/test_ui_update_channel.py tests/test_no_agpl_dependencies.py tests/test_bump_version.py tests/test_release_workflow_and_spec.py -q
+      - name: Run test suite
+        run: pytest tests -q
       - name: Build Windows executable
         run: python -m PyInstaller --noconfirm --clean HandwritePy.spec
         env:
@@ -122,6 +122,35 @@ jobs:
           }
       - name: Verify built executable
         run: python scripts/verify_release_exe.py --exe dist/HandwritePy.exe --expected-channel ${{ matrix.channel }} --checksums dist/SHA256SUMS.txt
+      - name: Push Windows build to itch.io
+        if: matrix.channel == 'itch' && startsWith(github.ref, 'refs/tags/v') && env.BUTLER_API_KEY != ''
+        shell: pwsh
+        env:
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+          RELEASE_REF: ${{ github.ref }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tagVersion = $env:RELEASE_REF -replace '^refs/tags/v', ''
+          if (-not $tagVersion) {
+            throw "Release tag must contain a version after the v prefix."
+          }
+
+          $butlerArchive = Join-Path $env:RUNNER_TEMP 'butler.zip'
+          $butlerDirectory = Join-Path $env:RUNNER_TEMP 'butler'
+          Invoke-WebRequest `
+            -Uri 'https://broth.itch.ovh/butler/windows-amd64/LATEST/archive/default' `
+            -OutFile $butlerArchive
+          Expand-Archive -LiteralPath $butlerArchive -DestinationPath $butlerDirectory -Force
+          $butler = Get-ChildItem -LiteralPath $butlerDirectory -Filter 'butler.exe' -Recurse |
+            Select-Object -First 1
+          if (-not $butler) {
+            throw "Could not find butler.exe in the downloaded archive."
+          }
+
+          & $butler.FullName push 'dist/HandwritePy.exe' 'mkdv/handwritepy:windows' --userversion $tagVersion
+          if ($LASTEXITCODE -ne 0) {
+            throw "butler push failed with exit code $LASTEXITCODE."
+          }
       - name: Upload Windows build artifact
         uses: actions/upload-artifact@v7
         with:
@@ -139,19 +168,21 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: HandwritePy-windows
-          path: dist
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
+          release_notes="$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$RELEASE_TAG" --jq .body)"
+          notes_file="$(mktemp)"
+          trap 'rm -f "$notes_file"' EXIT
+          printf '%s\n\nWindows builds are available exclusively on itch.io: https://mkdv.itch.io/handwritepy\n' "$release_notes" > "$notes_file"
+
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/HandwritePy.exe dist/SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$RELEASE_TAG" --notes-file "$notes_file" --repo "$GITHUB_REPOSITORY"
           elif [[ "$RELEASE_TAG" == *-* ]]; then
-            gh release create "$RELEASE_TAG" dist/HandwritePy.exe dist/SHA256SUMS.txt --generate-notes --title "HandwritePy $RELEASE_TAG" --prerelease --repo "$GITHUB_REPOSITORY"
+            gh release create "$RELEASE_TAG" --notes-file "$notes_file" --title "HandwritePy $RELEASE_TAG" --prerelease --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$RELEASE_TAG" dist/HandwritePy.exe dist/SHA256SUMS.txt --generate-notes --title "HandwritePy $RELEASE_TAG" --latest --repo "$GITHUB_REPOSITORY"
+            gh release create "$RELEASE_TAG" --notes-file "$notes_file" --title "HandwritePy $RELEASE_TAG" --latest --repo "$GITHUB_REPOSITORY"
           fi

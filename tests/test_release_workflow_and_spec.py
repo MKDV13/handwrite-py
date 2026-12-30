@@ -211,8 +211,35 @@ def test_release_workflow_contract() -> None:
     )
     assert "HANDWRITE_BUILD_CHANNEL: ${{ matrix.channel }}" in build
     assert "python scripts/verify_release_exe.py --exe dist/HandwritePy.exe" in build
-    assert "tests/test_no_agpl_dependencies.py" in build
     assert "name: ${{ matrix.artifact_name }}" in build
-    assert "name: HandwritePy-windows" in publish
+    assert "run: pytest tests -q" in build
+    assert build.index("run: pytest tests -q") < build.index("name: Build Windows executable")
+    assert "https://mkdv.itch.io/handwritepy" in publish
     assert "HandwritePy-itch-windows" not in publish
     assert "python scripts/bump_version.py --check" in build
+
+
+def test_github_release_does_not_publish_binary_assets() -> None:
+    workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
+    release_commands = re.findall(r"^\s*gh release (?:create|upload|edit)\b.*$", workflow, re.MULTILINE)
+
+    assert release_commands
+    assert not any(
+        re.search(r"HandwritePy\.exe|SHA256SUMS\.txt", command, re.IGNORECASE)
+        for command in release_commands
+    )
+    assert not re.search(r"^\s*gh release upload\b", workflow, re.MULTILINE)
+
+
+def test_butler_push_uses_itch_windows_channel_and_tag_version() -> None:
+    workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
+    build = workflow.split("  build:\n", 1)[1].split("\n  publish:\n", 1)[0]
+    butler_step = build.split("- name: Push Windows build to itch.io\n", 1)[1].split(
+        "\n      - name:", 1
+    )[0]
+
+    assert "env.BUTLER_API_KEY != ''" in butler_step
+    assert "mkdv/handwritepy:windows" in butler_step
+    assert "mkdv13/" not in butler_step
+    assert "--userversion $tagVersion" in butler_step
+    assert "$env:RELEASE_REF -replace '^refs/tags/v', ''" in butler_step

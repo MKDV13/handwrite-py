@@ -10,7 +10,7 @@ Desktop application that turns typed text and LaTeX math into natural-looking ha
 [![License](https://img.shields.io/badge/license-MIT-16A34A?style=flat-square)](../LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
-![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20PyMuPDF-4B5563?style=flat-square)
+![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20pypdf%20%C2%B7%20pypdfium2-4B5563?style=flat-square)
 
 [🇧🇷 Português](../README.md) · 🇺🇸 **English** · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md) · [🇷🇺 Русский](README.ru.md)
 
@@ -31,7 +31,7 @@ Key highlights:
 - **Inline formatting and embedded figures:** use inline highlights `[hl]...[/hl]`, underlining `[u]...[/u]`, strike-through `[s]...[/s]`, and standalone figures such as `[img:name|largura=70%|legenda=...]`.
 - **PDF Fill mode (PDF Regions), Artbooks, and Comic Studio:** load one or multiple PDFs/images into a single unified document (up to `200` pages), manage pages via the draggable thumbnail rail (reorder, append, and delete), draw regions with horizontal/vertical alignment, and use comic studio tools: `Rectangle`, `Rounded`, and `Ellipse/Balloon` shapes (with ellipse-aware line wrapping), padding (`0–25%`), free rotation (`-180°` to `+180°`), outline/halo (`0–12 px` + hex color), scale auto-fit, `4` built-in presets (*Speech (Oval balloon)*, *Whisper (Small)*, *SFX / Speech over art*, *Caption / Narration*), and up to `32` custom presets saved in `.hwpy`.
 - **Page sizing, per-page adjustments, and booklet imposition:** choose physical presets (`Original`, `A4`, `A5`, `B5` Manga/Artbook `176 × 250 mm`, `US Comic` `170 × 260 mm`, `Square 21` `210 × 210 mm`, `A3`, `Letter`, `Legal`, and `Custom` from `50` to `600 mm`), `Portrait`/`Landscape` orientation, and `Contain`/`Cover`/`Stretch` fitting; apply non-destructive per-page adjustments (rotation `0°`/`90°`/`180°`/`270°`, fit override, edge crop `0–45%`, and scan cleanup with white/black points, grayscale, and despeckle); and export as a vector **2-up booklet** in Western (`LTR`) or manga (`RTL`) reading order with configurable sheet size (`Auto`, `A4 Landscape`, `A3 Landscape`, `Letter Landscape`), blank-page placement, and subtle fold guides.
-- **Lossless export and multiple formats:** choose between `Original / Lossless` (preserves vector PDFs via PyMuPDF with single-pass rasterization), `Print / Manga (600 DPI)`, `Standard (300 DPI)`, and `Web / Discord (200 DPI)`; control scan-effect scope (`Ink only` to preserve original artwork or `Full page`); and export as **PDF**, numbered **PNG** sequence, or **CBZ** (Comic Book ZIP).
+- **Lossless export and multiple formats:** choose between `Original / Lossless` (preserves vector PDFs via pypdf and pypdfium2 with single-pass rasterization), `Print / Manga (600 DPI)`, `Standard (300 DPI)`, and `Web / Discord (200 DPI)`; control scan-effect scope (`Ink only` to preserve original artwork or `Full page`); and export as **PDF**, numbered **PNG** sequence, or **CBZ** (Comic Book ZIP).
 - **Procedural micro-variation:** `--micro-variacao` controls small glyph variations to reduce repetitive appearance.
 - **Millimeter ruling and custom sheet detection:** choose built-in ruled presets (`6 mm`, `7 mm`, `8 mm`, `10 mm`, or blank) or import your own custom PDF/image sheet (`Custom Sheet (PDF/Img)`) with automatic horizontal line and margin detection.
 - **Human rhythm and scanned sheet mode:** add organic baseline and spacing variation, switch ink colors (`Black`, `Blue`, `Red`, or custom hex), clean AI-formatted text (`Clean AI text`), and apply realistic scanned-page finishing (off-white paper, texture, and subtle micro-rotation).
@@ -57,7 +57,7 @@ Key highlights:
 | [src/handwrite/updater.py](../src/handwrite/updater.py) | SHA-256 verification, staged downloads, and atomic Windows executable replacement | Internal API |
 | [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Generates A4 PDF guide sheets with corner fiducials, top OMR bar, and fallback `layout*.json` | CLI and API |
 | [src/handwrite/extractor.py](../src/handwrite/extractor.py) · [extrair_glifos.py](../extrair_glifos.py) | Lighting normalization, fiducial and OMR detection, projective rectification, and RGBA glyph extraction + `metadados.json` | CLI and API |
-| [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Handwritten page composition, procedural micro-variation, inline highlights/underlining/strike-through, embedded figures, physical page sizes, and lossless PDF/PNG export via PyMuPDF | CLI and API |
+| [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Handwritten page composition, procedural micro-variation, inline highlights/underlining/strike-through, embedded figures, physical page sizes, and lossless PDF/PNG export via pypdf and pypdfium2 | CLI and API |
 | [src/handwrite/artbook.py](../src/handwrite/artbook.py) | 2-up booklet imposition (`LTR`/`RTL`) and non-destructive per-page adjustments (rotation, crop, and scan cleanup) | Internal API |
 | [src/handwrite/comics.py](../src/handwrite/comics.py) | Comic studio tools: elliptical/rounded balloons, outline/halo, free rotation, region presets, and PNG/CBZ export | Internal API |
 | [src/handwrite/markup.py](../src/handwrite/markup.py) | Parser for inline formatting (`[hl]`, `[u]`, `[s]`) and standalone figure blocks (`[img:...]`) | Internal API |
@@ -89,7 +89,7 @@ Key highlights:
 
 - **Python 3.10+**
 - On Windows, **Microsoft Edge WebView2 Runtime** (required by `pywebview`; typically pre-installed on Windows 10/11).
-- Runtime dependencies are listed in [requirements.txt](../requirements.txt): `opencv-python-headless`, `pillow`, `reportlab`, `numpy`, `pymupdf`, and `pywebview`; development and test tools are in [requirements-dev.txt](../requirements-dev.txt).
+- Runtime dependencies are listed in [requirements.txt](../requirements.txt): `opencv-python-headless`, `pillow`, `reportlab`, `pypdf`, `pypdfium2`, `numpy`, and `pywebview`; development and test tools are in [requirements-dev.txt](../requirements-dev.txt).
 
 ### Windows (CMD)
 
@@ -269,7 +269,7 @@ handwrite-py/
     ├── test_safe_port.py            # WHATWG/Chromium restricted ports and native drop
     ├── test_updater.py              # Updater staging, SHA-256 verification, and bridge
     ├── test_page_sizing_and_artbook.py # Physical presets, DPI/mm, and multi-page editing
-    ├── test_export_quality_lossless.py # Lossless PyMuPDF export and ink-only scan effect
+    ├── test_export_quality_lossless.py # Lossless pypdf/pypdfium2 export and ink-only scan effect
     ├── test_artbook_lote_b.py       # 2-up booklet, per-page adjustments, and thumbnails
     └── test_comics_lote_c.py        # Balloons, halo, rotation, presets, and PNG/CBZ
 ```
@@ -290,7 +290,7 @@ Desktop flow: the static frontend in `ui/` (`PT-BR`, `EN`, `ES`, `RU`, `FR`) tal
 ### Internal extraction and rendering pipeline
 
 1. **Extraction ([src/handwrite/extractor.py](../src/handwrite/extractor.py)):** lighting normalization by dividing by estimated local background → 4-fiducial detection and projective center via diagonal intersection → homographic warp to `2480 × 3508 px` → optional OMR bar decoding → per-cell alpha extraction with noise filtering and `baseline_offset` calculation → atomic `metadados.json` write guarded by a reentrant per-profile lock.
-2. **Rendering and export ([src/handwrite/renderer.py](../src/handwrite/renderer.py), [src/handwrite/latex.py](../src/handwrite/latex.py), [src/handwrite/paper.py](../src/handwrite/paper.py), [src/handwrite/scanner.py](../src/handwrite/scanner.py), [src/handwrite/artbook.py](../src/handwrite/artbook.py), [src/handwrite/comics.py](../src/handwrite/comics.py)):** LaTeX Level 3 (matrices, systems, `align`/`align*`, `\boxed`), inline markup (`[hl]`, `[u]`, `[s]`), and `[img:...]` figures → line wrapping with human rhythm and procedural micro-variation (or ellipse-aware wrapping for balloons in `PDF Regions`) → composition on A4 ruling, configured physical page size, or custom sheet with non-destructive per-page adjustments → optional scanned-page effect (`ink_only` to preserve artwork or `full_page`) → lossless PDF export via PyMuPDF (with optional 2-up `LTR`/`RTL` booklet imposition), numbered PNGs, or CBZ.
+2. **Rendering and export ([src/handwrite/renderer.py](../src/handwrite/renderer.py), [src/handwrite/latex.py](../src/handwrite/latex.py), [src/handwrite/paper.py](../src/handwrite/paper.py), [src/handwrite/scanner.py](../src/handwrite/scanner.py), [src/handwrite/artbook.py](../src/handwrite/artbook.py), [src/handwrite/comics.py](../src/handwrite/comics.py)):** LaTeX Level 3 (matrices, systems, `align`/`align*`, `\boxed`), inline markup (`[hl]`, `[u]`, `[s]`), and `[img:...]` figures → line wrapping with human rhythm and procedural micro-variation (or ellipse-aware wrapping for balloons in `PDF Regions`) → composition on A4 ruling, configured physical page size, or custom sheet with non-destructive per-page adjustments → optional scanned-page effect (`ink_only` to preserve artwork or `full_page`) → lossless PDF export via pypdf and pypdfium2 (with optional 2-up `LTR`/`RTL` booklet imposition), numbered PNGs, or CBZ.
 
 ### Real CLI parameters
 
@@ -380,7 +380,7 @@ CI runs `ruff check`, `python scripts/bump_version.py --check`, `pytest tests -q
 | [tests/test_safe_port.py](../tests/test_safe_port.py) | WHATWG/Chromium restricted-port filter, free localhost port, and native drop |
 | [tests/test_updater.py](../tests/test_updater.py) | Updater capabilities, staging, SHA-256 verification, and bridge |
 | [tests/test_page_sizing_and_artbook.py](../tests/test_page_sizing_and_artbook.py) | Physical page presets, DPI/mm conversion, background fit, and multi-page assembly/editing |
-| [tests/test_export_quality_lossless.py](../tests/test_export_quality_lossless.py) | Lossless/vector PDF export via PyMuPDF, single-pass raster, and ink-only scan effect |
+| [tests/test_export_quality_lossless.py](../tests/test_export_quality_lossless.py) | Lossless/vector PDF export via pypdf/pypdfium2, single-pass raster, and ink-only scan effect |
 | [tests/test_artbook_lote_b.py](../tests/test_artbook_lote_b.py) | Booklet imposition (`LTR`/`RTL`), non-destructive per-page adjustments, scan cleanup, and thumbnails |
 | [tests/test_comics_lote_c.py](../tests/test_comics_lote_c.py) | Comic studio: elliptical/rounded balloons, outline/halo, free rotation, auto-fit, presets, and PNG/CBZ export |
 

@@ -10,7 +10,7 @@
 [![Лицензия](https://img.shields.io/badge/лицензия-MIT-16A34A?style=flat-square)](../LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
-![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20PyMuPDF-4B5563?style=flat-square)
+![Stack](https://img.shields.io/badge/Stack-OpenCV%20%C2%B7%20Pillow%20%C2%B7%20ReportLab%20%C2%B7%20pypdf%20%C2%B7%20pypdfium2-4B5563?style=flat-square)
 
 [🇧🇷 Português](../README.md) · [🇺🇸 English](README.en.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md) · 🇷🇺 **Русский**
 
@@ -31,7 +31,7 @@
 - **Встроенное форматирование и рисунки:** используйте выделение `[hl]...[/hl]`, подчёркивание `[u]...[/u]`, зачёркивание `[s]...[/s]` и отдельные рисунки, например `[img:name|largura=70%|legenda=...]`.
 - **Режим заполнения PDF (PDF Regions), артбуки и студия комиксов:** загрузите один или несколько PDF/изображений в единый документ (до `200` страниц), управляйте страницами через перетаскиваемую ленту миниатюр (сортировка, добавление и удаление), рисуйте области с горизонтальным/вертикальным выравниванием и используйте инструменты комиксов: пузыри `Прямоугольник`, `Скруглённый` и `Овал/Эллипс` (с переносом строк по форме эллипса), отступ (`0–25%`), свободный поворот (`-180°` до `+180°`), контур/ореол (`0–12 px` + цвет HEX), автоподбор масштаба, `4` встроенных пресета (*Речь (Овальный пузырь)*, *Шёпот (Мелкий)*, *SFX / Текст поверх рисунка*, *Подпись / Нарратив*) и до `32` пользовательских пресетов, сохраняемых в `.hwpy`.
 - **Размеры страниц, настройки по страницам и спуск полос буклета:** выбирайте физические пресеты (`Original`, `A4`, `A5`, `B5` Манга/Артбук `176 × 250 мм`, `Комикс US` `170 × 260 мм`, `Квадрат 21` `210 × 210 мм`, `A3`, `Letter`, `Legal` и `Свой` от `50` до `600 мм`), ориентацию `Книжная`/`Альбомная` и вписывание `Вписать`/`Заполнить`/`Растянуть`; применяйте недеструктивные настройки для каждой страницы (поворот `0°`/`90°`/`180°`/`270°`, переопределение вписывания, обрезка полей `0–45%` и очистка скана с точками белого/чёрного, оттенками серого и удалением шума); и экспортируйте векторный **буклет 2-up** с западным (`LTR`) или манга-порядком (`RTL`), настраиваемым листом (`Auto`, `A4 Альбом`, `A3 Альбом`, `Letter Альбом`), размещением пустых страниц и тонкими метками сгиба.
-- **Экспорт без потерь и несколько форматов:** выбирайте `Original / Без потерь` (сохраняет векторные PDF через PyMuPDF с однопроходной растеризацией), `Печать / Манга (600 DPI)`, `Стандарт (300 DPI)` и `Web / Discord (200 DPI)`; управляйте областью эффекта скана (`Только на чернилах`, чтобы сохранить исходный рисунок, или `Весь лист`); и экспортируйте в **PDF**, пронумерованную серию **PNG** или **CBZ** (Comic Book ZIP).
+- **Экспорт без потерь и несколько форматов:** выбирайте `Original / Без потерь` (сохраняет векторные PDF через pypdf и pypdfium2 с однопроходной растеризацией), `Печать / Манга (600 DPI)`, `Стандарт (300 DPI)` и `Web / Discord (200 DPI)`; управляйте областью эффекта скана (`Только на чернилах`, чтобы сохранить исходный рисунок, или `Весь лист`); и экспортируйте в **PDF**, пронумерованную серию **PNG** или **CBZ** (Comic Book ZIP).
 - **Процедурная микровариация:** `--micro-variacao` задаёт небольшие вариации глифов, уменьшая повторяемость.
 - **Линовка в миллиметрах и свой лист:** используйте встроенные шаблоны линовки (`6 мм`, `7 мм`, `8 мм`, `10 мм` или `Без линовки`) либо загрузите собственный лист (`Свой лист (PDF/Изобр.)`) с автоматическим определением линий и рабочих полей.
 - **Живой ритм письма и режим скана листа:** добавляйте естественные колебания базовой линии и интервалов, переключайте цвета чернил (`Чёрные`, `Синие`, `Красные` или произвольный HEX), очищайте форматирование текста ИИ (`Очистить текст ИИ`) и применяйте реалистичную обработку под скан (слегка тёплая бумага, текстура и микроповорот).
@@ -57,7 +57,7 @@
 | [src/handwrite/updater.py](../src/handwrite/updater.py) | Проверка SHA-256, загрузка в staging и атомарная замена исполняемого файла в Windows | Внутренний API |
 | [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Генерация бланков A4 в PDF с реперными маркерами, верхней полосой OMR и резервным `layout*.json` | CLI и API |
 | [src/handwrite/extractor.py](../src/handwrite/extractor.py) · [extrair_glifos.py](../extrair_glifos.py) | Нормализация освещения, поиск реперов и OMR, проективное выравнивание и извлечение глифов RGBA + `metadados.json` | CLI и API |
-| [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Рукописная вёрстка, процедурная микровариация, встроенное выделение/подчёркивание/зачёркивание, рисунки, физические размеры страниц и экспорт PDF/PNG без потерь через PyMuPDF | CLI и API |
+| [src/handwrite/renderer.py](../src/handwrite/renderer.py) · [renderizar_texto.py](../renderizar_texto.py) | Рукописная вёрстка, процедурная микровариация, встроенное выделение/подчёркивание/зачёркивание, рисунки, физические размеры страниц и экспорт PDF/PNG без потерь через pypdf и pypdfium2 | CLI и API |
 | [src/handwrite/artbook.py](../src/handwrite/artbook.py) | Спуск полос буклета 2-up (`LTR`/`RTL`) и недеструктивные настройки страниц (поворот, обрезка и очистка скана) | Внутренний API |
 | [src/handwrite/comics.py](../src/handwrite/comics.py) | Инструменты студии комиксов: овальные/скруглённые пузыри, контур/ореол, свободный поворот, пресеты областей и экспорт PNG/CBZ | Внутренний API |
 | [src/handwrite/markup.py](../src/handwrite/markup.py) | Парсер inline-разметки (`[hl]`, `[u]`, `[s]`) и блоков рисунков `[img:...]` | Внутренний API |
@@ -89,7 +89,7 @@
 
 - **Python 3.10+**
 - В Windows — **Microsoft Edge WebView2 Runtime** (необходим для `pywebview`; обычно уже предустановлен в Windows 10/11).
-- Зависимости приложения перечислены в [requirements.txt](../requirements.txt): `opencv-python-headless`, `pillow`, `reportlab`, `numpy`, `pymupdf` и `pywebview`; инструменты разработки и тестирования — в [requirements-dev.txt](../requirements-dev.txt).
+- Зависимости приложения перечислены в [requirements.txt](../requirements.txt): `opencv-python-headless`, `pillow`, `reportlab`, `pypdf`, `pypdfium2`, `numpy` и `pywebview`; инструменты разработки и тестирования — в [requirements-dev.txt](../requirements-dev.txt).
 
 ### Windows (CMD)
 
@@ -269,7 +269,7 @@ handwrite-py/
     ├── test_safe_port.py            # Ограниченные порты WHATWG/Chromium и нативный drop
     ├── test_updater.py              # Staging, проверка SHA-256 и мост updater
     ├── test_page_sizing_and_artbook.py # Физические пресеты, DPI/mm и многостраничность
-    ├── test_export_quality_lossless.py # Lossless-экспорт PyMuPDF и чернила под скан
+    ├── test_export_quality_lossless.py # Lossless-экспорт pypdf/pypdfium2 и чернила под скан
     ├── test_artbook_lote_b.py       # Буклет 2-up, настройки страниц и миниатюры
     └── test_comics_lote_c.py        # Пузыри, ореол, поворот, пресеты и PNG/CBZ
 ```
@@ -290,7 +290,7 @@ handwrite-py/
 ### Внутренний пайплайн извлечения и рендеринга
 
 1. **Извлечение ([src/handwrite/extractor.py](../src/handwrite/extractor.py)):** нормализация освещения делением на оценённый локальный фон → поиск 4 реперных меток и проективного центра по пересечению диагоналей → гомография в `2480 × 3508 px` → опциональное чтение полосы OMR → извлечение альфа-канала каждой ячейки с фильтрацией шума и расчётом `baseline_offset` → атомарная запись `metadados.json` под реентерабельной блокировкой профиля.
-2. **Рендеринг и экспорт ([src/handwrite/renderer.py](../src/handwrite/renderer.py), [src/handwrite/latex.py](../src/handwrite/latex.py), [src/handwrite/paper.py](../src/handwrite/paper.py), [src/handwrite/scanner.py](../src/handwrite/scanner.py), [src/handwrite/artbook.py](../src/handwrite/artbook.py), [src/handwrite/comics.py](../src/handwrite/comics.py)):** LaTeX уровня 3 (матрицы, системы, `align`/`align*`, `\boxed`), inline-разметка (`[hl]`, `[u]`, `[s]`) и рисунки `[img:...]` → перенос строк с человеческим ритмом и процедурной микровариацией (или эллиптический перенос для пузырей в `PDF Regions`) → композиция на линованной A4, заданном физическом формате или своём листе с недеструктивными настройками страниц → опциональный эффект скана (`ink_only` для сохранения рисунка или `full_page`) → экспорт PDF без потерь через PyMuPDF (с опциональным спуском полос буклета 2-up `LTR`/`RTL`), нумерованные PNG или CBZ.
+2. **Рендеринг и экспорт ([src/handwrite/renderer.py](../src/handwrite/renderer.py), [src/handwrite/latex.py](../src/handwrite/latex.py), [src/handwrite/paper.py](../src/handwrite/paper.py), [src/handwrite/scanner.py](../src/handwrite/scanner.py), [src/handwrite/artbook.py](../src/handwrite/artbook.py), [src/handwrite/comics.py](../src/handwrite/comics.py)):** LaTeX уровня 3 (матрицы, системы, `align`/`align*`, `\boxed`), inline-разметка (`[hl]`, `[u]`, `[s]`) и рисунки `[img:...]` → перенос строк с человеческим ритмом и процедурной микровариацией (или эллиптический перенос для пузырей в `PDF Regions`) → композиция на линованной A4, заданном физическом формате или своём листе с недеструктивными настройками страниц → опциональный эффект скана (`ink_only` для сохранения рисунка или `full_page`) → экспорт PDF без потерь через pypdf и pypdfium2 (с опциональным спуском полос буклета 2-up `LTR`/`RTL`), нумерованные PNG или CBZ.
 
 ### Актуальные параметры CLI
 
@@ -380,7 +380,7 @@ CI выполняет `ruff check`, `python scripts/bump_version.py --check`, `p
 | [tests/test_safe_port.py](../tests/test_safe_port.py) | Фильтр портов WHATWG/Chromium, свободный localhost-порт и нативный drop |
 | [tests/test_updater.py](../tests/test_updater.py) | Возможности updater, staging, проверка SHA-256 и мост |
 | [tests/test_page_sizing_and_artbook.py](../tests/test_page_sizing_and_artbook.py) | Физические пресеты страниц, пересчёт DPI/mm, вписывание фона и сборка/редактирование многостраничных документов |
-| [tests/test_export_quality_lossless.py](../tests/test_export_quality_lossless.py) | Экспорт PDF lossless/вектор через PyMuPDF, однопроходный растр и эффект скана только на чернилах |
+| [tests/test_export_quality_lossless.py](../tests/test_export_quality_lossless.py) | Экспорт PDF lossless/вектор через pypdf/pypdfium2, однопроходный растр и эффект скана только на чернилах |
 | [tests/test_artbook_lote_b.py](../tests/test_artbook_lote_b.py) | Спуск полос буклета (`LTR`/`RTL`), недеструктивные настройки страниц, очистка скана и миниатюры |
 | [tests/test_comics_lote_c.py](../tests/test_comics_lote_c.py) | Студия комиксов: овальные/скруглённые пузыри, контур/ореол, свободный поворот, автоподбор, пресеты и экспорт PNG/CBZ |
 

@@ -3,12 +3,16 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [('ui', 'ui'), ('assets/demo_profile', 'assets/demo_profile'), ('assets/icon.ico', 'assets')]
 binaries = []
-hiddenimports = ['pymupdf', 'cv2', 'bottle', 'handwrite.bridge']
+hiddenimports = ['pypdf', 'cv2', 'bottle', 'handwrite.bridge']
 tmp_ret = collect_all('webview')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('pythonnet')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('clr_loader')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('pypdfium2')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('pypdfium2_raw')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 
@@ -21,7 +25,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['unittest', 'pydoc', 'tkinter', 'customtkinter'],
+    excludes=['unittest', 'pydoc', 'tkinter', 'customtkinter', 'pymupdf', 'fitz'],
     noarchive=False,
     optimize=0,
 )

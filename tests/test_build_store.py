@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from PyInstaller.utils.win32 import versioninfo
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT_DIR / "src"
@@ -68,6 +67,7 @@ def test_write_version_info_generates_valid_pyinstaller_version_file(
     output_path = build_store.write_version_info(tmp_path / "build", version)
 
     assert output_path == tmp_path / "build" / "version_info.txt"
+    versioninfo = pytest.importorskip("PyInstaller.utils.win32.versioninfo")
     info = versioninfo.load_version_info_from_text_file(str(output_path))
     assert isinstance(info, versioninfo.VSVersionInfo)
 

@@ -83,6 +83,10 @@ def test_semver_comparison() -> None:
     assert is_newer_version("v0.9.9", "1.0.0") is False
     assert is_newer_version("invalid", "1.0.0") is False
     assert is_newer_version(None, "1.0.0") is False
+    assert parse_semver("1.5") == (1, 5, 0, True, ())
+    assert parse_semver("20260401") is None
+    assert parse_semver("123") is None
+    assert is_newer_version("20260401", "1.5.1") is False
 
 
 def test_check_for_updates_newer_release(tmp_path: Path) -> None:

@@ -60,6 +60,7 @@ def _use_channel(monkeypatch: pytest.MonkeyPatch, channel: str) -> None:
     [
         (f"{int(__version__.split('.', 1)[0]) + 1}.0.0", True),
         (__version__, False),
+        ("20260401", False),
     ],
 )
 def test_itch_update_check_parses_latest(

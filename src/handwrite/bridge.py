@@ -236,7 +236,7 @@ class _RestrictedStoreRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 _SEMVER_RE = re.compile(
-    r"^\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\s*$",
+    r"^\s*[vV]?(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\s*$",
     re.IGNORECASE,
 )
 
@@ -253,7 +253,7 @@ def parse_semver(
     if not match:
         return None
     major = int(match.group(1))
-    minor = int(match.group(2) or 0)
+    minor = int(match.group(2))
     patch = int(match.group(3) or 0)
     prerelease = match.group(4)
     is_final = prerelease is None

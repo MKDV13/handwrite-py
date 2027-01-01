@@ -917,9 +917,14 @@ def _ler_paginas_pdf(stream: Any, safe_name: str) -> tuple[Any, Any]:
     try:
         reader = PdfReader(stream, strict=False)
         if reader.is_encrypted:
-            raise ValueError(
-                f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
-            )
+            try:
+                decrypted = reader.decrypt("")
+            except Exception:
+                decrypted = 0
+            if not decrypted:
+                raise ValueError(
+                    f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
+                )
         return reader, reader.pages
     except ValueError:
         raise

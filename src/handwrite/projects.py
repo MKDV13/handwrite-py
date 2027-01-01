@@ -669,12 +669,12 @@ def _normalizar_segmentos(
     for item in raw_segments:
         if isinstance(item, (list, tuple)) and len(item) >= 2:
             texto_seg = str(item[0])
-            cor_seg = str(item[1]).strip() if item[1] is not None else cor_padrao
-            normalizados.append([texto_seg, cor_seg or cor_padrao])
+            cor_seg = _normalizar_cor_hex(item[1], "segmento") or cor_padrao
+            normalizados.append([texto_seg, cor_seg])
         elif isinstance(item, dict) and "text" in item:
             texto_seg = str(item["text"])
-            cor_seg = str(item.get("color") or cor_padrao).strip()
-            normalizados.append([texto_seg, cor_seg or cor_padrao])
+            cor_seg = _normalizar_cor_hex(item.get("color"), "segmento") or cor_padrao
+            normalizados.append([texto_seg, cor_seg])
         else:
             raise ValueError("Cada segmento deve ter formato [texto, cor_hex].")
     return normalizados
@@ -798,18 +798,22 @@ def _parse_finite_float_strict(value: Any, field_name: str) -> float:
     return num
 
 
-def _normalizar_cor_regiao(value: Any) -> str | None:
+def _normalizar_cor_hex(value: Any, campo: str) -> str | None:
     if value is None:
         return None
     raw = str(value).strip()
     if not raw:
         return None
     if not _REGION_HEX_RE.match(raw):
-        raise ValueError(f"Cor hexadecimal de regiao invalida: {value!r}")
+        raise ValueError(f"Cor hexadecimal de {campo} invalida: {value!r}")
     s = raw.lstrip("#")
     if len(s) == 3:
         s = "".join(ch * 2 for ch in s)
     return f"#{s.upper()}"
+
+
+def _normalizar_cor_regiao(value: Any) -> str | None:
+    return _normalizar_cor_hex(value, "regiao")
 
 
 def normalizar_regiao(
@@ -1117,9 +1121,10 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(state, dict):
         raise ValueError("O estado do projeto deve ser um dicionario.")
 
-    cor_padrao = str(state.get("cor_padrao") or DEFAULT_PROJECT_STATE["cor_padrao"]).strip()
-    if not cor_padrao:
-        cor_padrao = str(DEFAULT_PROJECT_STATE["cor_padrao"])
+    cor_padrao = _normalizar_cor_hex(
+        state.get("cor_padrao") or DEFAULT_PROJECT_STATE["cor_padrao"],
+        "cor_padrao",
+    ) or str(DEFAULT_PROJECT_STATE["cor_padrao"])
 
     segments = _normalizar_segmentos(
         state.get("segments"),

@@ -25,9 +25,13 @@ if str(SRC_DIR) not in sys.path:
 
 from handwrite.bridge import HandwriteBridge  # noqa: E402
 from handwrite.paper import (  # noqa: E402
+    _ler_paginas_pdf,
+    anexar_arquivos_ao_pdf,
     detectar_pautas_regiao,
     inspecionar_documento_paginas,
+    reordenar_pagina_pdf,
     rasterizar_pagina_documento,
+    remover_pagina_pdf,
 )
 from handwrite.projects import (  # noqa: E402
     load_project,
@@ -234,6 +238,51 @@ def test_renderizar_lista_pdf_regioes_imagem_e_pdf_protegido(tmp_path: Path) -> 
             regioes=[],
             dir_glifos=demo_dir,
         )
+
+
+def test_pdf_com_senha_de_owner_vazia_em_operacoes_de_paginas(
+    tmp_path: Path,
+) -> None:
+    protected_path = tmp_path / "owner_only.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=595.28, height=841.89)
+    writer.add_blank_page(width=595.28, height=841.89)
+    writer.encrypt(user_password="", owner_password="owner_secret")
+    with protected_path.open("wb") as stream:
+        writer.write(stream)
+
+    with protected_path.open("rb") as stream:
+        _, pages = _ler_paginas_pdf(stream, protected_path.name)
+        assert len(pages) == 2
+
+    moved_path = tmp_path / "moved.pdf"
+    reordenar_pagina_pdf(protected_path, 0, 1, moved_path)
+    assert len(PdfReader(str(moved_path)).pages) == 2
+
+    removed_path = tmp_path / "removed.pdf"
+    remover_pagina_pdf(protected_path, 1, removed_path)
+    assert len(PdfReader(str(removed_path)).pages) == 1
+
+    attachment_path = _criar_pdf_multipagina(
+        tmp_path / "attachment.pdf", num_paginas=1
+    )
+    appended_path = tmp_path / "appended.pdf"
+    anexar_arquivos_ao_pdf(
+        protected_path, [attachment_path], appended_path
+    )
+    assert len(PdfReader(str(appended_path)).pages) == 3
+
+    user_protected = PdfWriter()
+    user_protected.add_blank_page(width=595.28, height=841.89)
+    user_protected.encrypt(
+        user_password="segredo", owner_password="owner_secret"
+    )
+    user_protected_path = tmp_path / "user_protected.pdf"
+    with user_protected_path.open("wb") as stream:
+        user_protected.write(stream)
+    with user_protected_path.open("rb") as stream:
+        with pytest.raises(ValueError, match="protegido por senha"):
+            _ler_paginas_pdf(stream, user_protected_path.name)
 
 
 def test_clipping_estrito_destaques_latex_e_deteccao_pautas(tmp_path: Path) -> None:

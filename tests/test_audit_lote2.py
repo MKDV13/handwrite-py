@@ -71,6 +71,52 @@ def _tok_text(itens) -> str:
     return "".join(t.char for t in itens if isinstance(t, RenderToken))
 
 
+def test_render_preview_ignora_variacao_png_corrompida(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    glifos_dir = tmp_path / "perfis" / "perfil_corrompido"
+    _criar_glifos_teste(glifos_dir, "az")
+    meta_path = glifos_dir / "metadados.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    corrupt_path = glifos_dir / "U+007A_0.png"
+    corrupt_path.write_bytes(b"CORRUPT")
+
+    bridge = HandwriteBridge(base_dir=tmp_path, resource_dir=ROOT_DIR)
+    payload = {
+        "profile": str(glifos_dir),
+        "ritmo_humano": False,
+        "modo_escaneado": False,
+    }
+    rendered_without_corrupt_char = bridge.render_preview(
+        {**payload, "texto": "a"}
+    )
+    assert rendered_without_corrupt_char["ok"] is True, rendered_without_corrupt_char
+
+    rendered_missing = bridge.render_preview({**payload, "texto": "z"})
+    assert rendered_missing["ok"] is True
+    assert "z" in rendered_missing["ausentes"]
+    assert str(corrupt_path) in caplog.text
+
+    valid_alternative = "U+007A_1.png"
+    Image.new("RGBA", (60, 80), (0, 0, 0, 255)).save(
+        glifos_dir / valid_alternative, format="PNG"
+    )
+    meta["glifos"]["z"].append(
+        {
+            "arquivo": valid_alternative,
+            "largura": 60,
+            "altura": 80,
+            "baseline_offset": 62.0,
+            "alinhamento": "base",
+        }
+    )
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    rendered_with_alternative = bridge.render_preview({**payload, "texto": "z"})
+    assert rendered_with_alternative["ok"] is True
+    assert "z" not in rendered_with_alternative["ausentes"]
+
+
 def test_latex_sqrt_indice_opcional_e_limite_tallop(tmp_path: Path) -> None:
     rgb = (0, 0, 0)
     toks_root = tokenizar_latex_paragrafo([(c, rgb) for c in r"$\sqrt[3]{x + 1}$"], bloco=False)

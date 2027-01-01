@@ -753,6 +753,10 @@ def test_crit02_unc_contencao_perfil_hwpy_extractor_e_renderer(tmp_path: Path) -
     with pytest.raises(ValueError):
         _carregar_glifos(gdir)
 
+    (gdir / "metadados.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="metadados.json invalido"):
+        _carregar_glifos(gdir)
+
 
 def test_alt01_open_in_os_e_metodos_internos_renomeados(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -881,6 +885,40 @@ def test_alt03_bombas_memoria_e_limites_io(
     with patch("handwrite.projects.json.loads", side_effect=RecursionError("deep")):
         with pytest.raises(ValueError):
             load_project(proj_file)
+
+    proj_file.write_text(
+        json.dumps({"schema_version": "1.0", "cor_padrao": "not-a-color"}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="cor_padrao"):
+        load_project(proj_file)
+
+    proj_file.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "cor_padrao": "#abc",
+                "segments": [["Oi", "not-a-color"]],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="segmento"):
+        load_project(proj_file)
+
+    proj_file.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "cor_padrao": "#abc",
+                "segments": [["Oi", "#123"]],
+            }
+        ),
+        encoding="utf-8",
+    )
+    normalized_project = load_project(proj_file)
+    assert normalized_project["cor_padrao"] == "#AABBCC"
+    assert normalized_project["segments"] == [["Oi", "#112233"]]
 
     # _normalizar_pdf_document checa len antes de re.sub
     with patch("handwrite.projects.re.sub", side_effect=AssertionError("Nao deveria chamar re.sub")):

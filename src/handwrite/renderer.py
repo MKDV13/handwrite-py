@@ -7,6 +7,7 @@ import contextlib
 import hashlib  # noqa: F401
 import io  # noqa: F401
 import json
+import logging
 import math
 import random
 import statistics
@@ -105,6 +106,8 @@ from handwrite.renderer_items import (
     _preparar_item,
 )
 from handwrite.renderer_compose import RenderPageContext, compose_render_lines
+
+logger = logging.getLogger(__name__)
 
 MAX_RENDER_PAGES = 200
 
@@ -246,6 +249,8 @@ def _carregar_glifos(
         )
 
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if not isinstance(meta, dict):
+        raise ValueError("metadados.json invalido")
     cache: dict[str, list[tuple[dict[str, Any], Image.Image]]] = {}
     for ch, variacoes in meta.get("glifos", {}).items():
         lista: list[tuple[dict[str, Any], Image.Image]] = []
@@ -262,9 +267,15 @@ def _carregar_glifos(
                 )
             if not img_path.is_file():
                 continue
-            with Image.open(img_path) as im:
-                alpha = im.convert("RGBA").getchannel("A")
-                alpha.load()
+            try:
+                with Image.open(img_path) as im:
+                    alpha = im.convert("RGBA").getchannel("A")
+                    alpha.load()
+            except (OSError, Image.DecompressionBombError) as exc:
+                logger.warning(
+                    "Ignorando variacao PNG corrompida em %s: %s", img_path, exc
+                )
+                continue
             lista.append((item, alpha))
         if lista:
             cache[ch] = lista

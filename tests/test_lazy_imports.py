@@ -65,3 +65,12 @@ else:
         capture_output=True,
         text=True,
     )
+
+
+def test_pyinstaller_spec_collects_lazy_handwrite_modules(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    spec = (root / "HandwritePy.spec").read_text(encoding="utf-8")
+    # Modulos carregados via importlib (A2-07) nao sao vistos pela analise estatica.
+    assert "os.listdir(_handwrite_src)" in spec
+    assert "collect_all('reportlab')" in spec
+    assert (root / "src" / "handwrite" / "renderer.py").is_file()

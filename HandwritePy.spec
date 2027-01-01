@@ -67,6 +67,16 @@ version_file = (
 datas = [('ui', 'ui'), ('assets/demo_profile', 'assets/demo_profile'), ('assets/icon.ico', 'assets')]
 binaries = []
 hiddenimports = ['pypdf', 'cv2', 'bottle', 'handwrite.bridge']
+# A2-07: handwrite.* modules are loaded lazily via importlib (strings), so
+# PyInstaller cannot discover them (nor reportlab/numpy deps) statically.
+_handwrite_src = os.path.join(SPECPATH, 'src', 'handwrite')
+hiddenimports += [
+    'handwrite.' + os.path.splitext(name)[0]
+    for name in sorted(os.listdir(_handwrite_src) if os.path.isdir(_handwrite_src) else [])
+    if name.endswith('.py') and not name.startswith('__')
+]
+tmp_ret = collect_all('reportlab')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 build_channel = (
     os.environ.get('HANDWRITE_BUILD_CHANNEL', '').strip()
     or os.environ.get('HANDWRITE_CHANNEL', '').strip()

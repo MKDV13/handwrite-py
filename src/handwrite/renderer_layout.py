@@ -49,6 +49,10 @@ _FALLBACKS_PONTUACAO = {
     "\u2019": "'",
     "\u2013": "-",
     "\u2014": "-",
+    "\u2212": "-",
+    "\u2010": "-",
+    "\u2011": "-",
+    "\u2012": "-",
 }
 
 
@@ -444,6 +448,10 @@ def _estimar_largura_char(
         return space_w
     if ch in cache:
         larguras = [item["largura"] for item, _ in cache[ch]]
+        return statistics.median(larguras) * escala + base_tracking
+    fallback = _FALLBACKS_PONTUACAO.get(ch)
+    if fallback is not None and fallback in cache:
+        larguras = [item["largura"] for item, _ in cache[fallback]]
         return statistics.median(larguras) * escala + base_tracking
     return fallback_w + base_tracking
 

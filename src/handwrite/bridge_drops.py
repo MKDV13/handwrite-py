@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import stat
+
 from handwrite.bridge import (
     Any,
     DROP_MAX_FILES,
@@ -31,6 +34,10 @@ from handwrite.bridge import (
 )
 
 import handwrite.bridge as _bridge
+
+
+DROPPED_PAPERS_MAX_FILES = 30
+DROPPED_PAPERS_MAX_BYTES = 200 * 1024 * 1024
 
 
 class BridgeDropsMixin:
@@ -69,6 +76,79 @@ class BridgeDropsMixin:
         papers_dir = (self._base_dir / "dropped_papers").resolve()
         papers_dir.mkdir(parents=True, exist_ok=True)
         return papers_dir
+
+    def _prune_dropped_papers(
+        self,
+        dropped_root: Path,
+        protected_paths: set[Path] | None = None,
+        max_files: int = DROPPED_PAPERS_MAX_FILES,
+        max_bytes: int = DROPPED_PAPERS_MAX_BYTES,
+    ) -> None:
+        """Remove arquivos persistentes de drop menos recentes, preservando os ativos."""
+        root = Path(dropped_root)
+        protected: set[Path] = set()
+        with self._state_lock:
+            active_paths = set(getattr(self, "_active_dropped_paper_paths", set()))
+            current_pdf = getattr(self, "_pdf_region_doc_path", None)
+        protected.update(protected_paths or ())
+        protected.update(active_paths)
+        if current_pdf is not None:
+            protected.add(Path(current_pdf))
+        resolved_protected: set[Path] = set()
+        for path in protected:
+            try:
+                resolved_protected.add(Path(path).resolve())
+            except OSError:
+                continue
+
+        entries: list[tuple[int, int, Path]] = []
+
+        def _ignore_walk_error(_error: OSError) -> None:
+            return
+
+        for directory, _subdirs, filenames in os.walk(
+            root, onerror=_ignore_walk_error, followlinks=False
+        ):
+            for filename in filenames:
+                path = Path(directory) / filename
+                try:
+                    info = os.stat(path, follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    entries.append((info.st_mtime_ns, info.st_size, path))
+
+        entries.sort(key=lambda entry: (entry[0], entry[1], str(entry[2])))
+        file_count = len(entries)
+        total_bytes = sum(entry[1] for entry in entries)
+        for _mtime_ns, size, path in entries:
+            if file_count <= max_files and total_bytes <= max_bytes:
+                break
+            try:
+                resolved_path = path.resolve()
+            except OSError:
+                continue
+            if resolved_path in resolved_protected:
+                continue
+            try:
+                path.unlink()
+            except OSError:
+                continue
+            file_count -= 1
+            total_bytes -= size
+
+        try:
+            shard_dirs = list(root.iterdir())
+        except OSError:
+            return
+        for shard_dir in shard_dirs:
+            try:
+                if shard_dir.is_symlink() or not shard_dir.is_dir():
+                    continue
+                if not any(shard_dir.iterdir()):
+                    shard_dir.rmdir()
+            except OSError:
+                continue
 
     def _cleanup_orphaned_drop_temp_dirs(
         self,
@@ -224,6 +304,7 @@ class BridgeDropsMixin:
         batch_dir: Path | None = None
         created_batch_dir = False
         created_files: list[Path] = []
+        paper_paths: set[Path] = set()
         try:
             kind_norm, allowed_exts = _allowed_exts_for_drop_kind(kind)
             if kind_norm == "project":
@@ -278,6 +359,8 @@ class BridgeDropsMixin:
                     if not dest_path.exists():
                         dest_path.write_bytes(raw)
                         created_files.append(dest_path)
+                    os.utime(dest_path, None)
+                    paper_paths.add(dest_path)
                 else:
                     assert batch_dir is not None
                     dest_path = batch_dir / safe_name
@@ -317,6 +400,17 @@ class BridgeDropsMixin:
                             self._drop_batches_by_kind[kind_norm] = [batch_dir]
             for prev_dir in prev_dirs_to_remove:
                 shutil.rmtree(prev_dir, ignore_errors=True)
+
+            if kind_norm == "paper":
+                with self._state_lock:
+                    self._active_dropped_paper_paths = set(paper_paths)
+                    protected_paths = set(self._active_dropped_paper_paths)
+                self._prune_dropped_papers(
+                    papers_dir,
+                    protected_paths=protected_paths,
+                    max_files=DROPPED_PAPERS_MAX_FILES,
+                    max_bytes=DROPPED_PAPERS_MAX_BYTES,
+                )
 
             return _ok(
                 {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import logging
+import mimetypes
 import socket
 import sys
 from pathlib import Path
@@ -18,6 +19,19 @@ from handwrite.profiles import resolve_writable_base_dir  # noqa: E402
 from handwrite.logging_setup import configure_logging, install_exception_hooks  # noqa: E402
 
 logger = logging.getLogger(__name__)
+
+
+def _configure_static_mimetypes() -> None:
+    """Define MIME types web para recursos estaticos servidos pelo WebView2."""
+    mimetypes.init()
+    for extension, media_type in (
+        (".js", "application/javascript"),
+        (".mjs", "application/javascript"),
+        (".css", "text/css"),
+        (".svg", "image/svg+xml"),
+    ):
+        mimetypes.add_type(media_type, extension, strict=True)
+
 
 # Conjunto completo de portas bloqueadas pelo padrao WHATWG Fetch / Chromium
 # (net/base/port_util.cc), incluindo portas < 1024 e portas >= 1024 restritas.
@@ -270,6 +284,7 @@ def _cleanup_post_boot_update_artifacts(base_dir: Path) -> dict[str, Any]:
 
 def main() -> None:
     """Inicializa a janela principal do HandwritePy."""
+    _configure_static_mimetypes()
     import webview
 
     from handwrite.bridge import HandwriteBridge

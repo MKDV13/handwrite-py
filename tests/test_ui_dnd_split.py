@@ -22,6 +22,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import handwrite.bridge as bridge_mod  # noqa: E402
+import handwrite.bridge_drops as bridge_drops_mod  # noqa: E402
 from handwrite.bridge import (  # noqa: E402
     EDITOR_SPLIT_RATIO_DEFAULT,
     EDITOR_SPLIT_RATIO_MAX,
@@ -219,6 +220,84 @@ def test_receive_dropped_files_scan_layout_paper_and_cleanup(tmp_path: Path) -> 
     assert cleaned["ok"] is True
     assert not temp_root.exists()
     assert paper_path.is_file()
+
+
+def _drop_paper(bridge: HandwriteBridge, name: str, content: bytes) -> Path:
+    response = bridge.receive_dropped_files(
+        [{"name": name, "data_b64": base64.b64encode(content).decode("ascii")}],
+        kind="paper",
+    )
+    assert response["ok"] is True
+    return Path(response["path"]).resolve()
+
+
+def test_dropped_papers_lru_prunes_oldest_and_empty_shard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bridge_drops_mod, "DROPPED_PAPERS_MAX_FILES", 2)
+    monkeypatch.setattr(bridge_drops_mod, "DROPPED_PAPERS_MAX_BYTES", 1024)
+    bridge = HandwriteBridge(base_dir=tmp_path)
+
+    oldest = _drop_paper(bridge, "old.jpg", b"old")
+    os.utime(oldest, ns=(1_000_000_000, 1_000_000_000))
+    middle = _drop_paper(bridge, "middle.jpg", b"middle")
+    newest = _drop_paper(bridge, "new.jpg", b"new")
+
+    assert not oldest.exists()
+    assert not oldest.parent.exists()
+    assert middle.is_file()
+    assert newest.is_file()
+
+
+def test_dropped_papers_lru_prunes_to_byte_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bridge_drops_mod, "DROPPED_PAPERS_MAX_FILES", 10)
+    monkeypatch.setattr(bridge_drops_mod, "DROPPED_PAPERS_MAX_BYTES", 6)
+    bridge = HandwriteBridge(base_dir=tmp_path)
+
+    oldest = _drop_paper(bridge, "old.jpg", b"1234")
+    os.utime(oldest, ns=(1_000_000_000, 1_000_000_000))
+    newest = _drop_paper(bridge, "new.jpg", b"5678")
+
+    assert not oldest.exists()
+    assert newest.is_file()
+    assert newest.stat().st_size <= bridge_drops_mod.DROPPED_PAPERS_MAX_BYTES
+
+
+def test_dropped_papers_redrop_refreshes_lru_timestamp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bridge_drops_mod, "DROPPED_PAPERS_MAX_FILES", 2)
+    monkeypatch.setattr(bridge_drops_mod, "DROPPED_PAPERS_MAX_BYTES", 1024)
+    bridge = HandwriteBridge(base_dir=tmp_path)
+
+    refreshed = _drop_paper(bridge, "refresh.jpg", b"refresh")
+    other = _drop_paper(bridge, "other.jpg", b"other")
+    old_mtime_ns = 1_000_000_000
+    os.utime(refreshed, ns=(old_mtime_ns, old_mtime_ns))
+    os.utime(other, ns=(old_mtime_ns + 1_000_000_000, old_mtime_ns + 1_000_000_000))
+
+    redropped = _drop_paper(bridge, "refresh.jpg", b"refresh")
+    assert redropped == refreshed
+    assert refreshed.stat().st_mtime_ns > old_mtime_ns + 1_000_000_000
+
+    newest = _drop_paper(bridge, "newest.jpg", b"newest")
+    assert not other.exists()
+    assert refreshed.is_file()
+    assert newest.is_file()
+
+
+def test_dropped_papers_pruning_preserves_active_file_over_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bridge_drops_mod, "DROPPED_PAPERS_MAX_FILES", 0)
+    monkeypatch.setattr(bridge_drops_mod, "DROPPED_PAPERS_MAX_BYTES", 1)
+    bridge = HandwriteBridge(base_dir=tmp_path)
+
+    active = _drop_paper(bridge, "active.jpg", b"larger-than-limits")
+
+    assert active.is_file()
 
 
 def test_receive_dropped_files_figure_and_pdf_list_kinds(tmp_path: Path) -> None:

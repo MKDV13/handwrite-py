@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import mimetypes
 import socket
 import sys
 import types
@@ -20,6 +21,36 @@ if str(SRC_DIR) not in sys.path:
 
 import main as app_main  # noqa: E402
 from handwrite.bridge import HandwriteBridge  # noqa: E402
+
+
+def test_configure_static_mimetypes_overrides_registry_mapping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    temporary_db = mimetypes.MimeTypes()
+    monkeypatch.setattr(mimetypes, "_db", temporary_db)
+    monkeypatch.setattr(mimetypes, "types_map", temporary_db.types_map[True])
+    monkeypatch.setattr(mimetypes, "common_types", temporary_db.types_map[False])
+    init = mimetypes.init
+
+    def _init_with_registry_override() -> None:
+        init()
+        mimetypes.add_type("text/plain", ".js")
+
+    monkeypatch.setattr(mimetypes, "init", _init_with_registry_override)
+
+    app_main._configure_static_mimetypes()
+
+    assert mimetypes.guess_type("app.js")[0] == "application/javascript"
+    assert mimetypes.guess_type("app.mjs")[0] == "application/javascript"
+    assert mimetypes.guess_type("app.css")[0] == "text/css"
+    assert mimetypes.guess_type("app.svg")[0] == "image/svg+xml"
+
+    bottle = pytest.importorskip("bottle")
+    response = bottle.static_file(
+        "js/app.js",
+        root=str((ROOT_DIR / "ui").resolve()),
+    )
+    assert "application/javascript" in response.headers["Content-Type"]
 
 
 class _FakeSocket:

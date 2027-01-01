@@ -30,7 +30,11 @@ from handwrite.artbook import (  # noqa: E402
     normalizar_mapa_ajustes_paginas,
 )
 from handwrite.bridge import HandwriteBridge  # noqa: E402
-from handwrite.paper import abrir_documento_completo, mm_to_pt  # noqa: E402
+from handwrite.paper import (  # noqa: E402
+    DocumentoAberto,
+    abrir_documento_completo,
+    mm_to_pt,
+)
 from handwrite.profiles import _resolve_demo_dir  # noqa: E402
 from handwrite.projects import load_project, save_project  # noqa: E402
 from handwrite.renderer_pdf_regions import renderizar_lista_pdf_regioes  # noqa: E402
@@ -396,6 +400,53 @@ def test_bridge_thumbnails_e_export_booklet_ambos_modos(tmp_path: Path) -> None:
     assert res_cont["pngs"] == []
     assert res_cont["booklet_pages"] >= 2
     assert out_cont.is_file()
+
+
+def test_bridge_thumbnails_incrementais_rasterizam_apenas_paginas_solicitadas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bridge = HandwriteBridge(base_dir=tmp_path)
+    src = _criar_pdf_vetorial_quadrantes(tmp_path / "doc_incremental.pdf", num_pages=4)
+    assert bridge.load_pdf_regions_document(str(src))["ok"] is True
+
+    rasterized: list[int] = []
+    original = DocumentoAberto.rasterizar_ajustado
+
+    def track_rasterization(self, page_index, *args, **kwargs):
+        rasterized.append(page_index)
+        return original(self, page_index, *args, **kwargs)
+
+    monkeypatch.setattr(DocumentoAberto, "rasterizar_ajustado", track_rasterization)
+
+    partial = bridge.get_pdf_regions_thumbnails(140, {}, page_indices=[2])
+    assert partial["ok"] is True
+    assert partial["partial"] is True
+    assert partial["page_count"] == 4
+    assert rasterized == [2]
+    assert len(partial["thumbnails"]) == 1
+    assert partial["thumbnails"][0]["page_index"] == 2
+    assert partial["thumbnails"][0]["data_url"].startswith("data:image/jpeg;base64,")
+
+    rasterized.clear()
+    frontend_partial = bridge.get_pdf_regions_thumbnails(140, {}, [2, 2, -1, 4])
+    assert frontend_partial["ok"] is True
+    assert [item["page_index"] for item in frontend_partial["thumbnails"]] == [2]
+    assert rasterized == [2]
+
+    rasterized.clear()
+    complete = bridge.get_pdf_regions_thumbnails(140, {})
+    assert complete["ok"] is True
+    assert "partial" not in complete
+    assert complete["page_count"] == 4
+    assert [item["page_index"] for item in complete["thumbnails"]] == [0, 1, 2, 3]
+    assert rasterized == [0, 1, 2, 3]
+
+    rasterized.clear()
+    empty = bridge.get_pdf_regions_thumbnails(140, {}, page_indices=[-1, 4])
+    assert empty["ok"] is True
+    assert empty["partial"] is True
+    assert empty["thumbnails"] == []
+    assert rasterized == []
 
 
 def test_i18n_paridade_e_seguranca_js() -> None:

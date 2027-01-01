@@ -39,7 +39,7 @@ INNER_MARGIN_RATIO = 0.07
 INK_LOW_THRESH = 45.0
 INK_HIGH_MIN = 115.0
 INK_HIGH_MAX = 160.0
-INK_GAMMA = 0.65
+INK_GAMMA = 0.80
 OMR_MIN_CONTRAST = 45.0
 _UNICODE_CODE_RE = re.compile(r"^U\+[0-9A-Fa-f]{4,6}$")
 
@@ -570,7 +570,7 @@ def _extrair_tinta_celula(
         return None
 
     ys, xs = np.nonzero(bin_mask)
-    pad = 2
+    pad = 4
     bx0 = max(0, int(xs.min()) - pad)
     by0 = max(0, int(ys.min()) - pad)
     bx1 = min(roi_norm_bgr.shape[1], int(xs.max()) + 1 + pad)

@@ -817,10 +817,14 @@ class BridgePdfRegionsMixin:
         self,
         max_dim: int = 160,
         page_adjustments: dict[str, Any] | None = None,
-        path: str | None = None,
+        path: str | list[int] | None = None,
+        page_indices: list[int] | None = None,
     ) -> dict[str, Any]:
-        """Gera miniaturas compactas JPEG de todas as paginas em uma unica abertura do documento."""
+        """Gera miniaturas JPEG das paginas selecionadas em uma abertura do documento."""
         try:
+            if isinstance(path, list) and page_indices is None:
+                page_indices = path
+                path = None
             doc_path = self._resolve_pdf_regions_doc_path(path)
             dim = max(64, min(320, int(max_dim)))
             adj_map = _bridge.normalizar_mapa_ajustes_paginas(page_adjustments)
@@ -828,7 +832,22 @@ class BridgePdfRegionsMixin:
             with _bridge.abrir_documento_completo(doc_path) as handle:
                 page_count = int(handle.info["page_count"])
                 pages_meta = handle.info["pages"]
-                for p_idx in range(page_count):
+                if page_indices is None:
+                    selected_indices = range(page_count)
+                else:
+                    selected: list[int] = []
+                    seen: set[int] = set()
+                    for index in page_indices:
+                        if (
+                            isinstance(index, int)
+                            and not isinstance(index, bool)
+                            and 0 <= index < page_count
+                            and index not in seen
+                        ):
+                            selected.append(index)
+                            seen.add(index)
+                    selected_indices = selected
+                for p_idx in selected_indices:
                     p_meta = pages_meta[p_idx]
                     raw_adj = adj_map.get(str(p_idx))
                     p_adj = _bridge.normalizar_ajuste_pagina(raw_adj) if raw_adj else None
@@ -881,7 +900,10 @@ class BridgePdfRegionsMixin:
                         )
                     finally:
                         img.close()
-            return _ok({"page_count": len(thumbs), "thumbnails": thumbs})
+            result = {"page_count": page_count, "thumbnails": thumbs}
+            if page_indices is not None:
+                result["partial"] = True
+            return _ok(result)
         except Exception as exc:
             return _err(exc, {"page_count": 0, "thumbnails": []})
 

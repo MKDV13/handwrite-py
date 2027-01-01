@@ -461,7 +461,7 @@ export function createPdfRegionsEditor({
     thumbsRailEl.replaceChildren(frag);
   }
 
-  async function refreshThumbnails() {
+  async function refreshThumbnails(pageIndices = null) {
     const a = api();
     if (!a || !docInfo || typeof a.get_pdf_regions_thumbnails !== "function") {
       lastThumbs = [];
@@ -473,11 +473,33 @@ export function createPdfRegionsEditor({
       return;
     }
     const reqId = ++thumbsSeq;
+    const isPartial = Array.isArray(pageIndices) && pageIndices.length > 0;
     try {
-      const res = await a.get_pdf_regions_thumbnails(160, pageAdjustments);
+      const res = isPartial
+        ? await a.get_pdf_regions_thumbnails(160, pageAdjustments, pageIndices)
+        : await a.get_pdf_regions_thumbnails(160, pageAdjustments);
       if (reqId !== thumbsSeq) return;
       if (res?.ok && Array.isArray(res.thumbnails)) {
-        lastThumbs = res.thumbnails;
+        if (
+          isPartial &&
+          lastThumbs.length === docInfo.page_count
+        ) {
+          for (const thumb of res.thumbnails) {
+            lastThumbs[thumb.page_index] = thumb;
+          }
+        } else if (isPartial && lastThumbs.length > 0) {
+          const thumbsByPage = new Map(
+            lastThumbs.map((thumb) => [thumb.page_index, thumb])
+          );
+          for (const thumb of res.thumbnails) {
+            thumbsByPage.set(thumb.page_index, thumb);
+          }
+          lastThumbs = Array.from(thumbsByPage.values()).sort(
+            (left, right) => left.page_index - right.page_index
+          );
+        } else {
+          lastThumbs = res.thumbnails;
+        }
         renderThumbnailsRail();
       }
     } catch (_err) {
@@ -1842,7 +1864,7 @@ export function createPdfRegionsEditor({
     renderThumbnailsRail();
     onChange?.();
     schedulePreviewRender();
-    if (refreshThumbs) refreshThumbnails();
+    if (refreshThumbs) refreshThumbnails([currentPage]);
   }
 
   rotCcwBtn?.addEventListener("click", () => {
@@ -1877,14 +1899,18 @@ export function createPdfRegionsEditor({
     if (whitePointValEl) whitePointValEl.textContent = String(wp);
     updateCurrentPageAdj({ white_point: wp }, { refreshThumbs: false });
   });
-  whitePointSliderEl?.addEventListener("change", () => refreshThumbnails());
+  whitePointSliderEl?.addEventListener("change", () =>
+    refreshThumbnails([currentPage])
+  );
 
   blackPointSliderEl?.addEventListener("input", () => {
     const bp = Math.round(clamp(Number.parseFloat(blackPointSliderEl.value) || 0, 0, 120));
     if (blackPointValEl) blackPointValEl.textContent = String(bp);
     updateCurrentPageAdj({ black_point: bp }, { refreshThumbs: false });
   });
-  blackPointSliderEl?.addEventListener("change", () => refreshThumbnails());
+  blackPointSliderEl?.addEventListener("change", () =>
+    refreshThumbnails([currentPage])
+  );
 
   grayscaleChkEl?.addEventListener("change", () => {
     updateCurrentPageAdj({ grayscale: Boolean(grayscaleChkEl.checked) });
@@ -1927,7 +1953,7 @@ export function createPdfRegionsEditor({
     syncAllUi();
     onChange?.();
     schedulePreviewRender();
-    refreshThumbnails();
+    refreshThumbnails([currentPage]);
     showToast(t("pageAdj.resetToast"), "info");
   });
 

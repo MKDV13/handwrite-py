@@ -32,6 +32,16 @@ from handwrite.renderer import (  # noqa: E402
 )
 
 
+def test_alpha_gain_lut_preserva_meios_tons_e_monotonicidade() -> None:
+    assert ALPHA_GAIN_LUT[0] == 0
+    assert ALPHA_GAIN_LUT[255] == 255
+    assert ALPHA_GAIN_LUT[180] < 255
+    assert all(
+        lower <= upper
+        for lower, upper in zip(ALPHA_GAIN_LUT, ALPHA_GAIN_LUT[1:], strict=False)
+    )
+
+
 def _criar_perfil_uma_variacao(
     glifos_dir: Path,
     chars: str = "ao",

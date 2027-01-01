@@ -112,7 +112,7 @@ logger = logging.getLogger(__name__)
 MAX_RENDER_PAGES = 200
 
 ALPHA_GAIN_LUT = [
-    0 if v == 0 else min(255, int(round(((v / 255.0) ** 0.78) * 1.15 * 255.0)))
+    0 if v == 0 else min(255, int(round(((v / 255.0) ** 0.92) * 1.04 * 255.0)))
     for v in range(256)
 ]
 

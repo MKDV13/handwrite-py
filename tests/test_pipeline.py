@@ -18,6 +18,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from extrair_glifos import extrair_glifos  # noqa: E402
+from handwrite.extractor import INK_GAMMA, _extrair_tinta_celula  # noqa: E402
 from gerar_folha import (  # noqa: E402
     CARACTERES_ALL,
     CARACTERES_EN,
@@ -40,6 +41,36 @@ from renderizar_texto import (  # noqa: E402
     renderizar_texto,
     tokenizar_latex_paragrafo,
 )
+
+
+def test_extracao_preserva_meio_tons_e_margem_segura(tmp_path: Path) -> None:
+    assert INK_GAMMA == 0.80
+
+    roi = np.full((40, 40, 3), 255, dtype=np.uint8)
+    cv2.line(roi, (12, 9), (25, 29), (20, 20, 20), thickness=3)
+    extracted = _extrair_tinta_celula(roi, 32.0)
+    assert extracted is not None
+    rgba, _ = extracted
+    output = tmp_path / "glifo_sintetico.png"
+    Image.fromarray(rgba, mode="RGBA").save(output)
+
+    with Image.open(output) as glyph:
+        alpha = np.asarray(glyph)[:, :, 3]
+    assert alpha.max() > 0
+    assert np.all(alpha[0, :] == 0)
+    assert np.all(alpha[-1, :] == 0)
+    assert np.all(alpha[:, 0] == 0)
+    assert np.all(alpha[:, -1] == 0)
+
+    for draw in (
+        lambda image: cv2.circle(image, (20, 20), 2, (20, 20, 20), thickness=-1),
+        lambda image: cv2.line(image, (20, 17), (17, 23), (20, 20, 20), thickness=2),
+    ):
+        punctuation = np.full((40, 40, 3), 255, dtype=np.uint8)
+        draw(punctuation)
+        tiny_glyph = _extrair_tinta_celula(punctuation, 30.0)
+        assert tiny_glyph is not None
+        assert np.any(tiny_glyph[0][:, :, 3] > 0)
 
 
 def _desenhar_glifo_sintetico(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import math
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,15 @@ DOCUMENT_MAX_PAGES = 200
 DOCUMENT_DEFAULT_PREVIEW_DPI = 120
 DOCUMENT_EXPORT_DPI = 300
 DOCUMENT_MAX_RASTER_DIM = 12000
+
+_PDFIUM_LOCK = threading.RLock()
+
+
+@contextlib.contextmanager
+def pdfium_lock() -> Iterator[None]:
+    """Serializa o uso de PDFium no processo, incluindo abertura e fechamento."""
+    with _PDFIUM_LOCK:
+        yield
 DOCUMENT_MAX_PIXELS = 100_000_000
 
 MM_PER_INCH = 25.4
@@ -869,7 +879,8 @@ def _rasterizar_pagina_pdf_doc(
 
 
 def _pdfium_page_size(page: Any) -> tuple[float, float]:
-    width, height = page.get_size()
+    with pdfium_lock():
+        width, height = page.get_size()
     return max(1.0, float(width)), max(1.0, float(height))
 
 
@@ -880,23 +891,24 @@ def _render_pdfium_page_rgb(
     rotation: int = 0,
     crop: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0),
 ) -> Image.Image:
-    bitmap = page.render(
-        scale=scale,
-        rotation=rotation,
-        crop=crop,
-        rev_byteorder=True,
-        fill_color=(255, 255, 255, 255),
-    )
-    try:
-        pil_image = bitmap.to_pil()
+    with pdfium_lock():
+        bitmap = page.render(
+            scale=scale,
+            rotation=rotation,
+            crop=crop,
+            rev_byteorder=True,
+            fill_color=(255, 255, 255, 255),
+        )
         try:
-            img = pil_image.convert("RGB")
-            img.load()
-            return img
+            pil_image = bitmap.to_pil()
+            try:
+                img = pil_image.convert("RGB")
+                img.load()
+                return img
+            finally:
+                pil_image.close()
         finally:
-            pil_image.close()
-    finally:
-        bitmap.close()
+            bitmap.close()
 
 
 def _abrir_pdfium_doc(origem: str | bytes, safe_name: str) -> Any:
@@ -1321,19 +1333,20 @@ def abrir_documento_completo(
     )
 
     if is_pdf:
-        doc = _abrir_pdfium_doc(
-            str(caminho) if caminho is not None else (raw_bytes or b""), safe_name
-        )
-        try:
-            doc_info = _inspecionar_pdf_doc(doc, safe_name)
-            yield DocumentoAberto(
-                info=doc_info,
-                is_pdf=True,
-                safe_name=safe_name,
-                pdf_doc=doc,
+        with pdfium_lock():
+            doc = _abrir_pdfium_doc(
+                str(caminho) if caminho is not None else (raw_bytes or b""), safe_name
             )
-        finally:
-            doc.close()
+            try:
+                doc_info = _inspecionar_pdf_doc(doc, safe_name)
+                yield DocumentoAberto(
+                    info=doc_info,
+                    is_pdf=True,
+                    safe_name=safe_name,
+                    pdf_doc=doc,
+                )
+            finally:
+                doc.close()
         return
 
     src_img: Path | bytes = caminho if caminho is not None else (raw_bytes or b"")
@@ -1406,13 +1419,14 @@ def inspecionar_documento_paginas(
     )
 
     if is_pdf:
-        doc = _abrir_pdfium_doc(
-            str(caminho) if caminho is not None else (raw_bytes or b""), safe_name
-        )
-        try:
-            return _inspecionar_pdf_doc(doc, safe_name)
-        finally:
-            doc.close()
+        with pdfium_lock():
+            doc = _abrir_pdfium_doc(
+                str(caminho) if caminho is not None else (raw_bytes or b""), safe_name
+            )
+            try:
+                return _inspecionar_pdf_doc(doc, safe_name)
+            finally:
+                doc.close()
 
     src_img: Path | bytes = caminho if caminho is not None else (raw_bytes or b"")
     try:
@@ -1463,13 +1477,14 @@ def rasterizar_pagina_documento(
     )
 
     if is_pdf:
-        doc = _abrir_pdfium_doc(
-            str(caminho) if caminho is not None else (raw_bytes or b""), safe_name
-        )
-        try:
-            return _rasterizar_pagina_pdf_doc(doc, p_idx, target_dpi, safe_name)
-        finally:
-            doc.close()
+        with pdfium_lock():
+            doc = _abrir_pdfium_doc(
+                str(caminho) if caminho is not None else (raw_bytes or b""), safe_name
+            )
+            try:
+                return _rasterizar_pagina_pdf_doc(doc, p_idx, target_dpi, safe_name)
+            finally:
+                doc.close()
 
     if p_idx != 0:
         raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")

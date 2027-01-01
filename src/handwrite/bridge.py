@@ -1430,77 +1430,79 @@ class HandwriteBridge(
                     for src in origens:
                         if src.suffix.lower() == ".pdf":
                             import pypdfium2
+                            from handwrite.paper import pdfium_lock
 
-                            try:
-                                doc = pypdfium2.PdfDocument(str(src))
-                            except Exception as exc:
-                                if "password" in str(exc).lower():
-                                    raise ValueError(
-                                        f"O arquivo PDF '{src.name}' esta protegido por senha e nao pode ser importado."
-                                    ) from exc
-                                raise ValueError(
-                                    f"Arquivo PDF invalido: {exc}"
-                                ) from exc
-                            try:
-                                if len(doc) == 0:
-                                    raise ValueError(
-                                        f"O arquivo PDF '{src.name}' nao possui paginas."
-                                    )
-                                if len(doc) > _resolve_lazy_export("DOCUMENT_MAX_PAGES"):
-                                    raise ValueError(
-                                        f"O arquivo PDF '{src.name}' excede o limite de "
-                                        f"{_resolve_lazy_export('DOCUMENT_MAX_PAGES')} paginas."
-                                    )
-                                for page_idx in range(len(doc)):
-                                    page_counter += 1
-                                    if page_counter > _resolve_lazy_export("DOCUMENT_MAX_PAGES"):
+                            with pdfium_lock():
+                                try:
+                                    doc = pypdfium2.PdfDocument(str(src))
+                                except Exception as exc:
+                                    if "password" in str(exc).lower():
                                         raise ValueError(
-                                            "Total de paginas excede o limite de "
-                                            f"{_resolve_lazy_export('DOCUMENT_MAX_PAGES')}."
+                                            f"O arquivo PDF '{src.name}' esta protegido por senha e nao pode ser importado."
+                                        ) from exc
+                                    raise ValueError(
+                                        f"Arquivo PDF invalido: {exc}"
+                                    ) from exc
+                                try:
+                                    if len(doc) == 0:
+                                        raise ValueError(
+                                            f"O arquivo PDF '{src.name}' nao possui paginas."
                                         )
-                                    page = doc[page_idx]
-                                    try:
-                                        page_w, page_h = page.get_size()
-                                        scale = _resolve_lazy_export("calcular_escala_raster_pdf")(
-                                            page_w, page_h, 300
+                                    if len(doc) > _resolve_lazy_export("DOCUMENT_MAX_PAGES"):
+                                        raise ValueError(
+                                            f"O arquivo PDF '{src.name}' excede o limite de "
+                                            f"{_resolve_lazy_export('DOCUMENT_MAX_PAGES')} paginas."
                                         )
-                                        bitmap = page.render(
-                                            scale=scale,
-                                            rev_byteorder=True,
-                                            fill_color=(255, 255, 255, 255),
-                                        )
+                                    for page_idx in range(len(doc)):
+                                        page_counter += 1
+                                        if page_counter > _resolve_lazy_export("DOCUMENT_MAX_PAGES"):
+                                            raise ValueError(
+                                                "Total de paginas excede o limite de "
+                                                f"{_resolve_lazy_export('DOCUMENT_MAX_PAGES')}."
+                                            )
+                                        page = doc[page_idx]
                                         try:
-                                            if (
-                                                bitmap.width * bitmap.height
-                                                > _resolve_lazy_export("DOCUMENT_MAX_PIXELS")
-                                                or max(bitmap.width, bitmap.height)
-                                                > _resolve_lazy_export("DOCUMENT_MAX_RASTER_DIM")
-                                            ):
-                                                raise ValueError(
-                                                    f"Pagina {page_counter} de '{src.name}' excede os limites de rasterizacao."
-                                                )
-                                            pil_image = bitmap.to_pil()
+                                            page_w, page_h = page.get_size()
+                                            scale = _resolve_lazy_export("calcular_escala_raster_pdf")(
+                                                page_w, page_h, 300
+                                            )
+                                            bitmap = page.render(
+                                                scale=scale,
+                                                rev_byteorder=True,
+                                                fill_color=(255, 255, 255, 255),
+                                            )
                                             try:
-                                                rgb_image = pil_image.convert("RGB")
+                                                if (
+                                                    bitmap.width * bitmap.height
+                                                    > _resolve_lazy_export("DOCUMENT_MAX_PIXELS")
+                                                    or max(bitmap.width, bitmap.height)
+                                                    > _resolve_lazy_export("DOCUMENT_MAX_RASTER_DIM")
+                                                ):
+                                                    raise ValueError(
+                                                        f"Pagina {page_counter} de '{src.name}' excede os limites de rasterizacao."
+                                                    )
+                                                pil_image = bitmap.to_pil()
                                                 try:
-                                                    img_out = (
-                                                        tmp_path
-                                                        / f"pdf_pagina_{page_counter:03d}.png"
-                                                    )
-                                                    rgb_image.save(str(img_out))
-                                                    imagens_para_processar.append(
-                                                        img_out
-                                                    )
+                                                    rgb_image = pil_image.convert("RGB")
+                                                    try:
+                                                        img_out = (
+                                                            tmp_path
+                                                            / f"pdf_pagina_{page_counter:03d}.png"
+                                                        )
+                                                        rgb_image.save(str(img_out))
+                                                        imagens_para_processar.append(
+                                                            img_out
+                                                        )
+                                                    finally:
+                                                        rgb_image.close()
                                                 finally:
-                                                    rgb_image.close()
+                                                    pil_image.close()
                                             finally:
-                                                pil_image.close()
+                                                bitmap.close()
                                         finally:
-                                            bitmap.close()
-                                    finally:
-                                        page.close()
-                            finally:
-                                doc.close()
+                                            page.close()
+                                finally:
+                                    doc.close()
                         else:
                             imagens_para_processar.append(src)
                 else:

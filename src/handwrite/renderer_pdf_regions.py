@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import io
 import math
+import random
+from pathlib import Path
+from typing import Any
 
 from pypdf import PdfReader, PdfWriter, Transformation
 from pypdf.generic import RectangleObject
+from PIL import Image
 from reportlab.lib.utils import ImageReader
 
-import handwrite.renderer as _renderer
 from handwrite.artbook import (
     ajuste_ativo,
     ajuste_requer_raster_pixels,
@@ -23,42 +29,6 @@ from handwrite.comics import (
     desenhar_fundo_balao_rgba,
     rotacionar_regiao_rgba,
 )
-from handwrite.renderer import (
-    Any,
-    Canvas,
-    DOCUMENT_EXPORT_DPI,
-    Image,
-    MICRO_VARIACAO_DEFAULT,
-    PAGE_FIT_MODES,
-    Path,
-    _amostrar_cor_borda_papel,
-    _carregar_glifos,
-    _fechar_cache_glifos,
-    _finalizar_pagina_escaneada,
-    _finalizar_tinta_escaneada,
-    _normalizar_micro_variacao,
-    _renderizar_paginas_core,
-    _salvar_pdf_pypdf_atomico,
-    _validate_finite_float,
-    _validate_strict_int,
-    abrir_documento_completo,
-    calcular_geometria_encaixe,
-    contextlib,
-    detectar_pautas_regiao,
-    hashlib,
-    io,
-    mm_to_pt,
-    mm_to_px,
-    normalizar_qualidade_exportacao,
-    normalizar_regioes,
-    np,
-    parse_hex_color,
-    pt_to_mm,
-    random,
-    resolver_dimensoes_pagina_alvo,
-)
-
-
 def _derivar_subseed(seed: int, *parts: Any) -> int:
     """Deriva sub-seed deterministica estavel entre processos e plataformas."""
     hasher = hashlib.blake2b(digest_size=8)
@@ -232,7 +202,7 @@ def _inserir_fundo_lossless_pdf(
     underlay_images: list[io.BytesIO],
     *,
     page_adj: dict[str, Any] | None = None,
-    export_dpi: int = DOCUMENT_EXPORT_DPI,
+    export_dpi: int = 300,
 ) -> None:
     """Insere o fundo lossless usando imagem PNG ou conteudo PDF vetorial."""
     adj_norm = normalizar_ajuste_pagina(page_adj) if page_adj else None
@@ -713,14 +683,14 @@ def renderizar_lista_pdf_regioes(
     escala: float = 0.68,
     espacamento: float = 0.85,
     ritmo_humano: bool = True,
-    micro_variacao: float = MICRO_VARIACAO_DEFAULT,
+    micro_variacao: float = 0.5,
     usar_latex: bool = True,
     modo_escaneado: bool = False,
     centralizar_equacoes: bool = True,
     seed: int | None = None,
     figuras: dict[str, Any] | list[dict[str, Any]] | None = None,
     pasta_imagens: str | Path | None = None,
-    dpi: int = DOCUMENT_EXPORT_DPI,
+    dpi: int = 300,
     page_index: int | None = None,
     saida_pdf: str | Path | None = None,
     filename: str | None = None,
@@ -1430,7 +1400,7 @@ def calcular_escala_auto_ajuste(
     cor_hex: str = "#141414",
     espacamento: float = 0.85,
     ritmo_humano: bool = False,
-    micro_variacao: float = MICRO_VARIACAO_DEFAULT,
+    micro_variacao: float = 0.5,
     usar_latex: bool = True,
     centralizar_equacoes: bool = True,
     seed: int | None = None,
@@ -1507,3 +1477,32 @@ def calcular_escala_auto_ajuste(
         return (round(max(0.15, min(2.5, best)), 2), True)
     finally:
         _fechar_cache_glifos(preloaded[1])
+
+
+import handwrite.renderer as _renderer  # noqa: E402
+from handwrite.renderer import (  # noqa: E402
+    Canvas,
+    DOCUMENT_EXPORT_DPI,
+    PAGE_FIT_MODES,
+    _amostrar_cor_borda_papel,
+    _carregar_glifos,
+    _fechar_cache_glifos,
+    _finalizar_pagina_escaneada,
+    _finalizar_tinta_escaneada,
+    _normalizar_micro_variacao,
+    _renderizar_paginas_core,
+    _salvar_pdf_pypdf_atomico,
+    _validate_finite_float,
+    _validate_strict_int,
+    abrir_documento_completo,
+    calcular_geometria_encaixe,
+    detectar_pautas_regiao,
+    mm_to_pt,
+    mm_to_px,
+    normalizar_qualidade_exportacao,
+    normalizar_regioes,
+    np,
+    parse_hex_color,
+    pt_to_mm,
+    resolver_dimensoes_pagina_alvo,
+)

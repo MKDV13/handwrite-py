@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import importlib
 import io
 import json
 import math
@@ -16,26 +17,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 from PIL import Image
-
-from handwrite.sheets import (
-    BASELINE_RATIO,
-    BASELINE_RATIO_CENTRO,
-    CARACTERES_EN,
-    CARACTERES_ES,
-    CARACTERES_FR,
-    CARACTERES_MATEMATICA,
-    CARACTERES_PTBR,
-    CARACTERES_RU,
-    DELIMITADORES_2L,
-    OPERADORES_ALTOS,
-    SIMBOLOS_ALINHAMENTO_CENTRO,
-    TIPOS_FOLHA,
-    _NOMES_FALLBACK_MATEMATICA,
-    _ROTULOS_DELIMITADORES_2L,
-    _normalizar_tipo_folha,
-)
 
 _WINDOWS_RESERVED_NAMES = frozenset(
     {
@@ -51,6 +33,60 @@ _RESERVED_PROFILE_IDS: frozenset[str] = frozenset({"demo", "legacy_glifos"})
 
 DIGITAL_GLYPH_MAX_SRC_DIM = 4096
 DIGITAL_GLYPH_MAX_OUT_DIM = 2048
+
+_LAZY_SHEET_EXPORTS = frozenset(
+    {
+        "BASELINE_RATIO",
+        "BASELINE_RATIO_CENTRO",
+        "CARACTERES_EN",
+        "CARACTERES_ES",
+        "CARACTERES_FR",
+        "CARACTERES_MATEMATICA",
+        "CARACTERES_PTBR",
+        "CARACTERES_RU",
+        "DELIMITADORES_2L",
+        "OPERADORES_ALTOS",
+        "SIMBOLOS_ALINHAMENTO_CENTRO",
+        "TIPOS_FOLHA",
+        "_NOMES_FALLBACK_MATEMATICA",
+        "_ROTULOS_DELIMITADORES_2L",
+        "_normalizar_tipo_folha",
+    }
+)
+
+
+def _sheet_export(name: str) -> Any:
+    if name in globals():
+        return globals()[name]
+    value = getattr(importlib.import_module("handwrite.sheets"), name)
+    globals()[name] = value
+    return value
+
+
+def _get_numpy() -> Any:
+    if "np" in globals():
+        return globals()["np"]
+    numpy = importlib.import_module("numpy")
+    globals()["np"] = numpy
+    return numpy
+
+
+def _get_digital_math_set() -> frozenset[str]:
+    if "_DIGITAL_MATH_SET" in globals():
+        return globals()["_DIGITAL_MATH_SET"]
+    values = frozenset(_sheet_export("CARACTERES_MATEMATICA"))
+    globals()["_DIGITAL_MATH_SET"] = values
+    return values
+
+
+def __getattr__(name: str) -> Any:
+    if name == "np":
+        return _get_numpy()
+    if name == "_DIGITAL_MATH_SET":
+        return _get_digital_math_set()
+    if name in _LAZY_SHEET_EXPORTS:
+        return _sheet_export(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from None
 
 
 def is_unc_path(path: str | Path) -> bool:
@@ -416,8 +452,8 @@ def _encode_glyph_preview(img_path: Path, max_side: int = 96) -> str | None:
 
 def _glyph_label(char: str) -> str:
     """Retorna rotulo legivel para exibicao no inspetor de glifos."""
-    if char in _ROTULOS_DELIMITADORES_2L:
-        return _ROTULOS_DELIMITADORES_2L[char]
+    if char in _sheet_export('_ROTULOS_DELIMITADORES_2L'):
+        return _sheet_export('_ROTULOS_DELIMITADORES_2L')[char]
     if char == "\u20d7":
         return "vec →"
     return char
@@ -653,12 +689,12 @@ def list_glyphs(profile_dir: str | Path) -> dict[str, Any]:
         glifos_raw = {}
 
     conjuntos_chars: dict[str, list[str]] = {
-        "pt": list(dict.fromkeys(CARACTERES_PTBR)),
-        "en": list(dict.fromkeys(CARACTERES_EN)),
-        "es": list(dict.fromkeys(CARACTERES_ES)),
-        "ru": list(dict.fromkeys(CARACTERES_RU)),
-        "fr": list(dict.fromkeys(CARACTERES_FR)),
-        "math": list(dict.fromkeys(CARACTERES_MATEMATICA)),
+        "pt": list(dict.fromkeys(_sheet_export('CARACTERES_PTBR'))),
+        "en": list(dict.fromkeys(_sheet_export('CARACTERES_EN'))),
+        "es": list(dict.fromkeys(_sheet_export('CARACTERES_ES'))),
+        "ru": list(dict.fromkeys(_sheet_export('CARACTERES_RU'))),
+        "fr": list(dict.fromkeys(_sheet_export('CARACTERES_FR'))),
+        "math": list(dict.fromkeys(_sheet_export('CARACTERES_MATEMATICA'))),
     }
     conjuntos_sets: dict[str, set[str]] = {
         k: set(v) for k, v in conjuntos_chars.items()
@@ -927,7 +963,6 @@ _DIGITAL_HINT_EXACT: dict[str, str] = {
 }
 
 _DIGITAL_DESCENDERS = frozenset("gjpqyÿçдруфцщ")
-_DIGITAL_MATH_SET = frozenset(CARACTERES_MATEMATICA)
 
 
 def _next_variation_index(
@@ -962,16 +997,18 @@ def _digital_char_hint_key(ch: str) -> str:
     """Retorna a chave i18n de dica de diferenciacao para um caractere."""
     if ch in _DIGITAL_HINT_EXACT:
         return _DIGITAL_HINT_EXACT[ch]
-    if ch in DELIMITADORES_2L:
+    if ch in _sheet_export('DELIMITADORES_2L'):
         return "digital.hint.delim2L"
-    if ch in OPERADORES_ALTOS:
+    if ch in _sheet_export('OPERADORES_ALTOS'):
         return "digital.hint.tallOp"
     if ch in _DIGITAL_DESCENDERS:
         return "digital.hint.descender"
     code = ord(ch)
     if 0x0400 <= code <= 0x04FF:
         return "digital.hint.cyrillicUpper" if ch.isupper() else "digital.hint.cyrillicLower"
-    if ch in _DIGITAL_MATH_SET and (code > 127 or ch in _NOMES_FALLBACK_MATEMATICA):
+    if ch in _get_digital_math_set() and (
+        code > 127 or ch in _sheet_export("_NOMES_FALLBACK_MATEMATICA")
+    ):
         return "digital.hint.mathSymbol"
     if ch.isdigit():
         return "digital.hint.digit"
@@ -987,14 +1024,14 @@ def build_digital_capture_queue(
     profile_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Monta a fila de captura digital reaproveitando os conjuntos reais de sheets.py."""
-    tipo_norm = _normalizar_tipo_folha(str(charset or "pt"))
-    if tipo_norm not in TIPOS_FOLHA:
-        tipos_validos = ", ".join(repr(k) for k in TIPOS_FOLHA)
+    tipo_norm = _sheet_export('_normalizar_tipo_folha')(str(charset or "pt"))
+    if tipo_norm not in _sheet_export('TIPOS_FOLHA'):
+        tipos_validos = ", ".join(repr(k) for k in _sheet_export('TIPOS_FOLHA'))
         raise ValueError(
             f"Conjunto de caracteres invalido: {charset!r}. Use um de: {tipos_validos}."
         )
 
-    chars_unicos = list(dict.fromkeys(TIPOS_FOLHA[tipo_norm]))
+    chars_unicos = list(dict.fromkeys(_sheet_export('TIPOS_FOLHA')[tipo_norm]))
     glifos_raw: dict[str, Any] = {}
     resolved_dir: str | None = None
     readonly_flag = False
@@ -1012,17 +1049,17 @@ def build_digital_capture_queue(
     for ch in chars_unicos:
         vars_list = glifos_raw.get(ch, [])
         saved_count = len(vars_list) if isinstance(vars_list, list) else 0
-        is_center = ch in SIMBOLOS_ALINHAMENTO_CENTRO
+        is_center = ch in _sheet_export('SIMBOLOS_ALINHAMENTO_CENTRO')
         items.append(
             {
                 "char": ch,
                 "label": _glyph_label(ch),
                 "unicode": f"U+{ord(ch):04X}",
                 "alinhamento": "centro" if is_center else "base",
-                "baseline_ratio": BASELINE_RATIO_CENTRO if is_center else BASELINE_RATIO,
+                "baseline_ratio": _sheet_export('BASELINE_RATIO_CENTRO') if is_center else _sheet_export('BASELINE_RATIO'),
                 "saved_count": saved_count,
                 "hint_key": _digital_char_hint_key(ch),
-                "math_name": _NOMES_FALLBACK_MATEMATICA.get(ch, ""),
+                "math_name": _sheet_export('_NOMES_FALLBACK_MATEMATICA').get(ch, ""),
             }
         )
 
@@ -1045,10 +1082,10 @@ def salvar_glifo_digital(
     if not isinstance(caractere, str) or len(caractere) != 1:
         raise ValueError("Informe exatamente um caractere valido.")
 
-    alinhamento = "centro" if caractere in SIMBOLOS_ALINHAMENTO_CENTRO else "base"
+    alinhamento = "centro" if caractere in _sheet_export('SIMBOLOS_ALINHAMENTO_CENTRO') else "base"
     if baseline_ratio is None:
         eff_baseline_ratio = (
-            BASELINE_RATIO_CENTRO if alinhamento == "centro" else BASELINE_RATIO
+            _sheet_export('BASELINE_RATIO_CENTRO') if alinhamento == "centro" else _sheet_export('BASELINE_RATIO')
         )
     else:
         if (
@@ -1065,6 +1102,8 @@ def salvar_glifo_digital(
     raw_bytes = bytes(png_bytes)
     if not raw_bytes:
         raise ValueError("Imagem PNG vazia.")
+
+    np = _get_numpy()
 
     pdir = Path(dir_perfil)
     with get_profile_lock(pdir):

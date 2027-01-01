@@ -4,12 +4,8 @@ from __future__ import annotations
 
 from handwrite.bridge import (
     Any,
-    BUILTIN_REGION_PRESETS,
-    DEFAULT_PROJECT_STATE,
     OPEN_IN_OS_SAFE_EXTS,
-    PAGE_SIZE_PRESETS,
     PAPER_PRESETS,
-    PROJECT_SCHEMA_VERSION,
     Path,
     SUPPORTED_UI_LANGUAGES,
     __version__,
@@ -36,6 +32,8 @@ from handwrite.bridge import (
     sys,
     webbrowser,
 )
+
+import handwrite.bridge as _bridge
 
 
 class BridgeUtilsMixin:
@@ -357,7 +355,7 @@ class BridgeUtilsMixin:
                     "app": {
                         "name": "HandwritePy",
                         "version": __version__,
-                        "schema_version": PROJECT_SCHEMA_VERSION,
+                        "schema_version": _bridge.PROJECT_SCHEMA_VERSION,
                         "base_dir": str(self._base_dir),
                     },
                     "language": language,
@@ -373,12 +371,12 @@ class BridgeUtilsMixin:
                         {"label": k, **v} for k, v in PAPER_PRESETS.items()
                     ],
                     "page_size_presets": [
-                        {"id": k, **v} for k, v in PAGE_SIZE_PRESETS.items()
+                        {"id": k, **v} for k, v in _bridge.PAGE_SIZE_PRESETS.items()
                     ],
                     "builtin_region_presets": [
-                        dict(p) for p in BUILTIN_REGION_PRESETS
+                        dict(p) for p in _bridge.BUILTIN_REGION_PRESETS
                     ],
-                    "defaults": dict(DEFAULT_PROJECT_STATE),
+                    "defaults": dict(_bridge.DEFAULT_PROJECT_STATE),
                 }
             )
         except Exception as exc:

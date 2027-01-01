@@ -8,6 +8,7 @@ import binascii
 import contextlib
 import ctypes
 import hashlib  # noqa: F401
+import importlib
 import io
 import json
 import math
@@ -34,67 +35,6 @@ from urllib.parse import unquote, urlparse
 from PIL import Image
 
 from handwrite import __version__  # noqa: F401
-from handwrite.artbook import (
-    BOOKLET_BLANK_POSITIONS,  # noqa: F401
-    BOOKLET_DIRECTIONS,  # noqa: F401
-    BOOKLET_SHEET_PRESETS,  # noqa: F401
-    DEFAULT_BOOKLET_CONFIG,  # noqa: F401
-    DEFAULT_PAGE_ADJUSTMENT,  # noqa: F401
-    PAGE_ROTATIONS,  # noqa: F401
-    ajuste_ativo,  # noqa: F401
-    calcular_ordem_livreto,  # noqa: F401
-    impor_pdf_livreto,  # noqa: F401
-    normalizar_ajuste_pagina,  # noqa: F401
-    normalizar_config_booklet,  # noqa: F401
-    normalizar_mapa_ajustes_paginas,  # noqa: F401
-)
-from handwrite.comics import (
-    BUILTIN_REGION_PRESETS,  # noqa: F401
-    REGION_BG_SHAPES,  # noqa: F401
-    exportar_paginas_cbz,  # noqa: F401
-    exportar_paginas_png,  # noqa: F401
-    normalizar_presets_regioes,  # noqa: F401
-)
-
-from handwrite.extractor import (
-    _ler_imagem_bgr,
-    extrair_glifos,
-    orientar_e_detectar_omr,
-    validar_layout,
-)
-from handwrite.markup import (
-    MAX_PROJECT_FIGURES,  # noqa: F401
-    decode_figure_base64,  # noqa: F401
-    open_validated_figure_bytes,  # noqa: F401
-    validate_figure_id,  # noqa: F401
-)
-from handwrite.paper import (
-    DOCUMENT_DEFAULT_PREVIEW_DPI,  # noqa: F401
-    DOCUMENT_EXPORT_DPI,  # noqa: F401
-    DOCUMENT_MAX_PAGES,
-    DOCUMENT_MAX_PIXELS,
-    DOCUMENT_MAX_RASTER_DIM,
-    EXPORT_QUALITY_DPI,  # noqa: F401
-    EXPORT_QUALITY_PROFILES,  # noqa: F401
-    PAGE_FIT_MODES,  # noqa: F401
-    PAGE_ORIENTATIONS,  # noqa: F401
-    PAGE_SIZE_PRESETS,  # noqa: F401
-    SCAN_EFFECT_SCOPES,  # noqa: F401
-    abrir_documento_completo,  # noqa: F401
-    ajustar_imagem_para_pagina,  # noqa: F401
-    anexar_arquivos_ao_pdf,  # noqa: F401
-    calcular_escala_raster_pdf,
-    inspecionar_documento_paginas,  # noqa: F401
-    mm_to_px,  # noqa: F401
-    montar_pdf_de_arquivos,  # noqa: F401
-    normalizar_config_pagina,
-    normalizar_qualidade_exportacao,
-    pt_to_mm,  # noqa: F401
-    rasterizar_pagina_documento,  # noqa: F401
-    remover_pagina_pdf,  # noqa: F401
-    reordenar_pagina_pdf,  # noqa: F401
-    resolver_dimensoes_pagina_alvo,  # noqa: F401
-)
 from handwrite.profiles import (
     _WINDOWS_RESERVED_NAMES,
     _is_readonly_profile,
@@ -116,24 +56,129 @@ from handwrite.profiles import (
     salvar_glifo_digital,
     update_glyph_offset,
 )
-from handwrite.projects import (
-    DEFAULT_PROJECT_STATE,
-    MAX_PROJECT_FIGURES_TOTAL_BYTES,  # noqa: F401
-    PDF_DOCUMENT_EMBED_MAX_BYTES,  # noqa: F401
-    PROJECT_SCHEMA_VERSION,  # noqa: F401
-    limpar_texto_ia,
-    load_project,
-    normalizar_regioes,  # noqa: F401
-    save_project,
-)
-from handwrite.renderer import (
-    MAX_RENDER_PAGES,
-    renderizar_lista_pdf_regioes,  # noqa: F401
-    renderizar_paginas,
-    renderizar_texto,  # noqa: F401
-)
-from handwrite.renderer_pdf_regions import calcular_escala_auto_ajuste  # noqa: F401
-from handwrite.sheets import build_layout_for_sheet_type, gerar_folha
+
+_LAZY_BRIDGE_EXPORTS: dict[str, tuple[str, str]] = {
+    **{
+        name: ("handwrite.artbook", name)
+        for name in (
+            "BOOKLET_BLANK_POSITIONS",
+            "BOOKLET_DIRECTIONS",
+            "BOOKLET_SHEET_PRESETS",
+            "DEFAULT_BOOKLET_CONFIG",
+            "DEFAULT_PAGE_ADJUSTMENT",
+            "PAGE_ROTATIONS",
+            "ajuste_ativo",
+            "calcular_ordem_livreto",
+            "impor_pdf_livreto",
+            "normalizar_ajuste_pagina",
+            "normalizar_config_booklet",
+            "normalizar_mapa_ajustes_paginas",
+        )
+    },
+    **{
+        name: ("handwrite.comics", name)
+        for name in (
+            "BUILTIN_REGION_PRESETS",
+            "REGION_BG_SHAPES",
+            "exportar_paginas_cbz",
+            "exportar_paginas_png",
+            "normalizar_presets_regioes",
+        )
+    },
+    **{
+        name: ("handwrite.extractor", name)
+        for name in ("_ler_imagem_bgr", "extrair_glifos", "orientar_e_detectar_omr", "validar_layout")
+    },
+    **{
+        name: ("handwrite.paper", name)
+        for name in (
+            "DOCUMENT_DEFAULT_PREVIEW_DPI",
+            "DOCUMENT_EXPORT_DPI",
+            "DOCUMENT_MAX_PAGES",
+            "DOCUMENT_MAX_PIXELS",
+            "DOCUMENT_MAX_RASTER_DIM",
+            "EXPORT_QUALITY_DPI",
+            "EXPORT_QUALITY_PROFILES",
+            "PAGE_FIT_MODES",
+            "PAGE_ORIENTATIONS",
+            "PAGE_SIZE_PRESETS",
+            "SCAN_EFFECT_SCOPES",
+            "abrir_documento_completo",
+            "ajustar_imagem_para_pagina",
+            "anexar_arquivos_ao_pdf",
+            "calcular_escala_raster_pdf",
+            "inspecionar_documento_paginas",
+            "mm_to_px",
+            "montar_pdf_de_arquivos",
+            "normalizar_config_pagina",
+            "normalizar_qualidade_exportacao",
+            "pt_to_mm",
+            "rasterizar_pagina_documento",
+            "remover_pagina_pdf",
+            "reordenar_pagina_pdf",
+            "resolver_dimensoes_pagina_alvo",
+        )
+    },
+    **{
+        name: ("handwrite.projects", name)
+        for name in (
+            "DEFAULT_PROJECT_STATE",
+            "MAX_PROJECT_FIGURES_TOTAL_BYTES",
+            "PDF_DOCUMENT_EMBED_MAX_BYTES",
+            "PROJECT_SCHEMA_VERSION",
+            "limpar_texto_ia",
+            "load_project",
+            "normalizar_regioes",
+            "save_project",
+        )
+    },
+    **{
+        name: ("handwrite.markup", name)
+        for name in (
+            "MAX_PROJECT_FIGURES",
+            "decode_figure_base64",
+            "open_validated_figure_bytes",
+            "validate_figure_id",
+        )
+    },
+    **{
+        name: ("handwrite.renderer", name)
+        for name in (
+            "MAX_RENDER_PAGES",
+            "renderizar_lista_pdf_regioes",
+            "renderizar_paginas",
+            "renderizar_texto",
+        )
+    },
+    "calcular_escala_auto_ajuste": (
+        "handwrite.renderer_pdf_regions",
+        "calcular_escala_auto_ajuste",
+    ),
+    **{
+        name: ("handwrite.sheets", name)
+        for name in ("build_layout_for_sheet_type", "gerar_folha")
+    },
+}
+
+
+def _resolve_lazy_export(name: str) -> Any:
+    if name in globals():
+        return globals()[name]
+    module_name, attribute_name = _LAZY_BRIDGE_EXPORTS[name]
+    value = getattr(importlib.import_module(module_name), attribute_name)
+    globals()[name] = value
+    return value
+
+
+def __getattr__(name: str) -> Any:
+    if name not in _LAZY_BRIDGE_EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from None
+    return _resolve_lazy_export(name)
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_BRIDGE_EXPORTS))
+
 
 PREVIEW_MAX_WIDTH_PX = 1100
 PDF_REGIONS_PREVIEW_MAX_WIDTH_PX = 1600
@@ -713,13 +758,14 @@ class HandwriteBridge(
         if not isinstance(payload, dict):
             raise ValueError("Payload de renderizacao deve ser um dicionario.")
 
+        default_project_state = _resolve_lazy_export("DEFAULT_PROJECT_STATE")
         glifos_dir = self._resolve_profile_dir(
             payload.get("profile") or payload.get("glifos_dir")
         )
         cor_padrao = str(
             payload.get("cor_padrao")
             or payload.get("cor")
-            or DEFAULT_PROJECT_STATE["cor_padrao"]
+            or default_project_state["cor_padrao"]
         ).strip()
 
         raw_segments = payload.get("segments")
@@ -761,7 +807,7 @@ class HandwriteBridge(
             elif preset_cfg is not None:
                 pauta = bool(preset_cfg["pauta"])
             else:
-                pauta = bool(DEFAULT_PROJECT_STATE["pauta"])
+                pauta = bool(default_project_state["pauta"])
 
             if "pauta_mm" in payload:
                 raw_pmm = payload["pauta_mm"]
@@ -773,36 +819,37 @@ class HandwriteBridge(
             elif preset_cfg is not None:
                 pauta_mm = preset_cfg["pauta_mm"]
             else:
-                pauta_mm = float(DEFAULT_PROJECT_STATE["pauta_mm"])
+                pauta_mm = float(default_project_state["pauta_mm"])
 
         seed = _normalize_seed(payload.get("seed"), strict=True)
 
         max_pag_raw = payload.get("max_paginas")
         if max_pag_raw is not None:
             max_paginas: int | None = _validate_strict_int(max_pag_raw, "max_paginas")
-            if max_paginas <= 0 or max_paginas > MAX_RENDER_PAGES:
+            max_render_pages = _resolve_lazy_export("MAX_RENDER_PAGES")
+            if max_paginas <= 0 or max_paginas > max_render_pages:
                 raise ValueError(
-                    f"max_paginas deve estar entre 1 e {MAX_RENDER_PAGES}."
+                    f"max_paginas deve estar entre 1 e {max_render_pages}."
                 )
         else:
             max_paginas = None
 
         escala = _validate_finite_float(
-            payload.get("escala", DEFAULT_PROJECT_STATE["escala"]),
+            payload.get("escala", default_project_state["escala"]),
             "escala",
             positive=True,
         )
         espacamento = _validate_finite_float(
-            payload.get("espacamento", DEFAULT_PROJECT_STATE["espacamento"]),
+            payload.get("espacamento", default_project_state["espacamento"]),
             "espacamento",
             positive=True,
         )
 
         micro_raw = payload.get(
-            "micro_variacao", DEFAULT_PROJECT_STATE["micro_variacao"]
+            "micro_variacao", default_project_state["micro_variacao"]
         )
         if micro_raw is None or isinstance(micro_raw, bool):
-            micro_variacao = float(DEFAULT_PROJECT_STATE["micro_variacao"])
+            micro_variacao = float(default_project_state["micro_variacao"])
         else:
             try:
                 micro_num = float(micro_raw)
@@ -814,29 +861,29 @@ class HandwriteBridge(
                 raise ValueError("micro_variacao invalido: informe um numero finito.")
             micro_variacao = max(0.0, min(1.0, micro_num))
 
-        page_cfg = normalizar_config_pagina(
+        page_cfg = _resolve_lazy_export("normalizar_config_pagina")(
             page_size_preset=payload.get(
-                "page_size_preset", DEFAULT_PROJECT_STATE["page_size_preset"]
+                "page_size_preset", default_project_state["page_size_preset"]
             ),
             page_width_mm=payload.get(
-                "page_width_mm", DEFAULT_PROJECT_STATE["page_width_mm"]
+                "page_width_mm", default_project_state["page_width_mm"]
             ),
             page_height_mm=payload.get(
-                "page_height_mm", DEFAULT_PROJECT_STATE["page_height_mm"]
+                "page_height_mm", default_project_state["page_height_mm"]
             ),
             page_orientation=payload.get(
-                "page_orientation", DEFAULT_PROJECT_STATE["page_orientation"]
+                "page_orientation", default_project_state["page_orientation"]
             ),
             page_fit_mode=payload.get(
-                "page_fit_mode", DEFAULT_PROJECT_STATE["page_fit_mode"]
+                "page_fit_mode", default_project_state["page_fit_mode"]
             ),
         )
-        quality_cfg = normalizar_qualidade_exportacao(
+        quality_cfg = _resolve_lazy_export("normalizar_qualidade_exportacao")(
             export_quality=payload.get(
-                "export_quality", DEFAULT_PROJECT_STATE["export_quality"]
+                "export_quality", default_project_state["export_quality"]
             ),
             scan_effect_scope=payload.get(
-                "scan_effect_scope", DEFAULT_PROJECT_STATE["scan_effect_scope"]
+                "scan_effect_scope", default_project_state["scan_effect_scope"]
             ),
         )
 
@@ -850,18 +897,18 @@ class HandwriteBridge(
             "espacamento": espacamento,
             "seed": seed,
             "max_paginas": max_paginas,
-            "latex": bool(payload.get("latex", DEFAULT_PROJECT_STATE["latex"])),
+            "latex": bool(payload.get("latex", default_project_state["latex"])),
             "ritmo_humano": bool(
-                payload.get("ritmo_humano", DEFAULT_PROJECT_STATE["ritmo_humano"])
+                payload.get("ritmo_humano", default_project_state["ritmo_humano"])
             ),
             "micro_variacao": micro_variacao,
             "modo_escaneado": bool(
-                payload.get("modo_escaneado", DEFAULT_PROJECT_STATE["modo_escaneado"])
+                payload.get("modo_escaneado", default_project_state["modo_escaneado"])
             ),
             "centralizar_equacoes": bool(
                 payload.get(
                     "centralizar_equacoes",
-                    DEFAULT_PROJECT_STATE["centralizar_equacoes"],
+                    default_project_state["centralizar_equacoes"],
                 )
             ),
             "pauta_mm": pauta_mm,
@@ -869,7 +916,7 @@ class HandwriteBridge(
             "pular_primeira_linha": bool(
                 payload.get(
                     "pular_primeira_linha",
-                    DEFAULT_PROJECT_STATE["pular_primeira_linha"],
+                    default_project_state["pular_primeira_linha"],
                 )
             ),
             "figuras": self._resolve_render_figures(payload),
@@ -899,7 +946,9 @@ class HandwriteBridge(
             info_out: dict[str, Any] = {}
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
-                paginas, ausentes = renderizar_paginas(**params, info_out=info_out)
+                paginas, ausentes = _resolve_lazy_export("renderizar_paginas")(
+                    **params, info_out=info_out
+                )
 
             pages_urls: list[str] = []
             try:
@@ -1096,7 +1145,7 @@ class HandwriteBridge(
         idioma: str = "pt",
     ) -> dict[str, Any]:
         try:
-            limpo = limpar_texto_ia(
+            limpo = _resolve_lazy_export("limpar_texto_ia")(
                 str(texto),
                 preservar_latex=bool(preservar_latex),
                 idioma=str(idioma or "pt"),
@@ -1188,7 +1237,7 @@ class HandwriteBridge(
                 state_to_save = state
 
             destino_str = reject_unc_path(destino_str, "Caminho de projeto")
-            saved_path = save_project(destino_str, state_to_save)
+            saved_path = _resolve_lazy_export("save_project")(destino_str, state_to_save)
             return _ok({"path": str(saved_path)})
         except Exception as exc:
             return _err(exc, {"path": None})
@@ -1216,7 +1265,7 @@ class HandwriteBridge(
                     raise ValueError("Informe o caminho do projeto .hwpy.")
 
             origem_str = reject_unc_path(origem_str, "Caminho de projeto")
-            state = load_project(origem_str)
+            state = _resolve_lazy_export("load_project")(origem_str)
             prepared_figures = self._prepare_session_figures(state.get("figures", []))
             pdf_doc_info = self._hydrate_pdf_document_from_project(state)
             with self._state_lock:
@@ -1274,7 +1323,7 @@ class HandwriteBridge(
             pdf_path = saida_dir / pdf_nome
             layout_path = saida_dir / layout_nome
             var_int = _validate_strict_int(variacoes, "variacoes")
-            layout = gerar_folha(
+            layout = _resolve_lazy_export("gerar_folha")(
                 pdf_path=pdf_path,
                 layout_path=layout_path,
                 variacoes=var_int,
@@ -1367,7 +1416,7 @@ class HandwriteBridge(
                     raise ValueError(
                         f"Arquivo de layout excede o limite de {max_mb} MB: {layout_file.name}"
                     )
-                validar_layout(layout_file)
+                _resolve_lazy_export("validar_layout")(layout_file)
 
             has_pdfs = any(src.suffix.lower() == ".pdf" for src in origens)
             with contextlib.ExitStack() as stack:
@@ -1397,20 +1446,22 @@ class HandwriteBridge(
                                     raise ValueError(
                                         f"O arquivo PDF '{src.name}' nao possui paginas."
                                     )
-                                if len(doc) > DOCUMENT_MAX_PAGES:
+                                if len(doc) > _resolve_lazy_export("DOCUMENT_MAX_PAGES"):
                                     raise ValueError(
-                                        f"O arquivo PDF '{src.name}' excede o limite de {DOCUMENT_MAX_PAGES} paginas."
+                                        f"O arquivo PDF '{src.name}' excede o limite de "
+                                        f"{_resolve_lazy_export('DOCUMENT_MAX_PAGES')} paginas."
                                     )
                                 for page_idx in range(len(doc)):
                                     page_counter += 1
-                                    if page_counter > DOCUMENT_MAX_PAGES:
+                                    if page_counter > _resolve_lazy_export("DOCUMENT_MAX_PAGES"):
                                         raise ValueError(
-                                            f"Total de paginas excede o limite de {DOCUMENT_MAX_PAGES}."
+                                            "Total de paginas excede o limite de "
+                                            f"{_resolve_lazy_export('DOCUMENT_MAX_PAGES')}."
                                         )
                                     page = doc[page_idx]
                                     try:
                                         page_w, page_h = page.get_size()
-                                        scale = calcular_escala_raster_pdf(
+                                        scale = _resolve_lazy_export("calcular_escala_raster_pdf")(
                                             page_w, page_h, 300
                                         )
                                         bitmap = page.render(
@@ -1421,9 +1472,9 @@ class HandwriteBridge(
                                         try:
                                             if (
                                                 bitmap.width * bitmap.height
-                                                > DOCUMENT_MAX_PIXELS
+                                                > _resolve_lazy_export("DOCUMENT_MAX_PIXELS")
                                                 or max(bitmap.width, bitmap.height)
-                                                > DOCUMENT_MAX_RASTER_DIM
+                                                > _resolve_lazy_export("DOCUMENT_MAX_RASTER_DIM")
                                             ):
                                                 raise ValueError(
                                                     f"Pagina {page_counter} de '{src.name}' excede os limites de rasterizacao."
@@ -1456,7 +1507,7 @@ class HandwriteBridge(
                     imagens_para_processar = list(origens)
 
                 if not auto_mode:
-                    metadados = extrair_glifos(
+                    metadados = _resolve_lazy_export("extrair_glifos")(
                         imagens=imagens_para_processar,
                         layout_path=layout_file,
                         saida_dir=pdir,
@@ -1482,8 +1533,10 @@ class HandwriteBridge(
                     omr: dict[str, Any] | None = None
                     oriented_bgr = None
                     try:
-                        img_bgr = _ler_imagem_bgr(img_path)
-                        orient_res = orientar_e_detectar_omr(img_bgr)
+                        img_bgr = _resolve_lazy_export("_ler_imagem_bgr")(img_path)
+                        orient_res = _resolve_lazy_export("orientar_e_detectar_omr")(
+                            img_bgr
+                        )
                         if orient_res is not None:
                             oriented_bgr, omr = orient_res
                     except Exception:
@@ -1535,7 +1588,9 @@ class HandwriteBridge(
                     )
 
                 sheet_type = str(detected[0]["sheet_type"])
-                layout_mem = build_layout_for_sheet_type(sheet_type)
+                layout_mem = _resolve_lazy_export("build_layout_for_sheet_type")(
+                    sheet_type
+                )
                 expected_pages = int(layout_mem["num_pages"])
                 page_indices = [int(d["page_index"]) for d in detected]
 
@@ -1566,7 +1621,7 @@ class HandwriteBridge(
                         key=lambda item: item[0],
                     )
                 ]
-                metadados = extrair_glifos(
+                metadados = _resolve_lazy_export("extrair_glifos")(
                     imagens=imagens_ordenadas,
                     layout_path=None,
                     saida_dir=pdir,

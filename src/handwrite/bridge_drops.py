@@ -25,7 +25,6 @@ from handwrite.bridge import (
     hashlib,
     is_unc_path,
     json,
-    load_project,
     shutil,
     tempfile,
     time,
@@ -268,7 +267,7 @@ class BridgeDropsMixin:
             with tempfile.TemporaryDirectory(prefix="handwrite_drop_proj_") as tmp_dir:
                 tmp_file = Path(tmp_dir) / safe_name
                 tmp_file.write_bytes(raw)
-                state = load_project(tmp_file)
+                state = _bridge.load_project(tmp_file)
 
             raw_profile = str(state.get("profile") or "").strip()
             prepared_figures = self._prepare_session_figures(state.get("figures", []))

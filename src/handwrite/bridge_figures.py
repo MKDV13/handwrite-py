@@ -7,8 +7,6 @@ from handwrite.bridge import (
     DROP_IMAGE_EXTS,
     DROP_MAX_FILE_BYTES,
     Image,
-    MAX_PROJECT_FIGURES,
-    MAX_PROJECT_FIGURES_TOTAL_BYTES,
     Path,
     _decode_dropped_base64,
     _err,
@@ -16,12 +14,11 @@ from handwrite.bridge import (
     _ok,
     _sanitize_dropped_filename,
     base64,
-    decode_figure_base64,
     io,
-    open_validated_figure_bytes,
     reject_unc_path,
-    validate_figure_id,
 )
+
+import handwrite.bridge as _bridge
 
 
 class BridgeFiguresMixin:
@@ -83,18 +80,18 @@ class BridgeFiguresMixin:
         has_explicit_id = figure_id is not None and str(figure_id).strip() != ""
         with self._state_lock:
             fig_id = (
-                validate_figure_id(figure_id)
+                _bridge.validate_figure_id(figure_id)
                 if has_explicit_id
                 else self._next_figure_id()
             )
             if (
                 fig_id not in self._figures
-                and len(self._figures) >= MAX_PROJECT_FIGURES
+                and len(self._figures) >= _bridge.MAX_PROJECT_FIGURES
             ):
                 raise ValueError(
-                    f"Limite maximo de {MAX_PROJECT_FIGURES} figuras por projeto atingido."
+                    f"Limite maximo de {_bridge.MAX_PROJECT_FIGURES} figuras por projeto atingido."
                 )
-        img, mime = open_validated_figure_bytes(
+        img, mime = _bridge.open_validated_figure_bytes(
             raw_bytes, max_bytes=DROP_MAX_FILE_BYTES
         )
         try:
@@ -125,10 +122,10 @@ class BridgeFiguresMixin:
                 entry["id"] = fig_id
             if (
                 fig_id not in self._figures
-                and len(self._figures) >= MAX_PROJECT_FIGURES
+                and len(self._figures) >= _bridge.MAX_PROJECT_FIGURES
             ):
                 raise ValueError(
-                    f"Limite maximo de {MAX_PROJECT_FIGURES} figuras por projeto atingido."
+                    f"Limite maximo de {_bridge.MAX_PROJECT_FIGURES} figuras por projeto atingido."
                 )
             self._figures[fig_id] = entry
             return self._figure_meta(entry), [
@@ -142,16 +139,20 @@ class BridgeFiguresMixin:
             for entry in raw_figures:
                 if not isinstance(entry, dict):
                     continue
-                fig_id = validate_figure_id(str(entry.get("id") or ""))
+                fig_id = _bridge.validate_figure_id(str(entry.get("id") or ""))
                 b64 = str(entry.get("data_b64") or entry.get("content_b64") or "")
-                raw_bytes = decode_figure_base64(b64, max_bytes=DROP_MAX_FILE_BYTES)
+                raw_bytes = _bridge.decode_figure_base64(
+                    b64, max_bytes=DROP_MAX_FILE_BYTES
+                )
                 total_bytes += len(raw_bytes)
-                if total_bytes > MAX_PROJECT_FIGURES_TOTAL_BYTES:
-                    max_mb = max(1, MAX_PROJECT_FIGURES_TOTAL_BYTES // (1024 * 1024))
+                if total_bytes > _bridge.MAX_PROJECT_FIGURES_TOTAL_BYTES:
+                    max_mb = max(
+                        1, _bridge.MAX_PROJECT_FIGURES_TOTAL_BYTES // (1024 * 1024)
+                    )
                     raise ValueError(
                         f"Tamanho total das figuras embutidas excede o limite de {max_mb} MB."
                     )
-                img, mime = open_validated_figure_bytes(
+                img, mime = _bridge.open_validated_figure_bytes(
                     raw_bytes, max_bytes=DROP_MAX_FILE_BYTES
                 )
                 try:
@@ -185,7 +186,7 @@ class BridgeFiguresMixin:
             return merged
         if isinstance(raw, dict):
             for raw_id, value in raw.items():
-                safe_id = validate_figure_id(str(raw_id))
+                safe_id = _bridge.validate_figure_id(str(raw_id))
                 if isinstance(value, dict) and not (
                     value.get("data_b64") or value.get("content_b64")
                 ):
@@ -195,7 +196,7 @@ class BridgeFiguresMixin:
             for entry in raw:
                 if not isinstance(entry, dict):
                     continue
-                safe_id = validate_figure_id(str(entry.get("id") or ""))
+                safe_id = _bridge.validate_figure_id(str(entry.get("id") or ""))
                 if not (entry.get("data_b64") or entry.get("content_b64")):
                     continue
                 merged[safe_id] = entry
@@ -312,7 +313,7 @@ class BridgeFiguresMixin:
     def remove_figure(self, figure_id: str) -> dict[str, Any]:
         """Remove uma figura anexada pelo seu ID seguro."""
         try:
-            safe_id = validate_figure_id(figure_id)
+            safe_id = _bridge.validate_figure_id(figure_id)
             with self._state_lock:
                 removed = self._figures.pop(safe_id, None) is not None
                 figs_meta = [

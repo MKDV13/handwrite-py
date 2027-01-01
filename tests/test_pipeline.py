@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+import unicodedata
 from pathlib import Path
 
 import cv2
@@ -376,6 +377,121 @@ def test_limpar_texto_ia() -> None:
         "Fórmula: (sen(x) . v x R)\n"
         "Vetor A com espaços."
     )
+
+
+def _criar_perfil_glifos_simples(glifos_dir: Path, caracteres: set[str]) -> None:
+    glifos_dir.mkdir(parents=True, exist_ok=True)
+    meta_glifos: dict[str, list[dict]] = {}
+    for ch in caracteres:
+        arr = np.zeros((90, 70, 4), dtype=np.uint8)
+        arr[20:70, 18:52, 3] = 255
+        fname = f"U+{ord(ch):04X}_0.png"
+        Image.fromarray(arr, mode="RGBA").save(glifos_dir / fname)
+        meta_glifos[ch] = [
+            {
+                "variacao": 0,
+                "unicode": f"U+{ord(ch):04X}",
+                "arquivo": fname,
+                "largura": 70,
+                "altura": 90,
+                "baseline_offset": 70,
+            }
+        ]
+    (glifos_dir / "metadados.json").write_text(
+        json.dumps(
+            {
+                "canonical_size_px": [2480, 3508],
+                "cell_height_px": 195.0,
+                "glifos": meta_glifos,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_limpar_texto_ia_normaliza_unicode_e_espacos() -> None:
+    composto = "Café coração ação éêíóôõúç"
+    normalizado = limpar_texto_ia(unicodedata.normalize("NFD", composto))
+    assert unicodedata.is_normalized("NFC", normalizado)
+    assert normalizado == composto
+
+    com_invisiveis = "Oi\u200b\u200c\u200d\ufeff\u00a0fim"
+    assert limpar_texto_ia(com_invisiveis) == "Oi fim"
+
+
+def test_renderizar_normaliza_unicode_e_descarta_largura_zero(
+    tmp_path: Path,
+) -> None:
+    texto = "Café coração ação"
+    glifos_dir = tmp_path / "glifos_unicode"
+    _criar_perfil_glifos_simples(glifos_dir, set(texto) - {" "})
+
+    _, ausentes = renderizar_paginas(
+        texto=unicodedata.normalize("NFD", texto),
+        glifos_dir=glifos_dir,
+        escala=0.5,
+        seed=42,
+        latex=False,
+        ritmo_humano=False,
+    )
+    assert ausentes == []
+    assert not any(unicodedata.combining(ch) for ch in ausentes)
+
+    texto_invisiveis = "Oi\u200b\u200c\u200d\ufeff\u00a0fim"
+    glifos_basicos = tmp_path / "glifos_espacos"
+    _criar_perfil_glifos_simples(glifos_basicos, set("Oifm"))
+    paginas_normalizadas, ausentes = renderizar_paginas(
+        texto=texto_invisiveis,
+        glifos_dir=glifos_basicos,
+        escala=0.5,
+        seed=42,
+        latex=False,
+        ritmo_humano=False,
+    )
+    paginas_referencia, ausentes_referencia = renderizar_paginas(
+        texto="Oi fim",
+        glifos_dir=glifos_basicos,
+        escala=0.5,
+        seed=42,
+        latex=False,
+        ritmo_humano=False,
+    )
+    assert ausentes == ausentes_referencia == []
+    assert np.array_equal(
+        np.array(paginas_normalizadas[0]), np.array(paginas_referencia[0])
+    )
+
+
+def test_renderizar_fallback_pontuacao_tipografica(tmp_path: Path) -> None:
+    texto = "“Aspas” ‘simples’ — travessão – meia-risca …"
+    glifos_dir = tmp_path / "glifos_pontuacao"
+    caracteres = (
+        set(texto) - {" ", "“", "”", "‘", "’", "—", "–", "…"}
+    ) | {'"', "'", "-", "."}
+    _criar_perfil_glifos_simples(glifos_dir, caracteres)
+
+    _, ausentes = renderizar_paginas(
+        texto=texto,
+        glifos_dir=glifos_dir,
+        escala=0.5,
+        seed=42,
+        latex=False,
+        ritmo_humano=False,
+    )
+    assert ausentes == []
+
+    glifos_aspa_tipografica = tmp_path / "glifos_aspa_tipografica"
+    _criar_perfil_glifos_simples(glifos_aspa_tipografica, {"“", "O", "i"})
+    _, ausentes = renderizar_paginas(
+        texto="“Oi",
+        glifos_dir=glifos_aspa_tipografica,
+        escala=0.5,
+        seed=42,
+        latex=False,
+        ritmo_humano=False,
+    )
+    assert ausentes == []
 
 
 def test_gerar_folha_matematica(tmp_path: Path) -> None:

@@ -7,6 +7,7 @@ import binascii
 import json
 import math
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -549,6 +550,9 @@ def limpar_texto_ia(
     idioma: str = "pt",
 ) -> str:
     """Higieniza formatacao Markdown, comandos LaTeX (opcional) e caracteres raros."""
+    texto = unicodedata.normalize("NFC", texto)
+    texto = texto.replace("\u00a0", " ")
+    texto = texto.translate(str.maketrans("", "", "\u200b\u200c\u200d\ufeff"))
     texto = texto.replace("\r\n", "\n").replace("\r", "\n")
 
     # Remove delimitadores de blocos de codigo Markdown (``` e ```lang)

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import unicodedata
+from dataclasses import replace
+
 from handwrite.renderer import (
     math,
     AlignedToken,
@@ -37,6 +40,30 @@ from handwrite.renderer import (
     statistics,
     tokenizar_latex_paragrafo,
 )
+
+_CARACTERES_LARGURA_ZERO = str.maketrans("", "", "\u200b\u200c\u200d\ufeff")
+_FALLBACKS_PONTUACAO = {
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u2013": "-",
+    "\u2014": "-",
+}
+
+
+def _normalizar_segmentos_unicode(
+    segmentos: list[tuple[str, str]],
+) -> list[tuple[str, str]]:
+    return [
+        (
+            unicodedata.normalize("NFC", texto)
+            .replace("\u00a0", " ")
+            .translate(_CARACTERES_LARGURA_ZERO),
+            cor,
+        )
+        for texto, cor in segmentos
+    ]
 
 
 def _tokenizar_styled_chars(
@@ -165,6 +192,7 @@ def _preparar_blocos_documento(
         brutos = texto
     else:
         brutos = [(texto, cor_padrao)]
+    brutos = _normalizar_segmentos_unicode(brutos)
 
     cores_cache: dict[str, tuple[int, int, int]] = {}
     raw_stream: list[tuple[str, tuple[int, int, int]]] = []
@@ -494,6 +522,7 @@ def _normalizar_segmentos_em_paragrafos(
         brutos = texto
     else:
         brutos = [(texto, cor_padrao)]
+    brutos = _normalizar_segmentos_unicode(brutos)
 
     cores_cache: dict[str, tuple[int, int, int]] = {}
     paragrafos: list[list[tuple[str, tuple[int, int, int]]]] = [[]]
@@ -862,6 +891,7 @@ def _normalizar_segmentos_em_blocos(
         brutos = texto
     else:
         brutos = [(texto, cor_padrao)]
+    brutos = _normalizar_segmentos_unicode(brutos)
 
     cores_cache: dict[str, tuple[int, int, int]] = {}
     stream: list[tuple[str, tuple[int, int, int]]] = []
@@ -916,7 +946,81 @@ def _resolver_char_token(
         return token.char
     if token.fallback_char is not None and token.fallback_char in cache:
         return token.fallback_char
+    fallback_pontuacao = _FALLBACKS_PONTUACAO.get(token.char)
+    if fallback_pontuacao is not None and fallback_pontuacao in cache:
+        return fallback_pontuacao
     return token.char
+
+
+def _expandir_fallbacks_pontuacao(
+    itens: tuple[RenderItem, ...] | list[RenderItem],
+    cache: dict[str, list[tuple[dict[str, Any], Image.Image]]],
+) -> list[RenderItem]:
+    """Expande reticencias em tres pontos quando esse glifo nao esta disponivel."""
+    expandidos: list[RenderItem] = []
+    for item in itens:
+        if isinstance(item, RenderToken):
+            if item.char == "\u2026" and item.char not in cache and "." in cache:
+                expandidos.extend(replace(item, char=".") for _ in range(3))
+            else:
+                expandidos.append(item)
+        elif isinstance(item, FractionToken):
+            expandidos.append(
+                replace(
+                    item,
+                    numerador=tuple(
+                        _expandir_fallbacks_pontuacao(item.numerador, cache)
+                    ),
+                    denominador=tuple(
+                        _expandir_fallbacks_pontuacao(item.denominador, cache)
+                    ),
+                )
+            )
+        elif isinstance(item, TallOpToken):
+            expandidos.append(
+                replace(
+                    item,
+                    sub=tuple(_expandir_fallbacks_pontuacao(item.sub, cache)),
+                    sup=tuple(_expandir_fallbacks_pontuacao(item.sup, cache)),
+                )
+            )
+        elif isinstance(item, SqrtToken):
+            expandidos.append(
+                replace(
+                    item,
+                    conteudo=tuple(
+                        _expandir_fallbacks_pontuacao(item.conteudo, cache)
+                    ),
+                    indice=tuple(
+                        _expandir_fallbacks_pontuacao(item.indice, cache)
+                    ),
+                )
+            )
+        elif isinstance(item, (MatrixToken, CasesToken, AlignedToken)):
+            expandidos.append(
+                replace(
+                    item,
+                    linhas=tuple(
+                        tuple(
+                            tuple(_expandir_fallbacks_pontuacao(cell, cache))
+                            for cell in row
+                        )
+                        for row in item.linhas
+                    ),
+                )
+            )
+        elif isinstance(item, BoxedToken):
+            expandidos.append(
+                replace(
+                    item,
+                    conteudo=tuple(
+                        _expandir_fallbacks_pontuacao(item.conteudo, cache)
+                    ),
+                )
+            )
+        else:
+            expandidos.append(item)
+    return expandidos
 
 
 def _estimar_largura_token(
@@ -1110,6 +1214,7 @@ def _quebrar_paragrafo_tokens(
     line_index_offset: int = 0,
 ) -> list[list[RenderItem]]:
     """Quebra um paragrafo de RenderItems em linhas preservando cor, modo e blocos."""
+    paragrafo = _expandir_fallbacks_pontuacao(paragrafo, cache)
     if not paragrafo:
         return [[]]
 

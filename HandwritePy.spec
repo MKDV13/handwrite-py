@@ -64,7 +64,7 @@ version_file = (
     else None
 )
 
-datas = [('ui', 'ui'), ('assets/demo_profile', 'assets/demo_profile'), ('assets/icon.ico', 'assets')]
+datas = [('ui', 'ui'), ('assets/demo_profile', 'assets/demo_profile'), ('assets/demo_classic_profile', 'assets/demo_classic_profile'), ('assets/icon.ico', 'assets')]
 binaries = []
 hiddenimports = ['pypdf', 'cv2', 'bottle', 'handwrite.bridge']
 # A2-07: handwrite.* modules are loaded lazily via importlib (strings), so

@@ -45,6 +45,7 @@ from handwrite.errors import (
 from handwrite.profiles import (
     _WINDOWS_RESERVED_NAMES,
     _is_readonly_profile,
+    _resolve_demo_classic_dir,  # noqa: F401
     _resolve_demo_dir,  # noqa: F401
     _resolve_package_root,
     _validate_finite_float,
@@ -227,7 +228,7 @@ PREVIEW_MAX_WIDTH_PX = 1100
 PDF_REGIONS_PREVIEW_MAX_WIDTH_PX = 1600
 PREVIEW_JPEG_QUALITY = 92
 PREVIEW_CONTINUOUS_DPI = 135
-PREVIEW_CONTINUOUS_JPEG_QUALITY = 86
+PREVIEW_CONTINUOUS_JPEG_QUALITY = 78
 PDF_REGIONS_PREVIEW_MIN_DPI = 120
 PDF_REGIONS_PREVIEW_MAX_DPI = 150
 PREVIEW_DEFAULT_MAX_PAGES = 10

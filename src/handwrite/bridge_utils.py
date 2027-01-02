@@ -23,6 +23,7 @@ from handwrite.bridge import (
     _normalize_ui_language,
     _normalize_ui_theme,
     _ok,
+    _resolve_demo_classic_dir,
     _resolve_demo_dir,
     _resolve_package_root,
     atomic_write_json,
@@ -485,6 +486,15 @@ class BridgeUtilsMixin:
             return cand_res
         return None
 
+    def _demo_classic_dir_override(self) -> Path | None:
+        cand_base = self._base_dir / "assets" / "demo_classic_profile"
+        if (cand_base / "metadados.json").is_file():
+            return cand_base
+        cand_res = self._resource_dir / "assets" / "demo_classic_profile"
+        if (cand_res / "metadados.json").is_file():
+            return cand_res
+        return None
+
     def _resolve_icon_ico(self) -> Path | None:
         for root in (self._base_dir, self._resource_dir):
             cand = root / "assets" / "icon.ico"
@@ -497,10 +507,11 @@ class BridgeUtilsMixin:
             self._base_dir,
             demo_dir=self._demo_dir_override(),
             include_builtin_demo=True,
+            demo_classic_dir=self._demo_classic_dir_override(),
         )
 
     def _is_authorized_profile_dir(self, candidate: Path) -> bool:
-        """Garante que o diretorio de perfil esta contido em perfis/, glifos/ ou demo_profile."""
+        """Garante que o diretorio de perfil esta contido em perfis/, glifos/, demo_profile ou demo_classic_profile."""
         try:
             resolved = candidate.resolve()
         except OSError:
@@ -511,18 +522,23 @@ class BridgeUtilsMixin:
         glifos_root = (self._base_dir / "glifos").resolve()
         if resolved == glifos_root and resolved.is_relative_to(glifos_root):
             return True
-        demo_dir = _resolve_demo_dir(self._base_dir, self._demo_dir_override())
-        if demo_dir is not None:
-            try:
-                demo_root = demo_dir.resolve()
-            except OSError:
-                demo_root = None
-            if (
-                demo_root is not None
-                and resolved == demo_root
-                and resolved.is_relative_to(demo_root)
-            ):
-                return True
+        for builtin_dir in (
+            _resolve_demo_dir(self._base_dir, self._demo_dir_override()),
+            _resolve_demo_classic_dir(
+                self._base_dir, self._demo_classic_dir_override()
+            ),
+        ):
+            if builtin_dir is not None:
+                try:
+                    builtin_root = builtin_dir.resolve()
+                except OSError:
+                    builtin_root = None
+                if (
+                    builtin_root is not None
+                    and resolved == builtin_root
+                    and resolved.is_relative_to(builtin_root)
+                ):
+                    return True
         return False
 
     def _match_available_profile(self, ref: str | Path | None) -> dict[str, Any] | None:
@@ -572,6 +588,10 @@ class BridgeUtilsMixin:
             for item in disponiveis:
                 if item["id"].casefold() == "demo":
                     return item
+        elif folder_name == "demo_classic_profile":
+            for item in disponiveis:
+                if item["id"].casefold() == "demo_classic":
+                    return item
         elif folder_name == "glifos":
             for item in disponiveis:
                 if item["id"].casefold() == "legacy_glifos":
@@ -594,6 +614,8 @@ class BridgeUtilsMixin:
         folder_name = Path(raw.replace("\\", "/")).name.casefold()
         if folder_name == "demo_profile":
             return "demo"
+        if folder_name == "demo_classic_profile":
+            return "demo_classic"
         if folder_name == "glifos":
             return "legacy_glifos"
         return raw
@@ -623,6 +645,12 @@ class BridgeUtilsMixin:
 
         has_sep_or_parent = "/" in ref or "\\" in ref or ".." in cand.parts
         if has_sep_or_parent:
+            if ".." not in cand.parts:
+                norm_rel = ref.replace("\\", "/").removeprefix("./").rstrip("/").lower()
+                if norm_rel == "assets/demo_profile":
+                    return self._resolve_profile_dir("demo")
+                if norm_rel == "assets/demo_classic_profile":
+                    return self._resolve_profile_dir("demo_classic")
             for rel_cand in (
                 self._base_dir / cand,
                 self._base_dir / "perfis" / cand,

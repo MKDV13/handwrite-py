@@ -1652,11 +1652,9 @@ async function initApp() {
         ? t("progress.cancelling")
         : t("progress.cancelBtn");
     }
-    inspector.setProfiles(state.profiles, state.activeProfile);
+    syncProfileSelectors();
     inspector.refreshLabels();
-    sheets.setProfiles(state.profiles, state.activeProfile);
     sheets.refreshLabels();
-    digitalCapture.setProfiles(state.profiles, state.activeProfile);
     digitalCapture.refreshLabels();
     updateVersionUI();
     updateDropOverlayHint();
@@ -2157,9 +2155,19 @@ async function initApp() {
     },
   });
 
+  function getLocalizedProfiles() {
+    return state.profiles.map((p) => {
+      if (p?.id === "demo_classic") {
+        return { ...p, nome: t("profiles.demoClassicName") };
+      }
+      return p;
+    });
+  }
+
   function syncProfileSelectors() {
+    const localizedProfiles = getLocalizedProfiles();
     topbarProfileSelect.replaceChildren();
-    for (const p of state.profiles) {
+    for (const p of localizedProfiles) {
       const opt = document.createElement("option");
       opt.value = p.caminho;
       opt.textContent = p.nome;
@@ -2168,9 +2176,9 @@ async function initApp() {
     if (state.activeProfile) {
       topbarProfileSelect.value = state.activeProfile;
     }
-    inspector.setProfiles(state.profiles, state.activeProfile);
-    sheets.setProfiles(state.profiles, state.activeProfile);
-    digitalCapture.setProfiles(state.profiles, state.activeProfile);
+    inspector.setProfiles(localizedProfiles, state.activeProfile);
+    sheets.setProfiles(localizedProfiles, state.activeProfile);
+    digitalCapture.setProfiles(localizedProfiles, state.activeProfile);
   }
 
   function findProfileByRef(ref) {
@@ -2194,6 +2202,9 @@ async function initApp() {
     if (!folderName) return null;
     if (folderName === "demo_profile") {
       return state.profiles.find((p) => p.id.toLowerCase() === "demo") || null;
+    }
+    if (folderName === "demo_classic_profile") {
+      return state.profiles.find((p) => p.id.toLowerCase() === "demo_classic") || null;
     }
     if (folderName === "glifos") {
       return state.profiles.find((p) => p.id.toLowerCase() === "legacy_glifos") || null;

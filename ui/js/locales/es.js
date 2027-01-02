@@ -141,6 +141,7 @@ export default {
 
     "profiles.selectLabel": "Perfil activo:",
     "profiles.readonly": "Solo lectura",
+    "profiles.demoClassicName": "Demo (Clásica)",
     "profiles.newProfile": "+ Nuevo Perfil",
     "profiles.covText": "Texto PT-BR",
     "profiles.covEn": "Inglés (EN)",

@@ -29,7 +29,7 @@ _WINDOWS_RESERVED_NAMES = frozenset(
         *(f"LPT{i}" for i in range(1, 10)),
     }
 )
-_RESERVED_PROFILE_IDS: frozenset[str] = frozenset({"demo", "legacy_glifos"})
+_RESERVED_PROFILE_IDS: frozenset[str] = frozenset({"demo", "demo_classic", "legacy_glifos"})
 
 DIGITAL_GLYPH_MAX_SRC_DIM = 4096
 DIGITAL_GLYPH_MAX_OUT_DIM = 2048
@@ -367,6 +367,17 @@ def _builtin_demo_candidates(base_dir: Path) -> list[Path]:
     return candidatos
 
 
+def _builtin_demo_classic_candidates(base_dir: Path) -> list[Path]:
+    """Retorna caminhos candidatos para o perfil Demo (Classica) embutido."""
+    repo_root = _resolve_package_root()
+    meipass = getattr(sys, "_MEIPASS", None)
+    candidatos = [base_dir / "assets" / "demo_classic_profile"]
+    if meipass:
+        candidatos.append(Path(meipass).resolve() / "assets" / "demo_classic_profile")
+    candidatos.append(repo_root / "assets" / "demo_classic_profile")
+    return candidatos
+
+
 def _resolve_demo_dir(
     base_dir: Path,
     demo_dir: Path | None = None,
@@ -375,6 +386,19 @@ def _resolve_demo_dir(
     if demo_dir is not None:
         return demo_dir if (demo_dir / "metadados.json").is_file() else None
     for cand in _builtin_demo_candidates(base_dir):
+        if (cand / "metadados.json").is_file():
+            return cand
+    return None
+
+
+def _resolve_demo_classic_dir(
+    base_dir: Path,
+    demo_classic_dir: Path | None = None,
+) -> Path | None:
+    """Localiza o diretorio do perfil Demo (Classica), se existir."""
+    if demo_classic_dir is not None:
+        return demo_classic_dir if (demo_classic_dir / "metadados.json").is_file() else None
+    for cand in _builtin_demo_classic_candidates(base_dir):
         if (cand / "metadados.json").is_file():
             return cand
     return None
@@ -391,9 +415,14 @@ def _is_readonly_profile(
     for cand in _builtin_demo_candidates(resolved.parent.parent):
         if cand.exists() and cand.resolve() == resolved:
             return True
-    repo_demo = _resolve_package_root() / "assets" / "demo_profile"
-    if repo_demo.exists() and repo_demo.resolve() == resolved:
-        return True
+    for cand in _builtin_demo_classic_candidates(resolved.parent.parent):
+        if cand.exists() and cand.resolve() == resolved:
+            return True
+    repo_root = _resolve_package_root()
+    for rel in ("demo_profile", "demo_classic_profile"):
+        repo_demo = repo_root / "assets" / rel
+        if repo_demo.exists() and repo_demo.resolve() == resolved:
+            return True
     return False
 
 
@@ -464,6 +493,7 @@ def list_profiles(
     *,
     demo_dir: str | Path | None = None,
     include_builtin_demo: bool = True,
+    demo_classic_dir: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     """Lista perfis em perfis/, pasta legada glifos/ e perfil Demo embutido."""
     root = Path(base_dir)
@@ -531,6 +561,30 @@ def list_profiles(
                     )
                 )
                 vistos.add(resolved_demo.resolve())
+            except (OSError, ValueError):
+                pass
+
+    # 4. Perfil Demo (Classica) embutido somente-leitura
+    explicit_demo_classic = (
+        Path(demo_classic_dir) if demo_classic_dir is not None else None
+    )
+    if include_builtin_demo or explicit_demo_classic is not None:
+        resolved_demo_classic = _resolve_demo_classic_dir(root, explicit_demo_classic)
+        if (
+            resolved_demo_classic is not None
+            and resolved_demo_classic.resolve() not in vistos
+        ):
+            try:
+                perfis.append(
+                    _summarize_profile(
+                        resolved_demo_classic,
+                        nome_override="Demo (Clássica)",
+                        readonly=True,
+                        profile_id="demo_classic",
+                        source="demo_classic",
+                    )
+                )
+                vistos.add(resolved_demo_classic.resolve())
             except (OSError, ValueError):
                 pass
 

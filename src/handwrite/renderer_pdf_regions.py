@@ -2167,7 +2167,7 @@ def _calcular_escala_auto_ajuste_com_glifos(
     preloaded: Any,
     *,
     cor_hex: str = "#141414",
-    espacamento: float = 0.85,
+    espacamento: float = 1.0,
     ritmo_humano: bool = False,
     micro_variacao: float = 0.5,
     usar_latex: bool = True,
@@ -2228,13 +2228,20 @@ def _calcular_escala_auto_ajuste_com_glifos(
                 pg.close()
         return not bool(box_meta.get("overflow", False))
 
+    def _finalizar(cand_scale: float) -> tuple[float, bool]:
+        final_scale = cand_scale
+        while True:
+            if _cabe(final_scale):
+                return final_scale, True
+            if final_scale <= lo_bound:
+                return final_scale, False
+            final_scale = max(lo_bound, round(final_scale - 0.01, 2))
+
     if not _cabe(lo_bound):
         return (_truncar_escala_2casas(lo_bound, lo_bound, hi_bound), False)
     if _cabe(hi_bound):
         final_hi = _truncar_escala_2casas(hi_bound, lo_bound, hi_bound)
-        while final_hi > lo_bound and not _cabe(final_hi):
-            final_hi = max(lo_bound, round(final_hi - 0.01, 2))
-        return (final_hi, True)
+        return _finalizar(final_hi)
 
     lo = lo_bound
     hi = hi_bound
@@ -2248,9 +2255,7 @@ def _calcular_escala_auto_ajuste_com_glifos(
             hi = mid
 
     final_scale = _truncar_escala_2casas(best, lo_bound, hi_bound)
-    while final_scale > lo_bound and not _cabe(final_scale):
-        final_scale = max(lo_bound, round(final_scale - 0.01, 2))
-    return (final_scale, True)
+    return _finalizar(final_scale)
 
 
 def calcular_escala_auto_ajuste(
@@ -2260,7 +2265,7 @@ def calcular_escala_auto_ajuste(
     dir_glifos: str | Path,
     *,
     cor_hex: str = "#141414",
-    espacamento: float = 0.85,
+    espacamento: float = 1.0,
     ritmo_humano: bool = False,
     micro_variacao: float = 0.5,
     usar_latex: bool = True,
@@ -2306,7 +2311,7 @@ def calcular_escalas_auto_ajuste_lote(
     dir_glifos: str | Path,
     *,
     cor_hex: str = "#141414",
-    espacamento: float = 0.85,
+    espacamento: float = 1.0,
     ritmo_humano: bool = False,
     micro_variacao: float = 0.5,
     usar_latex: bool = True,

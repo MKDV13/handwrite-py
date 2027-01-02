@@ -240,9 +240,6 @@ class BridgePdfRegionsMixin:
         self, state: dict[str, Any]
     ) -> dict[str, Any] | None:
         with self._pdf_doc_mutation_lock:
-            if state.get("mode") != "pdf_regions":
-                self._reset_pdf_region_session(clear_temp_batches=True)
-                return None
             doc_meta = state.get("pdf_document")
             if not isinstance(doc_meta, dict):
                 self._reset_pdf_region_session(clear_temp_batches=True)
@@ -384,9 +381,11 @@ class BridgePdfRegionsMixin:
                     "Documentos PDF (*.pdf)",
                     "Imagens (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff)",
                 ),
-                directory=str(self._base_dir),
+                directory=self._get_dialog_dir("last_pdf_dir", self._base_dir),
             )
             path = _extract_single_path(escolhido)
+            if path:
+                self._remember_dialog_dir("last_pdf_dir", path)
             return _ok({"path": path, "cancelled": path is None})
         except Exception as exc:
             return _err(exc, {"path": None})
@@ -423,6 +422,10 @@ class BridgePdfRegionsMixin:
 
             origem_str = reject_unc_path(origem_str, "Caminho do documento")
             doc_path = Path(origem_str).resolve()
+            with self._state_lock:
+                drop_tmp = self._drop_temp_dir.resolve() if self._drop_temp_dir else None
+            if drop_tmp is None or (doc_path != drop_tmp and drop_tmp not in doc_path.parents):
+                self._remember_dialog_dir("last_pdf_dir", doc_path)
             with self._pdf_doc_mutation_lock:
                 return self._load_pdf_regions_document_internal(
                     doc_path, allow_auto_embed=True
@@ -605,7 +608,7 @@ class BridgePdfRegionsMixin:
                     "Documentos PDF (*.pdf)",
                     "Imagens (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff)",
                 ),
-                directory=str(self._base_dir),
+                directory=self._get_dialog_dir("last_pdf_dir", self._base_dir),
             )
             if escolhido is None:
                 paths: list[str] = []
@@ -614,6 +617,8 @@ class BridgePdfRegionsMixin:
             else:
                 text = str(escolhido).strip()
                 paths = [text] if text else []
+            if paths:
+                self._remember_dialog_dir("last_pdf_dir", paths[0])
             return _ok({"files": paths, "cancelled": len(paths) == 0})
         except Exception as exc:
             return _err(exc, {"files": []})
@@ -1314,7 +1319,9 @@ class BridgePdfRegionsMixin:
                         "save",
                         file_types=("Documentos PDF (*.pdf)",),
                         save_filename="lista_preenchida.pdf",
-                        directory=str(self._base_dir / "saida"),
+                        directory=self._get_dialog_dir(
+                            "last_export_dir", self._base_dir / "saida"
+                        ),
                     )
                     destino_str = _extract_single_path(escolhido)
                     if not destino_str:
@@ -1415,6 +1422,7 @@ class BridgePdfRegionsMixin:
                                 }
             with self._state_lock:
                 self._session_output_dirs.add(Path(res["pdf"]).resolve().parent)
+            self._remember_dialog_dir("last_export_dir", res["pdf"])
 
             out_payload: dict[str, Any] = {
                 "pdf": str(res["pdf"]),
@@ -1461,7 +1469,9 @@ class BridgePdfRegionsMixin:
                         "save",
                         file_types=("Documentos PDF (*.pdf)",),
                         save_filename="documento.pdf",
-                        directory=str(self._base_dir / "saida"),
+                        directory=self._get_dialog_dir(
+                            "last_export_dir", self._base_dir / "saida"
+                        ),
                     )
                     destino_str = _extract_single_path(escolhido)
                     if not destino_str:
@@ -1566,6 +1576,7 @@ class BridgePdfRegionsMixin:
                             }
             with self._state_lock:
                 self._session_output_dirs.add(Path(res["pdf"]).resolve().parent)
+            self._remember_dialog_dir("last_export_dir", res["pdf"])
 
             out_payload: dict[str, Any] = {
                 "pdf": str(res["pdf"]),
@@ -1676,9 +1687,13 @@ class BridgePdfRegionsMixin:
         try:
             escolhido = self._open_file_dialog(
                 "folder",
-                directory=str(self._base_dir / "saida"),
+                directory=self._get_dialog_dir(
+                    "last_export_dir", self._base_dir / "saida"
+                ),
             )
             path = _extract_single_path(escolhido)
+            if path:
+                self._remember_dialog_dir("last_export_dir", path)
             return _ok({"path": path, "cancelled": path is None})
         except Exception as exc:
             return _err(exc, {"path": None})
@@ -1690,9 +1705,13 @@ class BridgePdfRegionsMixin:
                 "save",
                 file_types=("Comic Book ZIP (*.cbz)",),
                 save_filename=str(default_name or "quadrinho.cbz"),
-                directory=str(self._base_dir / "saida"),
+                directory=self._get_dialog_dir(
+                    "last_export_dir", self._base_dir / "saida"
+                ),
             )
             path = _extract_single_path(escolhido)
+            if path:
+                self._remember_dialog_dir("last_export_dir", path)
             return _ok({"path": path, "cancelled": path is None})
         except Exception as exc:
             return _err(exc, {"path": None})
@@ -1930,6 +1949,7 @@ class BridgePdfRegionsMixin:
 
             with self._state_lock:
                 self._session_output_dirs.add(dest_dir.resolve())
+            self._remember_dialog_dir("last_export_dir", dest_dir)
             return _ok(
                 {
                     "dir": str(dest_dir),
@@ -2073,6 +2093,7 @@ class BridgePdfRegionsMixin:
 
             with self._state_lock:
                 self._session_output_dirs.add(dest_dir.resolve())
+            self._remember_dialog_dir("last_export_dir", dest_dir)
             return _ok(
                 {
                     "folder": str(dest_dir),
@@ -2169,6 +2190,7 @@ class BridgePdfRegionsMixin:
             )
             with self._state_lock:
                 self._session_output_dirs.add(saved_cbz.resolve().parent)
+            self._remember_dialog_dir("last_export_dir", saved_cbz)
             return _ok(
                 {
                     "cbz": str(saved_cbz),

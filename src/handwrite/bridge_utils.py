@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import math
+import re
+import threading
+import time
+
 from handwrite.bridge import (
     Any,
     OPEN_IN_OS_SAFE_EXTS,
@@ -34,6 +39,434 @@ from handwrite.bridge import (
 )
 
 import handwrite.bridge as _bridge
+
+MAX_RECENT_PROJECTS = 5
+MAX_GLOBAL_PRESETS_PER_SCOPE = 50
+_PREF_WRITE_MODES: tuple[str, ...] = ("continuous", "pdf_regions")
+_PREF_EXPORT_QUALITIES: tuple[str, ...] = (
+    "lossless",
+    "print_600",
+    "standard_300",
+    "web",
+)
+_PREF_PEN_INSTRUMENTS: tuple[str, ...] = (
+    "ballpoint",
+    "pencil",
+    "fountain",
+    "gel",
+    "marker",
+)
+_PREF_FOLD_MODES: tuple[str, ...] = ("none", "single_fold", "trifold")
+_PREF_FINISH_MODES: tuple[str, ...] = ("clean", "flat_scanner", "desk_photo")
+_PREF_PAPER_STYLES: tuple[str, ...] = (
+    "ruled",
+    "blank",
+    "grid_5mm",
+    "dot_grid_5mm",
+    "millimeter",
+    "binder_holes",
+    "parchment_aged",
+    "kraft_vintage",
+)
+_PREF_PAGE_SIZES: tuple[str, ...] = (
+    "original",
+    "a4",
+    "a5",
+    "b5",
+    "comic_us",
+    "square_21",
+    "a3",
+    "letter",
+    "legal",
+    "custom",
+)
+_PREF_REGION_ALIGNS: tuple[str, ...] = ("left", "center", "right")
+_PREF_REGION_VALIGNS: tuple[str, ...] = ("top", "middle", "bottom")
+_PREF_REGION_BG_FILLS: tuple[str, ...] = ("transparent", "white")
+_PREF_REGION_BG_SHAPES: tuple[str, ...] = ("rect", "rounded", "ellipse")
+_PREF_HEX_RE = re.compile(r"^#?(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$")
+_PREF_DIR_KEYS: frozenset[str] = frozenset(
+    {"last_open_dir", "last_export_dir", "last_pdf_dir"}
+)
+
+CLOSE_CONFIRM_STRINGS: dict[str, dict[str, str]] = {
+    "pt-BR": {
+        "title": "Alterações não salvas — HandwritePy",
+        "message": (
+            "Há alterações não salvas no projeto atual.\n\n"
+            "• Sim: Salvar e sair\n"
+            "• Não: Descartar alterações e sair\n"
+            "• Cancelar: Voltar ao editor"
+        ),
+    },
+    "en": {
+        "title": "Unsaved changes — HandwritePy",
+        "message": (
+            "There are unsaved changes in the current project.\n\n"
+            "• Yes: Save and exit\n"
+            "• No: Discard changes and exit\n"
+            "• Cancel: Return to the editor"
+        ),
+    },
+    "es": {
+        "title": "Cambios sin guardar — HandwritePy",
+        "message": (
+            "Hay cambios sin guardar en el proyecto actual.\n\n"
+            "• Sí: Guardar y salir\n"
+            "• No: Descartar cambios y salir\n"
+            "• Cancelar: Volver al editor"
+        ),
+    },
+    "ru": {
+        "title": "Несохранённые изменения — HandwritePy",
+        "message": (
+            "В текущем проекте есть несохранённые изменения.\n\n"
+            "• Да: Сохранить и выйти\n"
+            "• Нет: Не сохранять и выйти\n"
+            "• Отмена: Вернуться в редактор"
+        ),
+    },
+    "fr": {
+        "title": "Modifications non enregistrées — HandwritePy",
+        "message": (
+            "Des modifications ne sont pas enregistrées dans le projet actuel.\n\n"
+            "• Oui : Enregistrer et quitter\n"
+            "• Non : Ignorer les modifications et quitter\n"
+            "• Annuler : Revenir à l'éditeur"
+        ),
+    },
+}
+
+
+def _sanitize_pref_float(
+    value: Any,
+    lo: float,
+    hi: float,
+    decimals: int = 2,
+) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    clamped = min(hi, max(lo, num))
+    return round(clamped, decimals)
+
+
+def _sanitize_pref_dir(value: Any) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    raw = str(value).strip()
+    if not raw or is_unc_path(raw):
+        return None
+    return raw
+
+
+def _sanitize_hex_color(value: Any, default: str = "#141414") -> str:
+    raw = str(value or "").strip()
+    if not _PREF_HEX_RE.match(raw):
+        return default
+    hex_body = raw[1:] if raw.startswith("#") else raw
+    if len(hex_body) == 3:
+        hex_body = "".join(ch * 2 for ch in hex_body)
+    return f"#{hex_body.upper()}"
+
+
+def _sanitize_window_geometry(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    w_raw = raw.get("width")
+    h_raw = raw.get("height")
+    x_raw = raw.get("x")
+    y_raw = raw.get("y")
+    if any(isinstance(v, bool) for v in (w_raw, h_raw, x_raw, y_raw)):
+        return None
+    try:
+        w = float(w_raw)
+        h = float(h_raw)
+        x = float(x_raw)
+        y = float(y_raw)
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(v) for v in (w, h, x, y)):
+        return None
+    if w <= 0 or h <= 0:
+        return None
+    maximized = raw.get("maximized")
+    return {
+        "width": int(round(w)),
+        "height": int(round(h)),
+        "x": int(round(x)),
+        "y": int(round(y)),
+        "maximized": bool(maximized) if isinstance(maximized, bool) else False,
+    }
+
+
+def _normalize_recent_projects(raw: Any) -> list[dict[str, str]]:
+    if not isinstance(raw, list):
+        return []
+    result: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if isinstance(item, str):
+            raw_path = item.strip()
+            updated_at = ""
+        elif isinstance(item, dict):
+            raw_path = str(item.get("path") or "").strip()
+            updated_at = str(item.get("updated_at") or "").strip()[:32]
+        else:
+            continue
+        if not raw_path or is_unc_path(raw_path):
+            continue
+        p = Path(raw_path)
+        if p.suffix.lower() != ".hwpy":
+            continue
+        norm_key = os.path.normcase(os.path.normpath(str(p)))
+        if norm_key in seen:
+            continue
+        seen.add(norm_key)
+        result.append(
+            {
+                "path": str(p),
+                "name": p.name,
+                "updated_at": updated_at,
+            }
+        )
+        if len(result) >= MAX_RECENT_PROJECTS:
+            break
+    return result
+
+
+def _slug_preset_id(prefix: str, name: str, fallback_idx: int) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:32]
+    if not slug:
+        slug = f"preset_{fallback_idx}"
+    return f"{prefix}_{slug}"
+
+
+def _normalize_continuous_preset(
+    raw: Any,
+    fallback_idx: int = 1,
+) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    name = str(raw.get("name") or "").strip()[:60]
+    if not name:
+        return None
+    raw_id = str(raw.get("id") or "").strip()[:64]
+    preset_id = raw_id or _slug_preset_id("cont", name, fallback_idx)
+
+    papel_preset = str(raw.get("papel_preset") or "").strip()
+    if papel_preset not in PAPER_PRESETS:
+        papel_preset = "Pauta Universitária (7 mm)"
+
+    raw_paper_style = str(raw.get("paper_style") or "").strip().lower()
+    if raw_paper_style not in _PREF_PAPER_STYLES:
+        preset_cfg = PAPER_PRESETS.get(papel_preset) or {}
+        raw_paper_style = str(preset_cfg.get("paper_style") or "")
+    paper_style = raw_paper_style if raw_paper_style in _PREF_PAPER_STYLES else None
+
+    pen = str(raw.get("pen_instrument") or "ballpoint").strip().lower()
+    if pen not in _PREF_PEN_INSTRUMENTS:
+        pen = "ballpoint"
+
+    fold = str(raw.get("fold_mode") or "none").strip().lower()
+    if fold not in _PREF_FOLD_MODES:
+        fold = "none"
+
+    finish = str(raw.get("finish_mode") or "clean").strip().lower()
+    if finish not in _PREF_FINISH_MODES:
+        finish = "clean"
+
+    escala = _sanitize_pref_float(raw.get("escala"), 0.35, 1.10, 2)
+    if escala is None:
+        escala = 0.68
+
+    espacamento = _sanitize_pref_float(raw.get("espacamento"), 0.60, 1.30, 2)
+    if espacamento is None:
+        espacamento = 0.85
+
+    raw_var = raw.get("variacao_intensidade")
+    if raw_var is None:
+        raw_var = raw.get("micro_variacao")
+    variacao = _sanitize_pref_float(raw_var, 0.0, 1.0, 2)
+    if variacao is None:
+        variacao = 0.5
+
+    raw_page_size = raw.get("page_size")
+    if raw_page_size is None:
+        raw_page_size = raw.get("page_size_preset")
+    page_size = str(raw_page_size or "original").strip().lower()
+    if page_size not in _PREF_PAGE_SIZES:
+        page_size = "original"
+
+    export_q = str(raw.get("export_quality") or "lossless").strip().lower()
+    if export_q not in _PREF_EXPORT_QUALITIES:
+        export_q = "lossless"
+
+    return {
+        "id": preset_id,
+        "name": name,
+        "papel_preset": papel_preset,
+        "paper_style": paper_style,
+        "pen_instrument": pen,
+        "fold_mode": fold,
+        "finish_mode": finish,
+        "cor_padrao": _sanitize_hex_color(raw.get("cor_padrao"), "#141414"),
+        "escala": escala,
+        "espacamento": espacamento,
+        "ritmo_humano": bool(raw.get("ritmo_humano", True)),
+        "variacao_intensidade": variacao,
+        "page_size": page_size,
+        "export_quality": export_q,
+    }
+
+
+def _normalize_region_preset_global(
+    raw: Any,
+    fallback_idx: int = 1,
+) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    name = str(raw.get("name") or "").strip()[:60]
+    if not name:
+        return None
+    raw_id = str(raw.get("id") or "").strip()[:64]
+    preset_id = raw_id or _slug_preset_id("reg", name, fallback_idx)
+
+    raw_cor = raw.get("cor_hex")
+    cor_hex: str | None = None
+    if raw_cor is not None and str(raw_cor).strip():
+        cand = _sanitize_hex_color(raw_cor, "")
+        cor_hex = cand or None
+
+    escala = _sanitize_pref_float(raw.get("escala"), 0.15, 2.5, 2)
+    line_mm = _sanitize_pref_float(raw.get("espacamento_linha_mm"), 2.0, 60.0, 2)
+
+    align = str(raw.get("align") or "left").strip().lower()
+    if align not in _PREF_REGION_ALIGNS:
+        align = "left"
+
+    valign = str(raw.get("valign") or "top").strip().lower()
+    if valign not in _PREF_REGION_VALIGNS:
+        valign = "top"
+
+    bg_fill = str(raw.get("bg_fill") or "transparent").strip().lower()
+    if bg_fill not in _PREF_REGION_BG_FILLS:
+        bg_fill = "transparent"
+
+    bg_shape = str(raw.get("bg_shape") or "rect").strip().lower()
+    if bg_shape not in _PREF_REGION_BG_SHAPES:
+        bg_shape = "rect"
+
+    padding_pct = _sanitize_pref_float(raw.get("padding_pct"), 0.0, 25.0, 2)
+    if padding_pct is None:
+        padding_pct = 0.0
+
+    rotation_deg = _sanitize_pref_float(raw.get("rotation_deg"), -180.0, 180.0, 2)
+    if rotation_deg is None:
+        rotation_deg = 0.0
+
+    outline_raw = _sanitize_pref_float(raw.get("outline_px"), 0.0, 12.0, 0)
+    outline_px = int(outline_raw) if outline_raw is not None else 0
+
+    return {
+        "id": preset_id,
+        "name": name,
+        "builtin": False,
+        "cor_hex": cor_hex,
+        "escala": escala,
+        "espacamento_linha_mm": line_mm,
+        "align": align,
+        "valign": valign,
+        "bg_fill": bg_fill,
+        "bg_shape": bg_shape,
+        "padding_pct": padding_pct,
+        "rotation_deg": rotation_deg,
+        "outline_px": outline_px,
+        "outline_color": _sanitize_hex_color(raw.get("outline_color"), "#FFFFFF"),
+    }
+
+
+def _normalize_global_presets(raw: Any) -> dict[str, list[dict[str, Any]]]:
+    if not isinstance(raw, dict):
+        return {"continuous": [], "regions": []}
+
+    out: dict[str, list[dict[str, Any]]] = {"continuous": [], "regions": []}
+    for scope, normalizer in (
+        ("continuous", _normalize_continuous_preset),
+        ("regions", _normalize_region_preset_global),
+    ):
+        items = raw.get(scope)
+        if not isinstance(items, list):
+            continue
+        seen_names: set[str] = set()
+        for idx, item in enumerate(items, start=1):
+            norm = normalizer(item, idx)
+            if norm is None:
+                continue
+            name_cf = norm["name"].casefold()
+            if name_cf in seen_names:
+                continue
+            seen_names.add(name_cf)
+            out[scope].append(norm)
+            if len(out[scope]) >= MAX_GLOBAL_PRESETS_PER_SCOPE:
+                break
+    return out
+
+
+def _extract_session_preferences(prefs: dict[str, Any]) -> dict[str, Any]:
+    raw_profile = prefs.get("last_profile_id")
+    last_profile_id = (
+        str(raw_profile).strip()
+        if isinstance(raw_profile, str) and str(raw_profile).strip()
+        else None
+    )
+
+    raw_mode = str(prefs.get("last_write_mode") or "").strip().lower()
+    last_write_mode = raw_mode if raw_mode in _PREF_WRITE_MODES else None
+
+    raw_paper = prefs.get("last_paper_preset")
+    last_paper_preset = (
+        str(raw_paper).strip()
+        if isinstance(raw_paper, str) and str(raw_paper).strip() in PAPER_PRESETS
+        else None
+    )
+
+    raw_quality = str(prefs.get("last_export_quality") or "").strip().lower()
+    last_export_quality = (
+        raw_quality if raw_quality in _PREF_EXPORT_QUALITIES else None
+    )
+
+    raw_pen = str(prefs.get("last_pen_instrument") or "").strip().lower()
+    last_pen_instrument = raw_pen if raw_pen in _PREF_PEN_INSTRUMENTS else None
+
+    raw_fold = str(prefs.get("last_fold_mode") or "").strip().lower()
+    last_fold_mode = raw_fold if raw_fold in _PREF_FOLD_MODES else None
+
+    raw_finish = str(prefs.get("last_finish_mode") or "").strip().lower()
+    last_finish_mode = raw_finish if raw_finish in _PREF_FINISH_MODES else None
+
+    return {
+        "last_profile_id": last_profile_id,
+        "last_write_mode": last_write_mode,
+        "last_paper_preset": last_paper_preset,
+        "last_escala": _sanitize_pref_float(prefs.get("last_escala"), 0.35, 1.10, 2),
+        "last_espacamento": _sanitize_pref_float(
+            prefs.get("last_espacamento"), 0.60, 1.30, 2
+        ),
+        "last_export_quality": last_export_quality,
+        "last_pen_instrument": last_pen_instrument,
+        "last_fold_mode": last_fold_mode,
+        "last_finish_mode": last_finish_mode,
+        "last_open_dir": _sanitize_pref_dir(prefs.get("last_open_dir")),
+        "last_export_dir": _sanitize_pref_dir(prefs.get("last_export_dir")),
+        "last_pdf_dir": _sanitize_pref_dir(prefs.get("last_pdf_dir")),
+        "window_geometry": _sanitize_window_geometry(prefs.get("window_geometry")),
+    }
 
 
 class BridgeUtilsMixin:
@@ -301,6 +734,337 @@ class BridgeUtilsMixin:
             atomic_write_json(prefs_file, prefs)
             return prefs
 
+    def _get_dialog_dir(
+        self,
+        pref_key: str,
+        fallback_dir: Path | str | None = None,
+    ) -> str:
+        """Retorna o ultimo diretorio salvo valido ou o fallback padrao."""
+        if pref_key in _PREF_DIR_KEYS:
+            saved = _sanitize_pref_dir(self._load_ui_preferences().get(pref_key))
+            if saved and os.path.isdir(saved):
+                return str(Path(saved))
+        if fallback_dir is not None:
+            fb_str = str(fallback_dir)
+            if fb_str and os.path.isdir(fb_str):
+                return fb_str
+        return str(self._base_dir)
+
+    def _remember_dialog_dir(
+        self,
+        pref_key: str,
+        selected_path: str | Path | None,
+    ) -> None:
+        """Persiste o diretorio de um arquivo/pasta escolhido pelo usuario."""
+        if pref_key not in _PREF_DIR_KEYS or selected_path is None:
+            return
+        raw = str(selected_path).strip()
+        if not raw or is_unc_path(raw):
+            return
+        try:
+            cand = Path(raw)
+            target_dir = cand if cand.is_dir() else cand.parent
+            resolved = target_dir.resolve()
+            if not resolved.is_dir():
+                return
+            self._save_ui_preferences({pref_key: str(resolved)})
+        except OSError:
+            return
+
+    def set_dirty_state(self, is_dirty: bool) -> dict[str, Any]:
+        """Sincroniza o flag de alteracoes nao salvas do frontend com o backend."""
+        with self._state_lock:
+            self._dirty_state = bool(is_dirty)
+            current = self._dirty_state
+        return _ok({"dirty": current})
+
+    def is_dirty(self) -> bool:
+        """Retorna True se o frontend sinalizou alteracoes nao salvas."""
+        with self._state_lock:
+            return bool(self._dirty_state)
+
+    def is_closing_approved(self) -> bool:
+        """Retorna True se o fechamento apos salvamento foi aprovado."""
+        with self._state_lock:
+            return bool(self._closing_approved)
+
+    def get_close_confirm_strings(self, lang: str | None = None) -> dict[str, str]:
+        """Retorna titulo e mensagem localizados para confirmacao nativa de saida."""
+        raw_lang = (
+            lang
+            if lang is not None
+            else self._load_ui_preferences().get("language")
+        )
+        norm = _normalize_ui_language(raw_lang, strict=False)
+        entry = CLOSE_CONFIRM_STRINGS.get(norm) or CLOSE_CONFIRM_STRINGS["pt-BR"]
+        return {"title": entry["title"], "message": entry["message"]}
+
+    def get_saved_window_geometry(self) -> dict[str, Any] | None:
+        """Retorna a geometria sanitizada da janela salva em preferencias.json."""
+        prefs = self._load_ui_preferences()
+        return _sanitize_window_geometry(prefs.get("window_geometry"))
+
+    def save_window_geometry(
+        self, geometry: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        """Valida e persiste a geometria da janela em preferencias.json."""
+        try:
+            sanitized = _sanitize_window_geometry(geometry)
+            if sanitized is None:
+                return _ok({"saved": False, "window_geometry": None})
+            self._save_ui_preferences({"window_geometry": sanitized})
+            return _ok({"saved": True, "window_geometry": sanitized})
+        except Exception as exc:
+            return _err(exc, {"saved": False, "window_geometry": None})
+
+    def force_close_window(self) -> dict[str, Any]:
+        """Aprova o fechamento da janela apos salvar e agenda window.destroy()."""
+        with self._state_lock:
+            self._closing_approved = True
+            self._dirty_state = False
+        win = self._get_active_window()
+        if win is not None:
+            def _destroy_later() -> None:
+                try:
+                    win.destroy()
+                except Exception:
+                    pass
+
+            timer = threading.Timer(0.02, _destroy_later)
+            timer.daemon = True
+            timer.start()
+        return _ok({"closing": True})
+
+    def request_window_close(self) -> dict[str, Any]:
+        """Alias seguro para encerrar a janela apos salvamento concluido."""
+        return self.force_close_window()
+
+    def set_session_preferences(self, updates: dict[str, Any]) -> dict[str, Any]:
+        """Persiste chaves sanitizadas de memoria de sessao em preferencias.json."""
+        try:
+            if not isinstance(updates, dict):
+                raise ValueError("Preferencias de sessao devem ser um dicionario.")
+            sanitized: dict[str, Any] = {}
+            if "last_profile_id" in updates:
+                raw_prof = updates.get("last_profile_id")
+                sanitized["last_profile_id"] = (
+                    str(raw_prof).strip()[:80]
+                    if raw_prof is not None and str(raw_prof).strip()
+                    else None
+                )
+            if "last_write_mode" in updates:
+                raw_mode = str(updates.get("last_write_mode") or "").strip().lower()
+                if raw_mode in _PREF_WRITE_MODES:
+                    sanitized["last_write_mode"] = raw_mode
+            if "last_paper_preset" in updates:
+                raw_paper = str(updates.get("last_paper_preset") or "").strip()
+                if raw_paper in PAPER_PRESETS:
+                    sanitized["last_paper_preset"] = raw_paper
+            if "last_escala" in updates:
+                val = _sanitize_pref_float(updates.get("last_escala"), 0.35, 1.10, 2)
+                if val is not None:
+                    sanitized["last_escala"] = val
+            if "last_espacamento" in updates:
+                val = _sanitize_pref_float(
+                    updates.get("last_espacamento"), 0.60, 1.30, 2
+                )
+                if val is not None:
+                    sanitized["last_espacamento"] = val
+            if "last_export_quality" in updates:
+                raw_q = str(updates.get("last_export_quality") or "").strip().lower()
+                if raw_q in _PREF_EXPORT_QUALITIES:
+                    sanitized["last_export_quality"] = raw_q
+            if "last_pen_instrument" in updates:
+                raw_pen = str(updates.get("last_pen_instrument") or "").strip().lower()
+                if raw_pen in _PREF_PEN_INSTRUMENTS:
+                    sanitized["last_pen_instrument"] = raw_pen
+            if "last_fold_mode" in updates:
+                raw_fold = str(updates.get("last_fold_mode") or "").strip().lower()
+                if raw_fold in _PREF_FOLD_MODES:
+                    sanitized["last_fold_mode"] = raw_fold
+            if "last_finish_mode" in updates:
+                raw_finish = str(updates.get("last_finish_mode") or "").strip().lower()
+                if raw_finish in _PREF_FINISH_MODES:
+                    sanitized["last_finish_mode"] = raw_finish
+            for dir_key in _PREF_DIR_KEYS:
+                if dir_key in updates:
+                    dir_val = _sanitize_pref_dir(updates.get(dir_key))
+                    if dir_val and os.path.isdir(dir_val):
+                        sanitized[dir_key] = str(Path(dir_val).resolve())
+            if "window_geometry" in updates:
+                geom = _sanitize_window_geometry(updates.get("window_geometry"))
+                if geom is not None:
+                    sanitized["window_geometry"] = geom
+            prefs = (
+                self._save_ui_preferences(sanitized)
+                if sanitized
+                else self._load_ui_preferences()
+            )
+            return _ok({"session_preferences": _extract_session_preferences(prefs)})
+        except Exception as exc:
+            return _err(exc)
+
+    def _get_normalized_recent_projects(self) -> list[dict[str, str]]:
+        prefs = self._load_ui_preferences()
+        return _normalize_recent_projects(prefs.get("recent_projects"))
+
+    def _record_recent_project(self, path: str | Path) -> list[dict[str, str]]:
+        raw = str(path or "").strip()
+        if not raw or is_unc_path(raw):
+            return self._get_normalized_recent_projects()
+        p = Path(raw)
+        if p.suffix.lower() != ".hwpy":
+            return self._get_normalized_recent_projects()
+        resolved = p.resolve() if p.exists() else p
+        entry = {
+            "path": str(resolved),
+            "name": resolved.name,
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        }
+        existing = self._get_normalized_recent_projects()
+        merged = _normalize_recent_projects([entry, *existing])
+        self._save_ui_preferences({"recent_projects": merged})
+        return merged
+
+    def get_recent_projects(self) -> dict[str, Any]:
+        """Retorna a lista dos ultimos 5 projetos .hwpy abertos ou salvos."""
+        try:
+            return _ok({"projects": self._get_normalized_recent_projects()})
+        except Exception as exc:
+            return _err(exc, {"projects": []})
+
+    def open_recent_project(self, path: str) -> dict[str, Any]:
+        """Abre um projeto recente validando extensao .hwpy e existencia no disco."""
+        try:
+            safe_path = reject_unc_path(path, "Caminho de projeto recente")
+            if not safe_path:
+                raise ValueError("Informe o caminho do projeto recente.")
+            p = Path(safe_path)
+            if p.suffix.lower() != ".hwpy":
+                raise ValueError(
+                    f"Extensao invalida para projeto recente: {p.suffix or 'sem extensao'}."
+                )
+            if not p.is_file():
+                target_key = os.path.normcase(os.path.normpath(str(p)))
+                current = self._get_normalized_recent_projects()
+                updated = [
+                    item
+                    for item in current
+                    if os.path.normcase(os.path.normpath(item["path"])) != target_key
+                ]
+                self._save_ui_preferences({"recent_projects": updated})
+                return _err(
+                    f"Arquivo de projeto nao encontrado: {p.name}",
+                    {"missing": True, "recent_projects": updated, "state": None},
+                )
+            return self.load_project(str(p.resolve()))
+        except Exception as exc:
+            return _err(exc, {"state": None})
+
+    def clear_recent_projects(self) -> dict[str, Any]:
+        """Limpa o historico de projetos recentes."""
+        try:
+            self._save_ui_preferences({"recent_projects": []})
+            return _ok({"projects": []})
+        except Exception as exc:
+            return _err(exc, {"projects": []})
+
+    def _get_normalized_global_presets(self) -> dict[str, list[dict[str, Any]]]:
+        prefs = self._load_ui_preferences()
+        return _normalize_global_presets(prefs.get("global_presets"))
+
+    def get_global_presets(self) -> dict[str, Any]:
+        """Retorna os presets globais salvos (continuous e regions)."""
+        try:
+            return _ok({"global_presets": self._get_normalized_global_presets()})
+        except Exception as exc:
+            return _err(exc, {"global_presets": {"continuous": [], "regions": []}})
+
+    def save_global_preset(
+        self,
+        scope: str,
+        preset: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Salva ou atualiza um preset global em preferencias.json (continuous/regions)."""
+        try:
+            scope_norm = str(scope or "").strip().lower()
+            if scope_norm not in ("continuous", "regions"):
+                raise ValueError(
+                    f"Escopo de preset invalido: {scope!r}. Use 'continuous' ou 'regions'."
+                )
+            normalizer = (
+                _normalize_continuous_preset
+                if scope_norm == "continuous"
+                else _normalize_region_preset_global
+            )
+            norm = normalizer(preset)
+            if norm is None:
+                raise ValueError("Informe um nome valido para o preset.")
+
+            all_presets = self._get_normalized_global_presets()
+            scope_list = list(all_presets.get(scope_norm) or [])
+            name_cf = norm["name"].casefold()
+            replaced = False
+            for idx, existing in enumerate(scope_list):
+                if str(existing.get("name") or "").casefold() == name_cf:
+                    if scope_norm == "regions" and existing.get("id"):
+                        norm["id"] = str(existing["id"])
+                    scope_list[idx] = norm
+                    replaced = True
+                    break
+            if not replaced:
+                scope_list.append(norm)
+            if len(scope_list) > MAX_GLOBAL_PRESETS_PER_SCOPE:
+                scope_list = scope_list[-MAX_GLOBAL_PRESETS_PER_SCOPE:]
+
+            all_presets[scope_norm] = scope_list
+            self._save_ui_preferences({"global_presets": all_presets})
+            return _ok(
+                {
+                    "scope": scope_norm,
+                    "preset": norm,
+                    "presets": scope_list,
+                    "global_presets": all_presets,
+                }
+            )
+        except Exception as exc:
+            return _err(exc)
+
+    def delete_global_preset(self, scope: str, name: str) -> dict[str, Any]:
+        """Remove um preset global por nome (case-insensitive) ou id."""
+        try:
+            scope_norm = str(scope or "").strip().lower()
+            if scope_norm not in ("continuous", "regions"):
+                raise ValueError(
+                    f"Escopo de preset invalido: {scope!r}. Use 'continuous' ou 'regions'."
+                )
+            target_raw = str(name or "").strip()
+            if not target_raw:
+                raise ValueError("Informe o nome ou id do preset.")
+            target_cf = target_raw.casefold()
+
+            all_presets = self._get_normalized_global_presets()
+            scope_list = list(all_presets.get(scope_norm) or [])
+            filtered = [
+                item
+                for item in scope_list
+                if str(item.get("name") or "").casefold() != target_cf
+                and str(item.get("id") or "") != target_raw
+            ]
+            deleted = len(filtered) != len(scope_list)
+            all_presets[scope_norm] = filtered
+            self._save_ui_preferences({"global_presets": all_presets})
+            return _ok(
+                {
+                    "scope": scope_norm,
+                    "deleted": deleted,
+                    "presets": filtered,
+                    "global_presets": all_presets,
+                }
+            )
+        except Exception as exc:
+            return _err(exc)
+
     def set_language(self, language: str) -> dict[str, Any]:
         """Persiste a preferencia de idioma da interface (pt-BR, en, es, ru ou fr)."""
         try:
@@ -426,6 +1190,13 @@ class BridgeUtilsMixin:
                         dict(p) for p in _bridge.BUILTIN_REGION_PRESETS
                     ],
                     "defaults": dict(_bridge.DEFAULT_PROJECT_STATE),
+                    "session_preferences": _extract_session_preferences(prefs),
+                    "recent_projects": _normalize_recent_projects(
+                        prefs.get("recent_projects")
+                    ),
+                    "global_presets": _normalize_global_presets(
+                        prefs.get("global_presets")
+                    ),
                 }
             )
         except Exception as exc:
@@ -437,9 +1208,11 @@ class BridgeUtilsMixin:
                 "open",
                 allow_multiple=False,
                 file_types=("PDF ou Imagens (*.pdf;*.png;*.jpg;*.jpeg)",),
-                directory=str(self._base_dir),
+                directory=self._get_dialog_dir("last_pdf_dir", self._base_dir),
             )
             path = _extract_single_path(escolhido)
+            if path:
+                self._remember_dialog_dir("last_pdf_dir", path)
             return _ok({"path": path, "cancelled": path is None})
         except Exception as exc:
             return _err(exc, {"path": None})
@@ -454,9 +1227,11 @@ class BridgeUtilsMixin:
                     "Documentos PDF (*.pdf)",
                     "Imagens (*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff)",
                 ),
-                directory=str(self._base_dir),
+                directory=self._get_dialog_dir("last_pdf_dir", self._base_dir),
             )
             paths = _extract_multiple_paths(escolhido)
+            if paths:
+                self._remember_dialog_dir("last_pdf_dir", paths[0])
             return _ok({"files": paths, "cancelled": len(paths) == 0})
         except Exception as exc:
             return _err(exc, {"files": []})
@@ -479,9 +1254,11 @@ class BridgeUtilsMixin:
                 "open",
                 allow_multiple=False,
                 file_types=("Projeto HandwritePy (*.hwpy)", "Todos (*.*)"),
-                directory=str(self._base_dir),
+                directory=self._get_dialog_dir("last_open_dir", self._base_dir),
             )
             path = _extract_single_path(escolhido)
+            if path:
+                self._remember_dialog_dir("last_open_dir", path)
             return _ok({"path": path, "cancelled": path is None})
         except Exception as exc:
             return _err(exc, {"path": None})
@@ -507,11 +1284,13 @@ class BridgeUtilsMixin:
                 "save",
                 file_types=("Projeto HandwritePy (*.hwpy)",),
                 save_filename=nome,
-                directory=str(self._base_dir),
+                directory=self._get_dialog_dir("last_open_dir", self._base_dir),
             )
             path = _extract_single_path(escolhido)
             if path and Path(path).suffix.lower() != ".hwpy":
                 path = f"{path}.hwpy"
+            if path:
+                self._remember_dialog_dir("last_open_dir", path)
             return _ok({"path": path, "cancelled": path is None})
         except Exception as exc:
             return _err(exc, {"path": None})
@@ -520,15 +1299,18 @@ class BridgeUtilsMixin:
         try:
             nome = str(default_name or "documento.pdf").strip() or "documento.pdf"
             saida_dir = self._base_dir / "saida"
+            fallback = saida_dir if saida_dir.is_dir() else self._base_dir
             escolhido = self._open_file_dialog(
                 "save",
                 file_types=("Documentos PDF (*.pdf)",),
                 save_filename=nome,
-                directory=str(saida_dir if saida_dir.is_dir() else self._base_dir),
+                directory=self._get_dialog_dir("last_export_dir", fallback),
             )
             path = _extract_single_path(escolhido)
             if path and Path(path).suffix.lower() != ".pdf":
                 path = f"{path}.pdf"
+            if path:
+                self._remember_dialog_dir("last_export_dir", path)
             return _ok({"path": path, "cancelled": path is None})
         except Exception as exc:
             return _err(exc, {"path": None})

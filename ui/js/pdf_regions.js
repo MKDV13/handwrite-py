@@ -155,11 +155,13 @@ function isEditableFocused() {
 export function createPdfRegionsEditor({
   elements,
   builtinRegionPresets = [],
+  initialGlobalRegionPresets = [],
   api,
   preview,
   showToast,
   confirmAction = null,
   chooseAction = null,
+  promptInput = null,
   onChange,
   onPageMetrics = null,
   getRenderSettings,
@@ -277,11 +279,41 @@ export function createPdfRegionsEditor({
   };
   const THUMB_DRAG_MIME = "text/x-handwrite-page";
 
+  function normalizeRegionPresetList(list) {
+    if (!Array.isArray(list)) return [];
+    const seenNames = new Set();
+    const out = [];
+    for (let idx = 0; idx < list.length; idx += 1) {
+      const p = list[idx];
+      if (!p || typeof p !== "object") continue;
+      const name = String(p.name || p.id || `Preset ${idx + 1}`).trim().slice(0, 60);
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seenNames.has(key)) continue;
+      seenNames.add(key);
+      out.push({
+        ...p,
+        id: String(p.id || `p_${idx + 1}`),
+        name,
+        builtin: false,
+      });
+    }
+    return out;
+  }
+
+  function mergeRegionPresets(globalList, projectList) {
+    return normalizeRegionPresetList([
+      ...(Array.isArray(globalList) ? globalList : []),
+      ...(Array.isArray(projectList) ? projectList : []),
+    ]);
+  }
+
   let docInfo = null; // { name, path, is_pdf, page_count, has_mixed_sizes, pages }
   let currentPage = 0;
   let lastPageMetrics = null;
   let regions = [];
-  let customPresets = [];
+  let globalRegionPresets = normalizeRegionPresetList(initialGlobalRegionPresets);
+  let customPresets = mergeRegionPresets(globalRegionPresets, []);
   let pageAdjustments = {};
   let thumbsSeq = 0;
   let lastThumbs = [];
@@ -814,6 +846,7 @@ export function createPdfRegionsEditor({
     if (isAnyModalOpen?.()) return true;
     for (const id of [
       "modal-confirm",
+      "modal-prompt-input",
       "modal-new-profile",
       "modal-digital-pad",
       "modal-autofill-json",
@@ -1728,11 +1761,18 @@ export function createPdfRegionsEditor({
   }
 
   async function askReplaceOrAppend() {
-    if (!docInfo || regions.length === 0) return "replace";
+    if (!docInfo) return "replace";
+    const message =
+      regions.length > 0
+        ? t("regions.replaceDocMessage", { count: regions.length })
+        : t("regions.replaceDocNoRegionsMessage", {
+            name: docInfo.name || "PDF",
+            pages: docInfo.page_count || 1,
+          });
     if (typeof chooseAction === "function") {
       return chooseAction(
         t("regions.replaceDocTitle"),
-        t("regions.replaceDocMessage", { count: regions.length }),
+        message,
         {
           replaceLabel: t("regions.replaceDocBtn"),
           appendLabel: t("regions.appendAtEndBtn"),
@@ -1743,7 +1783,7 @@ export function createPdfRegionsEditor({
     if (typeof confirmAction === "function") {
       const ok = await confirmAction(
         t("regions.replaceDocTitle"),
-        t("regions.replaceDocMessage", { count: regions.length }),
+        message,
         {
           confirmLabel: t("regions.replaceDocBtn"),
           cancelLabel: t("common.cancel"),
@@ -2613,16 +2653,8 @@ export function createPdfRegionsEditor({
 
     const rawRegions = Array.isArray(projectState?.regions) ? projectState.regions : [];
     regions = rawRegions.map((r, idx) => normalizeRegionFromBackend(r, `r_${idx + 1}`));
-    customPresets = Array.isArray(projectState?.region_presets)
-      ? projectState.region_presets
-          .filter((p) => p && typeof p === "object")
-          .map((p, idx) => ({
-            ...p,
-            id: String(p.id || `p_${idx + 1}`),
-            name: String(p.name || p.id || `Preset ${idx + 1}`).slice(0, 60),
-            builtin: false,
-          }))
-      : [];
+    const projectPresets = normalizeRegionPresetList(projectState?.region_presets);
+    customPresets = mergeRegionPresets(globalRegionPresets, projectPresets);
     pageAdjustments = normalizeAdjMap(projectState?.page_adjustments);
     lastThumbs = [];
     nextRegionSeq = 1;
@@ -3063,10 +3095,17 @@ export function createPdfRegionsEditor({
     showToast(t("comics.presetAppliedToast", { name: preset.name }), "success");
   });
 
-  savePresetBtn?.addEventListener("click", () => {
+  savePresetBtn?.addEventListener("click", async () => {
     const reg = getSelectedRegion();
     if (!reg) return;
-    const rawName = window.prompt(t("comics.presetPrompt"), reg.label || "");
+    if (typeof promptInput !== "function") return;
+    const rawName = await promptInput({
+      title: t("comics.savePresetTitle"),
+      message: t("comics.presetPrompt"),
+      defaultValue: reg.label || "",
+      confirmLabel: t("comics.savePreset"),
+      cancelLabel: t("common.cancel"),
+    });
     if (rawName === null) return;
     const name = rawName.trim().slice(0, 60);
     if (!name) return;
@@ -3077,7 +3116,7 @@ export function createPdfRegionsEditor({
         .replace(/^_+|_+$/g, "")
         .slice(0, 32) || "preset";
     const id = `c_${slug}_${Date.now().toString(36).slice(-4)}`;
-    customPresets.push({
+    const newPreset = {
       id,
       name,
       builtin: false,
@@ -3092,20 +3131,59 @@ export function createPdfRegionsEditor({
       rotation_deg: reg.rotation_deg,
       outline_px: reg.outline_px,
       outline_color: reg.outline_color,
-    });
+    };
+    let finalId = id;
+    const a = api();
+    if (a && typeof a.save_global_preset === "function") {
+      try {
+        const res = await a.save_global_preset("regions", newPreset);
+        if (res?.ok && Array.isArray(res.presets)) {
+          globalRegionPresets = normalizeRegionPresetList(res.presets);
+          customPresets = mergeRegionPresets(globalRegionPresets, customPresets);
+          const savedItem = res.preset || customPresets.find(
+            (p) => p.name.toLowerCase() === name.toLowerCase()
+          );
+          if (savedItem?.id) finalId = savedItem.id;
+        }
+      } catch (_err) {
+        // Fallback to local state below
+      }
+    }
+    const existingIdx = customPresets.findIndex(
+      (p) => p.name.toLowerCase() === name.toLowerCase()
+    );
+    if (existingIdx >= 0) {
+      finalId = customPresets[existingIdx].id || finalId;
+      customPresets[existingIdx] = { ...newPreset, id: finalId };
+    } else {
+      customPresets.push({ ...newPreset, id: finalId });
+    }
     onChange?.();
     renderPresetOptions();
-    if (presetSelectEl) presetSelectEl.value = id;
+    if (presetSelectEl) presetSelectEl.value = finalId;
     if (deletePresetBtn) deletePresetBtn.disabled = false;
     showToast(t("comics.presetSavedToast", { name }), "success");
   });
 
-  deletePresetBtn?.addEventListener("click", () => {
+  deletePresetBtn?.addEventListener("click", async () => {
     const pid = presetSelectEl?.value;
     if (!pid) return;
     const idx = customPresets.findIndex((p) => p.id === pid);
     if (idx < 0) return;
-    customPresets.splice(idx, 1);
+    const [removed] = customPresets.splice(idx, 1);
+    const a = api();
+    if (a && typeof a.delete_global_preset === "function" && removed?.name) {
+      try {
+        const res = await a.delete_global_preset("regions", removed.name);
+        if (res?.ok && Array.isArray(res.presets)) {
+          globalRegionPresets = normalizeRegionPresetList(res.presets);
+        }
+      } catch (_err) {
+        // Ignore persistence error and keep UI responsive
+      }
+    } else {
+      globalRegionPresets = globalRegionPresets.filter((p) => p.id !== pid);
+    }
     onChange?.();
     renderPresetOptions();
     showToast(t("comics.presetDeletedToast"), "info");

@@ -8,6 +8,8 @@ export function createProjectIo(context) {
     buildProjectState,
     applyLoadedProject,
     updateProjectBadge,
+    setDirtyState,
+    onRecentProjectsChanged,
     pdfRegions,
     btnSaveProject,
     btnExportPdf,
@@ -24,11 +26,14 @@ export function createProjectIo(context) {
   }
 
   async function openProjectFromPath(path) {
-    if (!(await confirmDiscardUnsavedChanges())) return;
+    if (!(await confirmDiscardUnsavedChanges())) return false;
     const loaded = await api.load_project(path);
     if (!loaded?.ok) {
       showToast(loaded?.error || t("common.error"), "error");
-      return;
+      return false;
+    }
+    if (Array.isArray(loaded.recent_projects)) {
+      onRecentProjectsChanged?.(loaded.recent_projects);
     }
     await applyLoadedProject(
       loaded.state,
@@ -43,6 +48,47 @@ export function createProjectIo(context) {
       }),
       "success"
     );
+    return true;
+  }
+
+  async function openRecentProjectFromPath(path) {
+    if (!path) return false;
+    if (!(await confirmDiscardUnsavedChanges())) return false;
+    const loader =
+      typeof api.open_recent_project === "function"
+        ? () => api.open_recent_project(path)
+        : () => api.load_project(path);
+    const loaded = await loader();
+    if (!loaded?.ok) {
+      if (Array.isArray(loaded?.recent_projects)) {
+        onRecentProjectsChanged?.(loaded.recent_projects);
+      }
+      const baseName = String(path).split(/[\\/]/).pop() || path;
+      showToast(
+        loaded?.missing
+          ? t("recent.missingFileToast", { name: baseName })
+          : loaded?.error || t("common.error"),
+        "error"
+      );
+      return false;
+    }
+    if (Array.isArray(loaded.recent_projects)) {
+      onRecentProjectsChanged?.(loaded.recent_projects);
+    }
+    await applyLoadedProject(
+      loaded.state,
+      loaded.path,
+      null,
+      loaded.figures_meta || null,
+      loaded.pdf_document_info || null
+    );
+    showToast(
+      t("toast.projectLoaded", {
+        name: loaded.path.split(/[\\/]/).pop(),
+      }),
+      "success"
+    );
+    return true;
   }
 
   async function handleOpenProject() {
@@ -61,7 +107,7 @@ export function createProjectIo(context) {
   }
 
   async function handleSaveProject() {
-    if (getIsSavingProject()) return;
+    if (getIsSavingProject()) return false;
     setIsSavingProject(true);
     btnSaveProject.disabled = true;
     try {
@@ -70,27 +116,36 @@ export function createProjectIo(context) {
         const dlg = await api.save_project_dialog("projeto.hwpy");
         if (!dlg?.ok) {
           showToast(dlg?.error || t("common.error"), "error");
-          return;
+          return false;
         }
-        if (dlg.cancelled || !dlg.path) return;
+        if (dlg.cancelled || !dlg.path) return false;
         targetPath = dlg.path;
       }
 
       const res = await api.save_project(buildProjectState(), targetPath);
       if (!res?.ok) {
         showToast(res?.error || t("common.error"), "error");
-        return;
+        return false;
       }
       state.currentProjectPath = res.path;
       state.currentProjectDisplayName = null;
-      state.dirty = false;
-      updateProjectBadge();
+      if (typeof setDirtyState === "function") {
+        setDirtyState(false);
+      } else {
+        state.dirty = false;
+        updateProjectBadge();
+      }
+      if (Array.isArray(res.recent_projects)) {
+        onRecentProjectsChanged?.(res.recent_projects);
+      }
       showToast(
         t("toast.projectSaved", { name: res.path.split(/[\\/]/).pop() }),
         "success"
       );
+      return true;
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
+      return false;
     } finally {
       setIsSavingProject(false);
       btnSaveProject.disabled = false;
@@ -209,6 +264,7 @@ export function createProjectIo(context) {
   return {
     confirmDiscardUnsavedChanges,
     openProjectFromPath,
+    openRecentProjectFromPath,
     handleOpenProject,
     handleSaveProject,
     handleExportPdf,

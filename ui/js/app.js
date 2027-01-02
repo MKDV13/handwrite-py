@@ -236,7 +236,7 @@ function getApi() {
 }
 
 const modalController = createModals();
-const { showToast, confirmAction, chooseAction } = modalController;
+const { showToast, confirmAction, chooseAction, promptInput } = modalController;
 // The modal module owns activeConfirmResolve and its listener cleanup.
 
 function isShortcutsModalOpen() {
@@ -349,6 +349,12 @@ async function initApp() {
     lastPdfPageMetrics: null,
     currentProjectPath: null,
     currentProjectDisplayName: null,
+    recentProjects: Array.isArray(initRes.recent_projects)
+      ? initRes.recent_projects
+      : [],
+    continuousPresets: Array.isArray(initRes.global_presets?.continuous)
+      ? initRes.global_presets.continuous
+      : [],
     dirty: false,
     seed: null,
     editorSplitRatio: SPLIT_RATIO_DEFAULT,
@@ -470,6 +476,11 @@ async function initApp() {
   const projectBadge = document.getElementById("project-badge");
   const projectNameText = document.getElementById("project-name-text");
   const btnOpenProject = document.getElementById("btn-open-project");
+  const btnRecentProjects = document.getElementById("btn-recent-projects");
+  const recentProjectsPopover = document.getElementById("recent-projects-popover");
+  const recentProjectsList = document.getElementById("recent-projects-list");
+  const recentProjectsEmpty = document.getElementById("recent-projects-empty");
+  const btnClearRecentProjects = document.getElementById("btn-clear-recent-projects");
   const btnSaveProject = document.getElementById("btn-save-project");
   const btnImportDoc = document.getElementById("btn-import-doc");
   const btnExportPdf = document.getElementById("btn-export-pdf");
@@ -485,6 +496,9 @@ async function initApp() {
   const topbarThemeSelect = document.getElementById("topbar-theme-select");
   const editorCleanLangSelect = document.getElementById("editor-clean-lang");
 
+  const selectContinuousPreset = document.getElementById("select-continuous-preset");
+  const btnSaveContinuousPreset = document.getElementById("btn-save-continuous-preset");
+  const btnDeleteContinuousPreset = document.getElementById("btn-delete-continuous-preset");
   const selectPaperPreset = document.getElementById("select-paper-preset");
   const selectPenInstrument = document.getElementById("select-pen-instrument");
   const selectFoldMode = document.getElementById("select-fold-mode");
@@ -574,6 +588,211 @@ async function initApp() {
 
   const dropOverlay = document.getElementById("drop-overlay");
   const dropOverlayHint = document.getElementById("drop-overlay-hint");
+  const dndSplitZones = document.getElementById("dnd-split-zones");
+  const dndZoneFigure = document.getElementById("dnd-zone-figure");
+  const dndZonePaper = document.getElementById("dnd-zone-paper");
+  const dndZoneFigureTitle = document.getElementById("dnd-zone-figure-title");
+  const dndZoneFigureDesc = document.getElementById("dnd-zone-figure-desc");
+  const dndZonePaperTitle = document.getElementById("dnd-zone-paper-title");
+  const dndZonePaperDesc = document.getElementById("dnd-zone-paper-desc");
+
+  function setDirtyState(nextDirty) {
+    const val = Boolean(nextDirty);
+    const changed = state.dirty !== val;
+    state.dirty = val;
+    updateProjectBadge();
+    if (changed && typeof api.set_dirty_state === "function") {
+      api.set_dirty_state(val).catch(() => {});
+    }
+  }
+
+  let sessionPrefsTimer = null;
+  function schedulePersistSessionPrefs() {
+    if (!hasBooted || typeof api.set_session_preferences !== "function") return;
+    clearTimeout(sessionPrefsTimer);
+    sessionPrefsTimer = setTimeout(() => {
+      sessionPrefsTimer = null;
+      api
+        .set_session_preferences({
+          last_profile_id: getActiveProfileId() || null,
+          last_write_mode: state.writeMode,
+          last_paper_preset: selectPaperPreset.value,
+          last_escala: Number.parseFloat(sliderScale.value),
+          last_espacamento: Number.parseFloat(sliderSpacing.value),
+          last_export_quality: state.exportQuality,
+          last_pen_instrument: state.penInstrument,
+          last_fold_mode: state.foldMode,
+          last_finish_mode: state.finishMode,
+        })
+        .catch(() => {});
+    }, 150);
+  }
+
+  let recentProjectsOpen = false;
+
+  function abbreviateFolderPath(filePath) {
+    const clean = String(filePath || "");
+    const sepIdx = Math.max(clean.lastIndexOf("\\"), clean.lastIndexOf("/"));
+    if (sepIdx <= 0) return "";
+    const dir = clean.slice(0, sepIdx);
+    const parts = dir.split(/[\\/]/).filter(Boolean);
+    if (parts.length <= 3) return dir;
+    const sep = clean.includes("\\") ? "\\" : "/";
+    return `${parts[0]}${sep}...${sep}${parts.slice(-2).join(sep)}`;
+  }
+
+  function renderRecentProjectsList() {
+    if (!recentProjectsList || !recentProjectsEmpty) return;
+    recentProjectsList.replaceChildren();
+    const items = Array.isArray(state.recentProjects) ? state.recentProjects : [];
+    recentProjectsEmpty.classList.toggle("is-hidden", items.length > 0);
+    if (btnClearRecentProjects) {
+      btnClearRecentProjects.disabled = items.length === 0;
+    }
+    for (const item of items.slice(0, 5)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "recent-project-item";
+      btn.setAttribute("role", "listitem");
+      btn.title = item.path || "";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "recent-project-name";
+      nameEl.textContent = item.name || String(item.path || "").split(/[\\/]/).pop();
+
+      const dirEl = document.createElement("span");
+      dirEl.className = "recent-project-dir";
+      dirEl.textContent = abbreviateFolderPath(item.path || "");
+
+      btn.append(nameEl, dirEl);
+      btn.addEventListener("click", () => {
+        setRecentProjectsOpen(false);
+        openRecentProjectFromPath(item.path);
+      });
+      recentProjectsList.appendChild(btn);
+    }
+  }
+
+  function setRecentProjectsOpen(open, { restoreFocus = false } = {}) {
+    const next = Boolean(open);
+    if (
+      recentProjectsOpen === next &&
+      (!recentProjectsPopover ||
+        recentProjectsPopover.classList.contains("is-hidden") === !next)
+    ) {
+      return;
+    }
+    if (next && quickPrefsOpen) {
+      setQuickPrefsOpen(false);
+    }
+    recentProjectsOpen = next;
+    recentProjectsPopover?.classList.toggle("is-hidden", !next);
+    if (btnRecentProjects) {
+      btnRecentProjects.setAttribute("aria-expanded", String(next));
+      btnRecentProjects.classList.toggle("is-active", next);
+      if (!next && restoreFocus) {
+        btnRecentProjects.focus();
+      }
+    }
+    if (next) {
+      renderRecentProjectsList();
+    }
+  }
+
+  function renderContinuousPresetOptions(selectedKey = "") {
+    if (!selectContinuousPreset) return;
+    const prevVal = selectedKey || selectContinuousPreset.value;
+    selectContinuousPreset.replaceChildren();
+    const emptyOpt = document.createElement("option");
+    emptyOpt.value = "";
+    emptyOpt.textContent = t("presets.placeholder");
+    selectContinuousPreset.appendChild(emptyOpt);
+
+    const items = Array.isArray(state.continuousPresets)
+      ? state.continuousPresets
+      : [];
+    for (const preset of items) {
+      const opt = document.createElement("option");
+      opt.value = preset.name;
+      opt.textContent = preset.name;
+      selectContinuousPreset.appendChild(opt);
+    }
+    if (prevVal && items.some((p) => p.name === prevVal)) {
+      selectContinuousPreset.value = prevVal;
+    } else {
+      selectContinuousPreset.value = "";
+    }
+    if (btnDeleteContinuousPreset) {
+      btnDeleteContinuousPreset.disabled = !selectContinuousPreset.value;
+    }
+  }
+
+  function applyContinuousPreset(preset) {
+    if (!preset) return;
+    if (
+      preset.papel_preset &&
+      state.paperPresets.some((p) => p.label === preset.papel_preset)
+    ) {
+      selectPaperPreset.value = preset.papel_preset;
+    } else if (
+      preset.paper_style &&
+      state.paperPresets.some((p) => p.label === preset.paper_style)
+    ) {
+      selectPaperPreset.value = preset.paper_style;
+    }
+    if (preset.pen_instrument) {
+      state.penInstrument = preset.pen_instrument;
+    }
+    if (preset.fold_mode) {
+      state.foldMode = preset.fold_mode;
+    }
+    if (preset.finish_mode) {
+      state.finishMode = preset.finish_mode;
+    }
+    if (preset.cor_padrao) {
+      const oldColor = String(editor.getDefaultColor() || "#141414").toLowerCase();
+      const nextColor = String(preset.cor_padrao);
+      const updatedSegments = editor.getSegments().map((seg) => {
+        const text = Array.isArray(seg) ? seg[0] : seg?.text;
+        const col = String((Array.isArray(seg) ? seg[1] : seg?.color) || oldColor);
+        return [text, col.toLowerCase() === oldColor ? nextColor : col];
+      });
+      editor.setState({ segments: updatedSegments, defaultColor: nextColor });
+    }
+    if (Number.isFinite(Number(preset.escala))) {
+      const sc = Math.min(1.1, Math.max(0.35, Number(preset.escala)));
+      sliderScale.value = sc.toFixed(2);
+      valScale.textContent = sc.toFixed(2);
+    }
+    if (Number.isFinite(Number(preset.espacamento))) {
+      const sp = Math.min(1.3, Math.max(0.6, Number(preset.espacamento)));
+      sliderSpacing.value = sp.toFixed(2);
+      valSpacing.textContent = sp.toFixed(2);
+    }
+    if (typeof preset.ritmo_humano === "boolean") {
+      chkRitmo.checked = preset.ritmo_humano;
+    }
+    if (
+      preset.variacao_intensidade !== undefined &&
+      preset.variacao_intensidade !== null
+    ) {
+      setMicroVariationValue(preset.variacao_intensidade);
+    } else {
+      syncMicroVariationUI();
+    }
+    if (preset.page_size) {
+      applyNamedPageSizePreset(preset.page_size);
+    }
+    if (preset.export_quality) {
+      state.exportQuality = preset.export_quality;
+    }
+    syncPhysicalArsenalUI();
+    syncPageSizeUI();
+    markDirty();
+    schedulePersistSessionPrefs();
+    scheduleAutoPreview("control");
+    showToast(t("presets.appliedToast", { name: preset.name }), "success");
+  }
 
   function updateProjectBadge() {
     const fileName = state.currentProjectPath
@@ -587,8 +806,7 @@ async function initApp() {
 
   function markDirty() {
     if (!state.dirty) {
-      state.dirty = true;
-      updateProjectBadge();
+      setDirtyState(true);
     }
   }
 
@@ -843,6 +1061,9 @@ async function initApp() {
     if (quickPrefsOpen) {
       setQuickPrefsOpen(false);
     }
+    if (recentProjectsOpen) {
+      setRecentProjectsOpen(false);
+    }
     editor.closeLatexPopover();
     const candidate = triggerEl || document.activeElement;
     shortcutsReturnFocusEl =
@@ -981,6 +1202,9 @@ async function initApp() {
     if (quickPrefsOpen) {
       setQuickPrefsOpen(false);
     }
+    if (recentProjectsOpen) {
+      setRecentProjectsOpen(false);
+    }
     editor.closeLatexPopover();
     const candidate = triggerEl || document.activeElement;
     templatesReturnFocusEl =
@@ -1058,6 +1282,9 @@ async function initApp() {
     if (quickPrefsOpen === next && (!quickPrefsPopover || quickPrefsPopover.classList.contains("is-hidden") === !next)) {
       return;
     }
+    if (next && recentProjectsOpen) {
+      setRecentProjectsOpen(false);
+    }
     quickPrefsOpen = next;
     quickPrefsPopover?.classList.toggle("is-hidden", !next);
     if (btnQuickPrefs) {
@@ -1101,6 +1328,8 @@ async function initApp() {
     digitalCapture.refreshLabels();
     updateVersionUI();
     updateDropOverlayHint();
+    renderRecentProjectsList();
+    renderContinuousPresetOptions();
     renderFiguresStrip();
     pdfRegions.refreshLabels();
     syncPageSizeUI();
@@ -1252,11 +1481,13 @@ async function initApp() {
       autofillApplyBtn: document.getElementById("btn-autofill-json-apply"),
     },
     builtinRegionPresets: initRes.builtin_region_presets || [],
+    initialGlobalRegionPresets: initRes.global_presets?.regions || [],
     api: getApi,
     preview,
     showToast,
     confirmAction,
     chooseAction,
+    promptInput,
     onChange: () => markDirty(),
     onPageMetrics: (metrics) => {
       state.lastPdfPageMetrics = metrics;
@@ -1504,11 +1735,13 @@ async function initApp() {
     isOtherModalOpen: () => {
       const newProf = document.getElementById("modal-new-profile");
       const conf = document.getElementById("modal-confirm");
+      const promptModal = document.getElementById("modal-prompt-input");
       const autofill = document.getElementById("modal-autofill-json");
       const replicate = document.getElementById("replicate-regions-modal");
       return (
         Boolean(newProf && !newProf.classList.contains("is-hidden")) ||
         Boolean(conf && !conf.classList.contains("is-hidden")) ||
+        Boolean(promptModal && !promptModal.classList.contains("is-hidden")) ||
         Boolean(autofill && !autofill.classList.contains("is-hidden")) ||
         Boolean(replicate && !replicate.classList.contains("is-hidden")) ||
         isShortcutsModalOpen() ||
@@ -1626,6 +1859,7 @@ async function initApp() {
       markDirty();
     }
     if (changed) {
+      schedulePersistSessionPrefs();
       scheduleAutoPreview("control");
     }
     if (reloadInspector && state.activeView === "profiles") {
@@ -2073,8 +2307,7 @@ async function initApp() {
       segments: [[demoText, editor.getDefaultColor()]],
       defaultColor: editor.getDefaultColor(),
     });
-    state.dirty = false;
-    updateProjectBadge();
+    setDirtyState(false);
     if (render && state.activeView === "write" && state.writeMode === "continuous") {
       requestContinuousPage(0, {
         forceFit: true,
@@ -2102,7 +2335,7 @@ async function initApp() {
     currentContinuousPageIndex = 0;
     state.currentProjectPath = path || null;
     state.currentProjectDisplayName = path ? null : displayName || null;
-    state.dirty = false;
+    setDirtyState(false);
     const rawProfileRef = String(projectState.profile || "").trim();
     const matchedProfile = rawProfileRef ? findProfileByRef(rawProfileRef) : null;
     if (matchedProfile) {
@@ -2242,6 +2475,11 @@ async function initApp() {
     buildProjectState,
     applyLoadedProject,
     updateProjectBadge,
+    setDirtyState,
+    onRecentProjectsChanged: (projects) => {
+      state.recentProjects = Array.isArray(projects) ? projects : [];
+      renderRecentProjectsList();
+    },
     pdfRegions,
     btnSaveProject,
     btnExportPdf,
@@ -2253,11 +2491,23 @@ async function initApp() {
   const {
     confirmDiscardUnsavedChanges,
     openProjectFromPath,
+    openRecentProjectFromPath,
     handleOpenProject,
     handleSaveProject,
     handleExportPdf,
     handleExportCbz,
   } = projectIo;
+
+  window.__handwriteSaveAndClose = async () => {
+    const saved = await handleSaveProject();
+    if (saved && !state.dirty) {
+      if (typeof api.force_close_window === "function") {
+        await api.force_close_window();
+      } else if (typeof api.request_window_close === "function") {
+        await api.request_window_close();
+      }
+    }
+  };
 
   function computeDefaultWorkspaceWidths(containerW = null) {
     const measuredW =
@@ -2685,7 +2935,15 @@ async function initApp() {
     t,
     dropOverlay,
     dropOverlayHint,
+    dndSplitZones,
+    dndZoneFigure,
+    dndZonePaper,
+    dndZoneFigureTitle,
+    dndZoneFigureDesc,
+    dndZonePaperTitle,
+    dndZonePaperDesc,
     writeEditorPanel,
+    chooseAction,
     DND_MAX_FILES,
     DND_MAX_BATCH_BYTES,
     DND_MAX_FILE_BYTES,
@@ -2711,6 +2969,9 @@ async function initApp() {
     if (!views[name]) return;
     if (quickPrefsOpen) {
       setQuickPrefsOpen(false);
+    }
+    if (recentProjectsOpen) {
+      setRecentProjectsOpen(false);
     }
     editor.closeLatexPopover();
     state.activeView = name;
@@ -2767,6 +3028,26 @@ async function initApp() {
 
   btnQuickPrefs?.addEventListener("click", () => {
     setQuickPrefsOpen(!quickPrefsOpen);
+  });
+
+  btnRecentProjects?.addEventListener("click", () => {
+    setRecentProjectsOpen(!recentProjectsOpen);
+  });
+
+  btnClearRecentProjects?.addEventListener("click", async () => {
+    if (typeof api.clear_recent_projects !== "function") return;
+    try {
+      const res = await api.clear_recent_projects();
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      state.recentProjects = [];
+      renderRecentProjectsList();
+      showToast(t("recent.clearedToast"), "info");
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    }
   });
 
   btnShortcutsHelp?.addEventListener("click", () => {
@@ -2901,21 +3182,33 @@ async function initApp() {
   );
 
   document.addEventListener("pointerdown", (e) => {
-    if (!quickPrefsOpen) return;
     const target = e.target;
     if (
-      quickPrefsPopover?.contains(target) ||
-      btnQuickPrefs?.contains(target)
+      quickPrefsOpen &&
+      !quickPrefsPopover?.contains(target) &&
+      !btnQuickPrefs?.contains(target)
     ) {
-      return;
+      setQuickPrefsOpen(false);
     }
-    setQuickPrefsOpen(false);
+    if (
+      recentProjectsOpen &&
+      !recentProjectsPopover?.contains(target) &&
+      !btnRecentProjects?.contains(target)
+    ) {
+      setRecentProjectsOpen(false);
+    }
   });
 
   document.addEventListener("keydown", (e) => {
-    if (quickPrefsOpen && e.key === "Escape") {
+    if (e.key !== "Escape") return;
+    if (quickPrefsOpen) {
       e.preventDefault();
       setQuickPrefsOpen(false, { restoreFocus: true });
+      return;
+    }
+    if (recentProjectsOpen) {
+      e.preventDefault();
+      setRecentProjectsOpen(false, { restoreFocus: true });
     }
   });
 
@@ -2985,11 +3278,13 @@ async function initApp() {
     if (state.writeMode === "continuous") return;
     setWriteMode("continuous");
     markDirty();
+    schedulePersistSessionPrefs();
   });
   btnModePdfRegions?.addEventListener("click", () => {
     if (state.writeMode === "pdf_regions") return;
     setWriteMode("pdf_regions");
     markDirty();
+    schedulePersistSessionPrefs();
   });
   if (btnInsertFigure) {
     btnInsertFigure.addEventListener("click", handleInsertFigureClick);
@@ -3146,21 +3441,101 @@ async function initApp() {
     applyTheme(settingsThemeSelect.value)
   );
 
+  selectContinuousPreset?.addEventListener("change", () => {
+    const selectedName = selectContinuousPreset.value;
+    if (btnDeleteContinuousPreset) {
+      btnDeleteContinuousPreset.disabled = !selectedName;
+    }
+    if (!selectedName) return;
+    const preset = state.continuousPresets.find((p) => p.name === selectedName);
+    if (preset) {
+      applyContinuousPreset(preset);
+    }
+  });
+
+  btnSaveContinuousPreset?.addEventListener("click", async () => {
+    if (typeof api.save_global_preset !== "function") return;
+    const rawName = await promptInput({
+      title: t("presets.promptTitle"),
+      message: t("presets.promptMessage"),
+      placeholder: t("presets.promptPlaceholder"),
+      defaultValue: selectContinuousPreset?.value || "",
+      confirmLabel: t("presets.saveBtn"),
+      cancelLabel: t("common.cancel"),
+    });
+    if (!rawName) return;
+    const presetLabel = selectPaperPreset.value;
+    const paperObj = state.paperPresets.find((p) => p.label === presetLabel);
+    const microRatio = sliderMicroVariation
+      ? clampMicroVariation(Number.parseFloat(sliderMicroVariation.value) / 100)
+      : 0.5;
+    const payload = {
+      name: rawName,
+      papel_preset: presetLabel,
+      paper_style: paperObj?.paper_style ?? null,
+      pen_instrument: state.penInstrument,
+      fold_mode: state.foldMode,
+      finish_mode: state.finishMode,
+      cor_padrao: editor.getDefaultColor(),
+      escala: Number.parseFloat(sliderScale.value),
+      espacamento: Number.parseFloat(sliderSpacing.value),
+      ritmo_humano: Boolean(chkRitmo.checked),
+      variacao_intensidade: microRatio,
+      page_size: state.pageSizePreset,
+      export_quality: state.exportQuality,
+    };
+    try {
+      const res = await api.save_global_preset("continuous", payload);
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      state.continuousPresets = Array.isArray(res.presets) ? res.presets : [];
+      renderContinuousPresetOptions(res.preset?.name || rawName);
+      showToast(
+        t("presets.savedToast", { name: res.preset?.name || rawName }),
+        "success"
+      );
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    }
+  });
+
+  btnDeleteContinuousPreset?.addEventListener("click", async () => {
+    const selectedName = selectContinuousPreset?.value;
+    if (!selectedName || typeof api.delete_global_preset !== "function") return;
+    try {
+      const res = await api.delete_global_preset("continuous", selectedName);
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      state.continuousPresets = Array.isArray(res.presets) ? res.presets : [];
+      renderContinuousPresetOptions("");
+      showToast(t("presets.deletedToast"), "info");
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    }
+  });
+
   selectPaperPreset.addEventListener("change", () => {
     syncPageSizeUI();
     markDirty();
+    schedulePersistSessionPrefs();
     scheduleAutoPreview("control");
   });
 
   selectPenInstrument?.addEventListener("change", () => {
     state.penInstrument = selectPenInstrument.value || "ballpoint";
     markDirty();
+    schedulePersistSessionPrefs();
     scheduleAutoPreview("control");
   });
 
   selectFoldMode?.addEventListener("change", () => {
     state.foldMode = selectFoldMode.value || "none";
     markDirty();
+    schedulePersistSessionPrefs();
     scheduleAutoPreview("control");
   });
 
@@ -3168,6 +3543,7 @@ async function initApp() {
     state.finishMode = selectFinishMode.value || "clean";
     syncPhysicalArsenalUI();
     markDirty();
+    schedulePersistSessionPrefs();
     scheduleAutoPreview("control");
   });
 
@@ -3227,6 +3603,7 @@ async function initApp() {
     state.exportQuality = selectExportQuality.value || "lossless";
     syncExportQualityUI();
     markDirty();
+    schedulePersistSessionPrefs();
   });
 
   chkBookletMode?.addEventListener("change", () => {
@@ -3286,12 +3663,14 @@ async function initApp() {
   sliderScale.addEventListener("input", () => {
     valScale.textContent = Number.parseFloat(sliderScale.value).toFixed(2);
     markDirty();
+    schedulePersistSessionPrefs();
     scheduleAutoPreview("control");
   });
 
   sliderSpacing.addEventListener("input", () => {
     valSpacing.textContent = Number.parseFloat(sliderSpacing.value).toFixed(2);
     markDirty();
+    schedulePersistSessionPrefs();
     scheduleAutoPreview("control");
   });
 
@@ -3419,6 +3798,36 @@ async function initApp() {
   });
 
   // Initial state hydration
+  const sessionPrefs = initRes.session_preferences || {};
+  if (sessionPrefs.last_profile_id) {
+    const matchedLast = findProfileByRef(sessionPrefs.last_profile_id);
+    if (matchedLast) {
+      state.activeProfile = matchedLast.caminho;
+    }
+  }
+  if (sessionPrefs.last_pen_instrument) {
+    state.penInstrument = sessionPrefs.last_pen_instrument;
+  }
+  if (sessionPrefs.last_fold_mode) {
+    state.foldMode = sessionPrefs.last_fold_mode;
+  }
+  if (sessionPrefs.last_finish_mode) {
+    state.finishMode = sessionPrefs.last_finish_mode;
+  }
+  if (sessionPrefs.last_export_quality) {
+    state.exportQuality = sessionPrefs.last_export_quality;
+  }
+  if (Number.isFinite(Number(sessionPrefs.last_escala))) {
+    const sc = Math.min(1.1, Math.max(0.35, Number(sessionPrefs.last_escala)));
+    sliderScale.value = sc.toFixed(2);
+    valScale.textContent = sc.toFixed(2);
+  }
+  if (Number.isFinite(Number(sessionPrefs.last_espacamento))) {
+    const sp = Math.min(1.3, Math.max(0.6, Number(sessionPrefs.last_espacamento)));
+    sliderSpacing.value = sp.toFixed(2);
+    valSpacing.textContent = sp.toFixed(2);
+  }
+
   chkRitmo.checked = Boolean(initRes.defaults?.ritmo_humano ?? true);
   setMicroVariationValue(initRes.defaults?.micro_variacao ?? 0.5);
   syncPhysicalArsenalUI();
@@ -3467,14 +3876,25 @@ async function initApp() {
       getLanguage()
   );
   applyLanguage(savedLang, false);
+  if (
+    sessionPrefs.last_paper_preset &&
+    state.paperPresets.some((p) => p.label === sessionPrefs.last_paper_preset)
+  ) {
+    selectPaperPreset.value = sessionPrefs.last_paper_preset;
+  }
+  if (sessionPrefs.last_write_mode === "pdf_regions") {
+    setWriteMode("pdf_regions", { skipRender: true });
+  }
   syncSidebarUI();
   syncInspectorToggleUI();
   updatePreviewPanHint();
-  updateProjectBadge();
+  setDirtyState(false);
   updateVersionUI();
 
   hasBooted = true;
-  if (
+  if (state.writeMode === "pdf_regions") {
+    pdfRegions.activate();
+  } else if (
     !state.currentProjectPath &&
     !state.dirty &&
     state.writeMode === "continuous" &&

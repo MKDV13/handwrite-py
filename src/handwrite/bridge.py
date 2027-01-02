@@ -235,7 +235,7 @@ EDITOR_SPLIT_RATIO_MAX = 0.72
 
 DROP_PROJECT_EXTS: frozenset[str] = frozenset({".hwpy"})
 DROP_LAYOUT_EXTS: frozenset[str] = frozenset({".json"})
-DROP_DOCUMENT_EXTS: frozenset[str] = frozenset({".docx", ".md", ".markdown", ".txt"})
+DROP_DOCUMENT_EXTS: frozenset[str] = frozenset({".docx", ".md", ".markdown", ".txt", ".pdf"})
 DROP_IMAGE_EXTS: frozenset[str] = frozenset(
     {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 )
@@ -783,6 +783,8 @@ class HandwriteBridge(
         self._pdf_doc_mutation_lock = threading.RLock()
         self._window = window
         self._native_drop_enabled: bool = False
+        self._dirty_state: bool = False
+        self._closing_approved: bool = False
         self._figures: dict[str, dict[str, Any]] = {}
         self._drop_temp_dir: Path | None = None
         self._drop_temp_finalizer: weakref.finalize | None = None
@@ -1672,7 +1674,7 @@ class HandwriteBridge(
                     "Texto (*.txt)",
                     "PDF (*.pdf)",
                 ),
-                directory=str(self._base_dir),
+                directory=self._get_dialog_dir("last_open_dir", self._base_dir),
             )
             path = _extract_single_path(escolhido)
             if not path:
@@ -1688,6 +1690,7 @@ class HandwriteBridge(
                     "source_type": None,
                     "filename": None,
                 }
+            self._remember_dialog_dir("last_open_dir", path)
             return self.import_document(path, replace_existing=replace_existing)
         except Exception as exc:
             return _err(
@@ -1716,7 +1719,7 @@ class HandwriteBridge(
                         "save",
                         file_types=("Projeto HandwritePy (*.hwpy)",),
                         save_filename="projeto.hwpy",
-                        directory=str(self._base_dir),
+                        directory=self._get_dialog_dir("last_open_dir", self._base_dir),
                     )
                     destino_str = _extract_single_path(escolhido)
                     if not destino_str:
@@ -1774,20 +1777,43 @@ class HandwriteBridge(
                 mode_val = (
                     str(state_to_save.get("mode") or "continuous").strip().lower()
                 )
-                if mode_val == "pdf_regions":
-                    state_to_save["pdf_document"] = (
-                        self._build_pdf_document_state_for_save(
-                            state_to_save.get("pdf_document")
-                        )
-                    )
-                elif mode_val == "continuous":
+                clear_pdf_doc = bool(state_to_save.pop("clear_pdf_document", False))
+                if clear_pdf_doc:
                     state_to_save["pdf_document"] = None
+                elif (
+                    "pdf_document" in state_to_save
+                    and state_to_save.get("pdf_document") is None
+                    and mode_val != "pdf_regions"
+                ):
+                    state_to_save["pdf_document"] = None
+                else:
+                    pdf_document = self._build_pdf_document_state_for_save(
+                        state_to_save.get("pdf_document")
+                    )
+                    if (
+                        mode_val == "continuous"
+                        and not state_to_save.get("regions")
+                        and isinstance(pdf_document, dict)
+                        and pdf_document.get("path")
+                    ):
+                        with self._state_lock:
+                            drop_temp_dir = self._drop_temp_dir
+                        if drop_temp_dir is not None:
+                            pdf_path = Path(str(pdf_document["path"])).resolve()
+                            drop_root = drop_temp_dir.resolve()
+                            if pdf_path.is_relative_to(drop_root):
+                                pdf_document = None
+                    state_to_save["pdf_document"] = pdf_document
             else:
                 state_to_save = state
 
             destino_str = reject_unc_path(destino_str, "Caminho de projeto")
             saved_path = _resolve_lazy_export("save_project")(destino_str, state_to_save)
-            return _ok({"path": str(saved_path)})
+            self._remember_dialog_dir("last_open_dir", saved_path)
+            recent = self._record_recent_project(saved_path)
+            with self._state_lock:
+                self._dirty_state = False
+            return _ok({"path": str(saved_path), "recent_projects": recent})
         except Exception as exc:
             return _err(exc, {"path": None})
 
@@ -1800,7 +1826,7 @@ class HandwriteBridge(
                         "open",
                         allow_multiple=False,
                         file_types=("Projeto HandwritePy (*.hwpy)", "Todos (*.*)"),
-                        directory=str(self._base_dir),
+                        directory=self._get_dialog_dir("last_open_dir", self._base_dir),
                     )
                     origem_str = _extract_single_path(escolhido)
                     if not origem_str:
@@ -1819,6 +1845,9 @@ class HandwriteBridge(
             pdf_doc_info = self._hydrate_pdf_document_from_project(state)
             with self._state_lock:
                 self._figures = prepared_figures
+                self._dirty_state = False
+            self._remember_dialog_dir("last_open_dir", origem_str)
+            recent = self._record_recent_project(origem_str)
             raw_profile = str(state.get("profile") or "").strip()
             matched = (
                 self._match_available_profile(raw_profile) if raw_profile else None
@@ -1832,6 +1861,7 @@ class HandwriteBridge(
                     "resolved_profile": matched["caminho"] if matched else None,
                     "resolved_profile_id": matched["id"] if matched else None,
                     "profile_missing": bool(raw_profile and matched is None),
+                    "recent_projects": recent,
                 }
             )
         except Exception as exc:

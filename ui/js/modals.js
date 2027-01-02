@@ -152,9 +152,99 @@ export function createModals() {
     });
   }
 
+  function promptInput(options = null) {
+    if (activeConfirmResolve) {
+      return Promise.resolve(null);
+    }
+
+    const modal = document.getElementById("modal-prompt-input");
+    const titleEl = document.getElementById("modal-prompt-title");
+    const msgEl = document.getElementById("modal-prompt-message");
+    const fieldEl = document.getElementById("modal-prompt-field");
+    const confirmBtn = document.getElementById("btn-prompt-confirm");
+    const cancelBtn = document.getElementById("btn-prompt-cancel");
+    if (!modal || !titleEl || !msgEl || !fieldEl || !confirmBtn || !cancelBtn) {
+      return Promise.resolve(null);
+    }
+
+    const origConfirmLabel = confirmBtn.textContent;
+    const origCancelLabel = cancelBtn.textContent;
+    const returnFocusEl =
+      document.activeElement && typeof document.activeElement.focus === "function"
+        ? document.activeElement
+        : null;
+
+    titleEl.textContent = String(options?.title || "");
+    msgEl.textContent = String(options?.message || "");
+    msgEl.classList.toggle("is-hidden", !msgEl.textContent);
+    fieldEl.placeholder = String(options?.placeholder || "");
+    fieldEl.value = String(options?.defaultValue ?? "");
+    if (options?.confirmLabel) {
+      confirmBtn.textContent = String(options.confirmLabel);
+    }
+    if (options?.cancelLabel) {
+      cancelBtn.textContent = String(options.cancelLabel);
+    }
+
+    modal.classList.remove("is-hidden");
+    setTimeout(() => {
+      fieldEl.focus();
+      fieldEl.select?.();
+    }, 0);
+
+    return new Promise((resolve) => {
+      activeConfirmResolve = resolve;
+      const cleanup = (answer) => {
+        modal.classList.add("is-hidden");
+        confirmBtn.textContent = origConfirmLabel;
+        cancelBtn.textContent = origCancelLabel;
+        confirmBtn.removeEventListener("click", onConfirm);
+        cancelBtn.removeEventListener("click", onCancel);
+        fieldEl.removeEventListener("keydown", onFieldKeyDown);
+        modal.removeEventListener("click", onBackdropClick);
+        window.removeEventListener("keydown", onKeyDown);
+        activeConfirmResolve = null;
+        if (returnFocusEl && typeof returnFocusEl.focus === "function") {
+          returnFocusEl.focus();
+        }
+        resolve(answer);
+      };
+      const onConfirm = () => {
+        const trimmed = fieldEl.value.trim();
+        if (!trimmed) {
+          fieldEl.focus();
+          return;
+        }
+        cleanup(trimmed);
+      };
+      const onCancel = () => cleanup(null);
+      const onFieldKeyDown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          onConfirm();
+        }
+      };
+      const onBackdropClick = (e) => {
+        if (e.target === modal) cleanup(null);
+      };
+      const onKeyDown = (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          cleanup(null);
+        }
+      };
+      confirmBtn.addEventListener("click", onConfirm);
+      cancelBtn.addEventListener("click", onCancel);
+      fieldEl.addEventListener("keydown", onFieldKeyDown);
+      modal.addEventListener("click", onBackdropClick);
+      window.addEventListener("keydown", onKeyDown);
+    });
+  }
+
   function isAnyModalOpen() {
     for (const id of [
       "modal-confirm",
+      "modal-prompt-input",
       "modal-new-profile",
       "modal-digital-pad",
       "replicate-regions-modal",
@@ -165,5 +255,5 @@ export function createModals() {
     return false;
   }
 
-  return { showToast, confirmAction, chooseAction, isAnyModalOpen };
+  return { showToast, confirmAction, chooseAction, promptInput, isAnyModalOpen };
 }

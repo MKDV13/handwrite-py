@@ -5,9 +5,12 @@ from __future__ import annotations
 import ctypes
 import errno
 import logging
+import math
 import mimetypes
 import socket
 import sys
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -282,6 +285,17 @@ MAX_INITIAL_WINDOW_WIDTH = 1520
 MAX_INITIAL_WINDOW_HEIGHT = 960
 DEFAULT_WORK_AREA: tuple[int, int] = (1280, 800)
 SPI_GETWORKAREA = 0x0030
+MB_YESNOCANCEL = 0x00000003
+MB_ICONWARNING = 0x00000030
+MB_SETFOREGROUND = 0x00010000
+IDYES = 6
+IDNO = 7
+
+
+def _is_valid_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(float(value))
 
 
 def calcular_geometria_janela_inicial(work_w: int, work_h: int) -> tuple[int, int]:
@@ -309,10 +323,170 @@ def calcular_geometria_janela_inicial(work_w: int, work_h: int) -> tuple[int, in
     return int(width), int(height)
 
 
-def _obter_work_area_windows() -> tuple[int, int]:
-    """Consulta SPI_GETWORKAREA no Windows para respeitar escala DPI e barra de tarefas."""
+def resolver_geometria_janela_salva(
+    saved_geom: Any,
+    work_area: tuple[int, int, int, int],
+) -> dict[str, Any]:
+    """Valida e clampa geometria salva da janela contra a area util atual (wx, wy, ww, wh)."""
+    if (
+        not isinstance(work_area, (tuple, list))
+        or len(work_area) != 4
+        or not all(_is_valid_number(v) for v in work_area)
+        or int(work_area[2]) <= 0
+        or int(work_area[3]) <= 0
+    ):
+        wx, wy, ww, wh = 0, 0, DEFAULT_WORK_AREA[0], DEFAULT_WORK_AREA[1]
+    else:
+        wx, wy, ww, wh = (int(round(float(v))) for v in work_area)
+
+    def_w, def_h = calcular_geometria_janela_inicial(ww, wh)
+    def_x = wx + max(0, (ww - def_w) // 2)
+    def_y = wy + max(0, (wh - def_h) // 2)
+
+    if not isinstance(saved_geom, dict):
+        return {
+            "width": def_w,
+            "height": def_h,
+            "x": def_x,
+            "y": def_y,
+            "maximized": False,
+            "restored": False,
+        }
+
+    raw_w = saved_geom.get("width")
+    raw_h = saved_geom.get("height")
+    if not (_is_valid_number(raw_w) and _is_valid_number(raw_h)):
+        return {
+            "width": def_w,
+            "height": def_h,
+            "x": def_x,
+            "y": def_y,
+            "maximized": False,
+            "restored": False,
+        }
+
+    w_num = int(round(float(raw_w)))
+    h_num = int(round(float(raw_h)))
+    if w_num <= 0 or h_num <= 0:
+        return {
+            "width": def_w,
+            "height": def_h,
+            "x": def_x,
+            "y": def_y,
+            "maximized": False,
+            "restored": False,
+        }
+
+    min_w = min(MIN_WINDOW_WIDTH, ww)
+    min_h = min(MIN_WINDOW_HEIGHT, wh)
+    width = min(ww, max(min_w, w_num))
+    height = min(wh, max(min_h, h_num))
+
+    raw_x = saved_geom.get("x")
+    raw_y = saved_geom.get("y")
+    x_val = int(round(float(raw_x))) if _is_valid_number(raw_x) else def_x
+    y_val = int(round(float(raw_y))) if _is_valid_number(raw_y) else def_y
+
+    max_x = wx + max(0, ww - width)
+    max_y = wy + max(0, wh - height)
+    x_clamped = min(max_x, max(wx, x_val))
+    y_clamped = min(max_y, max(wy, y_val))
+
+    maximized_raw = saved_geom.get("maximized")
+    maximized = bool(maximized_raw) if isinstance(maximized_raw, bool) else False
+
+    return {
+        "width": int(width),
+        "height": int(height),
+        "x": int(x_clamped),
+        "y": int(y_clamped),
+        "maximized": maximized,
+        "restored": True,
+    }
+
+
+def decidir_fechamento_janela(
+    is_dirty: bool,
+    prompt_fn: Callable[[], str],
+    trigger_save_fn: Callable[[], None],
+) -> bool:
+    """Decide se o evento closing deve encerrar a janela sem bloquear o WebView2."""
+    if not is_dirty:
+        return True
+    decision = str(prompt_fn() or "cancel").strip().lower()
+    if decision == "discard":
+        return True
+    if decision == "save":
+        trigger_save_fn()
+        return False
+    return False
+
+
+def _confirmar_fechamento_nativo(title: str, message: str) -> str:
+    """Exibe dialogo nativo Win32 (Sim=Salvar e sair, Nao=Descartar, Cancelar)."""
     if sys.platform != "win32":
-        return DEFAULT_WORK_AREA
+        return "cancel"
+    try:
+        resp = int(
+            ctypes.windll.user32.MessageBoxW(
+                0,
+                str(message),
+                str(title),
+                MB_YESNOCANCEL | MB_ICONWARNING | MB_SETFOREGROUND,
+            )
+        )
+        if resp == IDYES:
+            return "save"
+        if resp == IDNO:
+            return "discard"
+        return "cancel"
+    except Exception:
+        logger.debug("Falha ao exibir MessageBoxW de fechamento", exc_info=True)
+        return "cancel"
+
+
+def _capturar_geometria_janela(window: Any) -> dict[str, Any] | None:
+    """Captura dimensoes, posicao e estado maximizado atuais da janela."""
+    if window is None:
+        return None
+    try:
+        width = getattr(window, "width", None)
+        height = getattr(window, "height", None)
+        x = getattr(window, "x", None)
+        y = getattr(window, "y", None)
+        if not all(_is_valid_number(v) for v in (width, height, x, y)):
+            return None
+        w_int = int(round(float(width)))
+        h_int = int(round(float(height)))
+        if w_int <= 0 or h_int <= 0:
+            return None
+        maximized = bool(getattr(window, "maximized", False))
+        if sys.platform == "win32" and not maximized:
+            native = getattr(window, "native", None)
+            hwnd = getattr(native, "Handle", None)
+            if hwnd is not None:
+                try:
+                    raw_handle = int(hwnd.ToInt64()) if hasattr(hwnd, "ToInt64") else int(hwnd)
+                    if raw_handle:
+                        maximized = bool(ctypes.windll.user32.IsZoomed(raw_handle))
+                except Exception:
+                    pass
+        return {
+            "width": w_int,
+            "height": h_int,
+            "x": int(round(float(x))),
+            "y": int(round(float(y))),
+            "maximized": maximized,
+        }
+    except Exception:
+        logger.debug("Falha ao capturar geometria atual da janela", exc_info=True)
+        return None
+
+
+def _obter_work_area_rect_windows() -> tuple[int, int, int, int]:
+    """Consulta SPI_GETWORKAREA no Windows retornando (left, top, width, height)."""
+    if sys.platform != "win32":
+        return (0, 0, DEFAULT_WORK_AREA[0], DEFAULT_WORK_AREA[1])
     try:
 
         class _RECT(ctypes.Structure):
@@ -333,10 +507,16 @@ def _obter_work_area_windows() -> tuple[int, int]:
         work_w = int(rect.right - rect.left)
         work_h = int(rect.bottom - rect.top)
         if ok and work_w > 0 and work_h > 0:
-            return work_w, work_h
+            return int(rect.left), int(rect.top), work_w, work_h
     except Exception:
         logger.debug("Falha ao consultar SPI_GETWORKAREA; usando fallback.", exc_info=True)
-    return DEFAULT_WORK_AREA
+    return (0, 0, DEFAULT_WORK_AREA[0], DEFAULT_WORK_AREA[1])
+
+
+def _obter_work_area_windows() -> tuple[int, int]:
+    """Consulta SPI_GETWORKAREA no Windows para respeitar escala DPI e barra de tarefas."""
+    _, _, work_w, work_h = _obter_work_area_rect_windows()
+    return work_w, work_h
 
 
 def _cleanup_post_boot_update_artifacts(base_dir: Path) -> dict[str, Any]:
@@ -372,19 +552,73 @@ def main() -> None:
         demo_dir = resolve_demo_profile()
     effective_res_dir = demo_dir.parent.parent if (demo_dir / "metadados.json").is_file() else res_dir
 
-    work_w, work_h = _obter_work_area_windows()
-    win_width, win_height = calcular_geometria_janela_inicial(work_w, work_h)
+    work_area = _obter_work_area_rect_windows()
     bridge = HandwriteBridge(base_dir=base_dir, resource_dir=effective_res_dir)
+    geom = resolver_geometria_janela_salva(
+        bridge.get_saved_window_geometry(), work_area
+    )
+    window_kwargs: dict[str, Any] = {}
+    if geom.get("restored"):
+        window_kwargs["x"] = geom["x"]
+        window_kwargs["y"] = geom["y"]
+        window_kwargs["maximized"] = bool(geom.get("maximized", False))
     window = webview.create_window(
         title="HandwritePy",
         url=str(index_path),
         js_api=bridge,
-        width=win_width,
-        height=win_height,
+        width=geom["width"],
+        height=geom["height"],
         min_size=(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT),
         text_select=True,
+        **window_kwargs,
     )
     bridge._set_window(window)
+
+    def _persist_geometry() -> None:
+        try:
+            snap = _capturar_geometria_janela(window)
+            if snap is not None:
+                bridge.save_window_geometry(snap)
+        except Exception:
+            logger.debug("Falha ao salvar geometria da janela", exc_info=True)
+
+    def _on_closing() -> bool:
+        if bridge.is_closing_approved():
+            _persist_geometry()
+            return True
+
+        def _prompt() -> str:
+            strings = bridge.get_close_confirm_strings()
+            return _confirmar_fechamento_nativo(strings["title"], strings["message"])
+
+        def _trigger_save() -> None:
+            def _eval() -> None:
+                try:
+                    window.evaluate_js(
+                        "window.__handwriteSaveAndClose && window.__handwriteSaveAndClose()"
+                    )
+                except Exception:
+                    logger.debug(
+                        "Falha ao disparar salvamento antes de fechar", exc_info=True
+                    )
+
+            timer = threading.Timer(0.05, _eval)
+            timer.daemon = True
+            timer.start()
+
+        allow = decidir_fechamento_janela(
+            bridge.is_dirty(),
+            _prompt,
+            _trigger_save,
+        )
+        if allow:
+            _persist_geometry()
+        return allow
+
+    try:
+        window.events.closing += _on_closing
+    except Exception:
+        logger.debug("Falha ao registrar protecao ao fechar a janela", exc_info=True)
     try:
         window.events.closed += bridge.shutdown
     except Exception:

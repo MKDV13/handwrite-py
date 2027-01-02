@@ -28,6 +28,7 @@ import uuid
 import warnings
 import webbrowser  # noqa: F401
 import weakref
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -184,6 +185,10 @@ def __dir__() -> list[str]:
 PREVIEW_MAX_WIDTH_PX = 1100
 PDF_REGIONS_PREVIEW_MAX_WIDTH_PX = 1600
 PREVIEW_JPEG_QUALITY = 92
+PREVIEW_CONTINUOUS_DPI = 135
+PREVIEW_CONTINUOUS_JPEG_QUALITY = 86
+PDF_REGIONS_PREVIEW_MIN_DPI = 120
+PDF_REGIONS_PREVIEW_MAX_DPI = 150
 PREVIEW_DEFAULT_MAX_PAGES = 10
 
 SUPPORTED_UI_LANGUAGES: tuple[str, ...] = ("pt-BR", "en", "es", "ru", "fr")
@@ -752,7 +757,184 @@ class HandwriteBridge(
         self._update_download_manager: UpdateDownloadManager | None = None
         self._update_apply_in_progress: bool = False
         self._shutdown_timer: threading.Timer | None = None
+        self._shutdown_event = threading.Event()
+        self._ops_lock = threading.RLock()
+        self._ops_cond = threading.Condition(self._ops_lock)
+        self._active_operations: int = 0
+        self._active_cancel_events: set[threading.Event] = set()
+        self._protected_temp_paths: dict[str, int] = {}
+        self._preview_gen_lock = threading.Lock()
+        self._continuous_preview_gen: int = 0
+        self._continuous_preview_cancel: threading.Event | None = None
+        self._regions_preview_gen: int = 0
+        self._regions_preview_cancel: threading.Event | None = None
         self._cleanup_orphaned_drop_temp_dirs()
+
+    @contextlib.contextmanager
+    def _track_operation(
+        self,
+        *,
+        cancel_event: threading.Event | None = None,
+        protected_paths: Iterable[str | Path | None] | None = None,
+    ) -> Iterator[threading.Event]:
+        """Rastreia operacao ativa e protege caminhos temporarios contra remocao."""
+        op_cancel = cancel_event if cancel_event is not None else threading.Event()
+        resolved_keys: list[str] = []
+        if protected_paths:
+            seen_keys: set[str] = set()
+            for raw_p in protected_paths:
+                if raw_p is None or str(raw_p).strip() == "":
+                    continue
+                try:
+                    key = str(Path(raw_p).resolve())
+                except OSError:
+                    continue
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    resolved_keys.append(key)
+
+        with self._ops_cond:
+            self._active_operations += 1
+            self._active_cancel_events.add(op_cancel)
+            for key in resolved_keys:
+                self._protected_temp_paths[key] = (
+                    self._protected_temp_paths.get(key, 0) + 1
+                )
+            if self._shutdown_event.is_set():
+                op_cancel.set()
+
+        try:
+            yield op_cancel
+        finally:
+            with self._ops_cond:
+                self._active_cancel_events.discard(op_cancel)
+                for key in resolved_keys:
+                    next_count = self._protected_temp_paths.get(key, 0) - 1
+                    if next_count <= 0:
+                        self._protected_temp_paths.pop(key, None)
+                    else:
+                        self._protected_temp_paths[key] = next_count
+                self._active_operations = max(0, self._active_operations - 1)
+                if self._active_operations == 0:
+                    self._ops_cond.notify_all()
+
+    def _is_temp_path_protected(self, candidate: Path | str) -> bool:
+        """Retorna True se algum worker ativo estiver usando candidate ou descendente/ancestral."""
+        try:
+            cand = Path(candidate).resolve()
+        except OSError:
+            return False
+        cand_str = str(cand)
+        with self._ops_cond:
+            if not self._protected_temp_paths:
+                return False
+            for active_str in self._protected_temp_paths:
+                if active_str == cand_str:
+                    return True
+                active_path = Path(active_str)
+                if cand in active_path.parents or active_path in cand.parents:
+                    return True
+        return False
+
+    def _begin_preview_generation(self, kind: str) -> tuple[int, threading.Event]:
+        """Inicia nova geracao de preview e cancela cooperativamente a anterior."""
+        with self._preview_gen_lock:
+            new_ev = threading.Event()
+            if self._shutdown_event.is_set():
+                new_ev.set()
+            if kind == "regions":
+                prev = self._regions_preview_cancel
+                self._regions_preview_gen += 1
+                gen = self._regions_preview_gen
+                self._regions_preview_cancel = new_ev
+            else:
+                prev = self._continuous_preview_cancel
+                self._continuous_preview_gen += 1
+                gen = self._continuous_preview_gen
+                self._continuous_preview_cancel = new_ev
+        if prev is not None:
+            prev.set()
+        return gen, new_ev
+
+    def _is_preview_generation_stale(
+        self, kind: str, gen: int, ev: threading.Event
+    ) -> bool:
+        if ev.is_set() or self._shutdown_event.is_set():
+            return True
+        with self._preview_gen_lock:
+            cur_gen = (
+                self._regions_preview_gen
+                if kind == "regions"
+                else self._continuous_preview_gen
+            )
+            return cur_gen != gen
+
+    @staticmethod
+    def _invalidate_glyph_cache_if_loaded(perfil_dir: Path | None = None) -> None:
+        renderer_mod = sys.modules.get("handwrite.renderer")
+        if renderer_mod is not None:
+            fn = getattr(renderer_mod, "limpar_cache_glifos", None)
+            if callable(fn):
+                fn(perfil_dir)
+
+    @classmethod
+    def _clear_memory_caches_if_loaded(cls) -> None:
+        cls._invalidate_glyph_cache_if_loaded(None)
+        paper_mod = sys.modules.get("handwrite.paper")
+        if paper_mod is not None:
+            fn = getattr(paper_mod, "limpar_caches_papel", None)
+            if callable(fn):
+                fn()
+
+    def shutdown(self, *_args: Any, timeout: float = 5.0) -> dict[str, Any]:
+        """Coordena encerramento cooperativo: cancela operacoes, aguarda e limpa temporarios/caches."""
+        self._shutdown_event.set()
+        with self._state_lock:
+            timer = self._shutdown_timer
+            self._shutdown_timer = None
+            manager = self._update_download_manager
+        if timer is not None:
+            with contextlib.suppress(Exception):
+                timer.cancel()
+        if manager is not None:
+            with contextlib.suppress(Exception):
+                if manager.is_active():
+                    manager.cancel()
+                    manager.wait(timeout=min(1.0, max(0.0, float(timeout))))
+
+        with self._preview_gen_lock:
+            if self._continuous_preview_cancel is not None:
+                self._continuous_preview_cancel.set()
+            if self._regions_preview_cancel is not None:
+                self._regions_preview_cancel.set()
+
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._ops_cond:
+            for ev in list(self._active_cancel_events):
+                ev.set()
+            while self._active_operations > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    break
+                self._ops_cond.wait(timeout=remaining)
+            active_remaining = self._active_operations
+
+        cleanup_res: dict[str, Any] = {"cleaned": False}
+        with contextlib.suppress(Exception):
+            cleanup_res = self._cleanup_dropped_temp_files()
+        with contextlib.suppress(Exception):
+            self._clear_memory_caches_if_loaded()
+        return _ok(
+            {
+                "shutdown": True,
+                "active_remaining": int(active_remaining),
+                "cleaned": bool(cleanup_res.get("cleaned", False)),
+            }
+        )
+
+    def _cleanup_for_exit(self) -> None:
+        """Override cooperativo chamado ao finalizar o loop do pywebview."""
+        self.shutdown()
 
     def _parse_render_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Normaliza payload de renderizacao vindo do frontend."""
@@ -933,9 +1115,62 @@ class HandwriteBridge(
     # Preferencias de interface e estado inicial
     # ------------------------------------------------------------------
 
-    def render_preview(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Renderiza paginas e retorna JPEGs (<= 1100px largura) em data URL."""
+    def render_preview(
+        self,
+        payload: dict[str, Any],
+        page_index: int | None = None,
+    ) -> dict[str, Any]:
+        """Renderiza apenas a pagina visivel (~135 DPI) em JPEG compacto com cancelamento por geracao."""
         t0 = time.perf_counter()
+        req_page_index = 0
+        try:
+            raw_page_idx = (
+                page_index
+                if page_index is not None
+                else (payload.get("page_index") if isinstance(payload, dict) else None)
+            )
+            if raw_page_idx is not None:
+                req_page_index = _validate_strict_int(raw_page_idx, "page_index")
+                if req_page_index < 0:
+                    raise ValueError("page_index deve ser >= 0.")
+        except Exception as exc:
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return _err(
+                exc,
+                {
+                    "cancelled": False,
+                    "pages": [],
+                    "image": None,
+                    "page_index": 0,
+                    "total_pages": 0,
+                    "num_pages": 0,
+                    "truncated": False,
+                    "ausentes": [],
+                    "elapsed_ms": elapsed_ms,
+                },
+            )
+
+        gen, cancel_event = self._begin_preview_generation("continuous")
+
+        def _cancelled_response() -> dict[str, Any]:
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return _ok(
+                {
+                    "cancelled": True,
+                    "pages": [],
+                    "image": None,
+                    "page_index": req_page_index,
+                    "total_pages": 0,
+                    "num_pages": 0,
+                    "truncated": False,
+                    "ausentes": [],
+                    "elapsed_ms": elapsed_ms,
+                }
+            )
+
+        if self._is_preview_generation_stale("continuous", gen, cancel_event):
+            return _cancelled_response()
+
         try:
             params = self._parse_render_payload(payload)
             params.pop("export_quality", None)
@@ -946,90 +1181,133 @@ class HandwriteBridge(
 
             info_out: dict[str, Any] = {}
             pages_urls: list[str] = []
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)
-                patched_render = globals().get("renderizar_paginas")
-                ausentes_fallback: list[str] | None = None
-                remaining_pages: list[Any] = []
-                if (
-                    patched_render is not None
-                    and patched_render
-                    is not importlib.import_module("handwrite.renderer").renderizar_paginas
-                ):
-                    raw_pages, ausentes_raw = patched_render(
-                        **params, info_out=info_out
-                    )
-                    ausentes_fallback = list(ausentes_raw)
-                    remaining_pages = list(raw_pages)
-                    page_iter: Any = iter(remaining_pages)
-                else:
-                    page_iter = _resolve_lazy_export("iter_renderizar_paginas")(
-                        **params, info_out=info_out
-                    )
-                try:
-                    for pagina in page_iter:
-                        if remaining_pages and remaining_pages[0] is pagina:
-                            remaining_pages.pop(0)
-                        rgb: Image.Image | None = None
-                        buf: io.BytesIO | None = None
-                        try:
-                            rgb = pagina.convert("RGB")
-                            if rgb.width > PREVIEW_MAX_WIDTH_PX:
-                                ratio = PREVIEW_MAX_WIDTH_PX / float(rgb.width)
-                                new_h = max(1, int(round(rgb.height * ratio)))
-                                resized = rgb.resize(
-                                    (PREVIEW_MAX_WIDTH_PX, new_h),
-                                    resample=Image.Resampling.LANCZOS,
-                                )
-                                rgb.close()
-                                rgb = resized
-                            buf = io.BytesIO()
-                            rgb.save(
-                                buf,
-                                format="JPEG",
-                                quality=PREVIEW_JPEG_QUALITY,
-                                optimize=True,
-                            )
-                            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-                            pages_urls.append(f"data:image/jpeg;base64,{b64}")
-                        finally:
-                            if buf is not None:
-                                buf.close()
-                            if rgb is not None:
+            out_w = 0
+            out_h = 0
+            with self._track_operation(
+                cancel_event=cancel_event,
+                protected_paths=[params.get("fundo_personalizado")],
+            ):
+                if self._is_preview_generation_stale("continuous", gen, cancel_event):
+                    return _cancelled_response()
+
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    patched_render = globals().get("renderizar_paginas")
+                    ausentes_fallback: list[str] | None = None
+                    remaining_pages: list[Any] = []
+                    if (
+                        patched_render is not None
+                        and patched_render
+                        is not importlib.import_module("handwrite.renderer").renderizar_paginas
+                    ):
+                        raw_pages, ausentes_raw = patched_render(
+                            **params, info_out=info_out
+                        )
+                        ausentes_fallback = list(ausentes_raw)
+                        remaining_pages = list(raw_pages)
+                        page_iter: Any = iter(remaining_pages)
+                    else:
+                        page_iter = _resolve_lazy_export("iter_renderizar_paginas")(
+                            **params,
+                            info_out=info_out,
+                            render_dpi=PREVIEW_CONTINUOUS_DPI,
+                            target_page_index=req_page_index,
+                            cancel_event=cancel_event,
+                        )
+                    try:
+                        for pagina in page_iter:
+                            if remaining_pages and remaining_pages[0] is pagina:
+                                remaining_pages.pop(0)
+                            if self._is_preview_generation_stale(
+                                "continuous", gen, cancel_event
+                            ):
                                 with contextlib.suppress(Exception):
+                                    pagina.close()
+                                return _cancelled_response()
+                            rgb: Image.Image | None = None
+                            buf: io.BytesIO | None = None
+                            try:
+                                rgb = pagina.convert("RGB")
+                                if rgb.width > PREVIEW_MAX_WIDTH_PX:
+                                    ratio = PREVIEW_MAX_WIDTH_PX / float(rgb.width)
+                                    new_h = max(1, int(round(rgb.height * ratio)))
+                                    resized = rgb.resize(
+                                        (PREVIEW_MAX_WIDTH_PX, new_h),
+                                        resample=Image.Resampling.LANCZOS,
+                                    )
                                     rgb.close()
+                                    rgb = resized
+                                out_w, out_h = int(rgb.width), int(rgb.height)
+                                buf = io.BytesIO()
+                                rgb.save(
+                                    buf,
+                                    format="JPEG",
+                                    quality=PREVIEW_CONTINUOUS_JPEG_QUALITY,
+                                    optimize=True,
+                                )
+                                b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                                pages_urls.append(f"data:image/jpeg;base64,{b64}")
+                            finally:
+                                if buf is not None:
+                                    buf.close()
+                                if rgb is not None:
+                                    with contextlib.suppress(Exception):
+                                        rgb.close()
+                                with contextlib.suppress(Exception):
+                                    pagina.close()
+                    finally:
+                        close_iter = getattr(page_iter, "close", None)
+                        if callable(close_iter):
+                            close_iter()
+                        for pg_left in remaining_pages:
                             with contextlib.suppress(Exception):
-                                pagina.close()
-                finally:
-                    close_iter = getattr(page_iter, "close", None)
-                    if callable(close_iter):
-                        close_iter()
-                    for pg_left in remaining_pages:
-                        with contextlib.suppress(Exception):
-                            pg_left.close()
+                                pg_left.close()
+
+            if info_out.get("cancelled") or self._is_preview_generation_stale(
+                "continuous", gen, cancel_event
+            ):
+                return _cancelled_response()
+
             ausentes = (
                 ausentes_fallback
                 if ausentes_fallback is not None
                 else list(info_out.get("caracteres_ausentes", []))
             )
+            total_pages = int(
+                info_out.get("total_pages", info_out.get("num_paginas", len(pages_urls)))
+            )
+            eff_page_index = int(info_out.get("page_index", req_page_index))
 
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             return _ok(
                 {
+                    "cancelled": False,
                     "pages": pages_urls,
-                    "num_pages": len(pages_urls),
+                    "image": pages_urls[0] if pages_urls else None,
+                    "page_index": eff_page_index,
+                    "total_pages": total_pages,
+                    "num_pages": total_pages,
                     "truncated": bool(info_out.get("truncated", False)),
                     "max_pages": int(params["max_paginas"]),
                     "ausentes": list(ausentes),
+                    "dpi": PREVIEW_CONTINUOUS_DPI,
+                    "image_width": out_w,
+                    "image_height": out_h,
                     "elapsed_ms": elapsed_ms,
                 }
             )
         except Exception as exc:
+            if self._is_preview_generation_stale("continuous", gen, cancel_event):
+                return _cancelled_response()
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             return _err(
                 exc,
                 {
+                    "cancelled": False,
                     "pages": [],
+                    "image": None,
+                    "page_index": req_page_index,
+                    "total_pages": 0,
                     "num_pages": 0,
                     "truncated": False,
                     "ausentes": [],
@@ -1112,6 +1390,7 @@ class HandwriteBridge(
             delta_val = _validate_finite_float(delta_px, "delta_px")
             pdir = self._resolve_profile_dir(profile)
             updated = update_glyph_offset(pdir, char, idx, delta_val)
+            self._invalidate_glyph_cache_if_loaded(pdir)
             return _ok({"variation": updated})
         except Exception as exc:
             return _err(exc)
@@ -1126,6 +1405,7 @@ class HandwriteBridge(
             idx = _validate_strict_int(index, "index")
             pdir = self._resolve_profile_dir(profile)
             res = delete_glyph_variation(pdir, char, idx)
+            self._invalidate_glyph_cache_if_loaded(pdir)
             return _ok(res)
         except Exception as exc:
             return _err(exc)
@@ -1163,6 +1443,7 @@ class HandwriteBridge(
                 png_bytes,
                 baseline_ratio=baseline_ratio,
             )
+            self._invalidate_glyph_cache_if_loaded(pdir)
             return _ok({"glyph": saved, "profile_dir": str(pdir)})
         except Exception as exc:
             return _err(exc)
@@ -1452,6 +1733,9 @@ class HandwriteBridge(
 
             has_pdfs = any(src.suffix.lower() == ".pdf" for src in origens)
             with contextlib.ExitStack() as stack:
+                stack.enter_context(
+                    self._track_operation(protected_paths=origens_raw)
+                )
                 if has_pdfs:
                     tmp_dir = stack.enter_context(
                         tempfile.TemporaryDirectory(prefix="handwrite_scan_")
@@ -1549,6 +1833,7 @@ class HandwriteBridge(
                         exigir_todas_paginas=True,
                     )
                     glifos_dict = metadados.get("glifos", {})
+                    self._invalidate_glyph_cache_if_loaded(pdir)
                     return _ok(
                         {
                             "profile_dir": str(pdir),
@@ -1665,6 +1950,7 @@ class HandwriteBridge(
                 )
 
                 glifos_dict = metadados.get("glifos", {})
+                self._invalidate_glyph_cache_if_loaded(pdir)
                 return _ok(
                     {
                         "profile_dir": str(pdir),

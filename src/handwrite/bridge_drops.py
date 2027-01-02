@@ -211,11 +211,25 @@ class BridgeDropsMixin:
             return self._drop_temp_dir
 
     def _cleanup_dropped_temp_files(self, *_args: Any) -> dict[str, Any]:
-        """Remove diretorio temporario criado para arquivos recebidos via drag-and-drop."""
+        """Remove diretorio temporario de drag-and-drop somente quando nao estiver em uso."""
         with self._state_lock:
+            target = self._drop_temp_dir
+            if target is not None and self._is_temp_path_protected(target):
+                removable_batches: list[Path] = []
+                for k, kind_batches in self._drop_batches_by_kind.items():
+                    kept: list[Path] = []
+                    for bdir in kind_batches:
+                        if self._is_temp_path_protected(bdir):
+                            kept.append(bdir)
+                        else:
+                            removable_batches.append(bdir)
+                    self._drop_batches_by_kind[k] = kept
+                for bdir in removable_batches:
+                    shutil.rmtree(bdir, ignore_errors=True)
+                return _ok({"cleaned": False, "deferred": True})
+
             for kind_batches in self._drop_batches_by_kind.values():
                 kind_batches.clear()
-            target = self._drop_temp_dir
             self._drop_temp_dir = None
             finalizer = self._drop_temp_finalizer
             self._drop_temp_finalizer = None
@@ -230,7 +244,7 @@ class BridgeDropsMixin:
         return _ok({"cleaned": True})
 
     def clear_dropped_temp_files(self, kind: str | None = None) -> dict[str, Any]:
-        """Remove subpastas batch_* rastreadas para o tipo informado ('scan', 'layout', 'pdf_list', 'figure' ou todos)."""
+        """Remove subpastas batch_* rastreadas que nao estejam protegidas por operacao ativa."""
         try:
             dirs_to_remove: list[Path] = []
             with self._state_lock:
@@ -243,8 +257,13 @@ class BridgeDropsMixin:
                     )
 
                 for k in kinds_to_clear:
-                    dirs_to_remove.extend(self._drop_batches_by_kind[k])
-                    self._drop_batches_by_kind[k].clear()
+                    kept: list[Path] = []
+                    for batch_dir in self._drop_batches_by_kind[k]:
+                        if self._is_temp_path_protected(batch_dir):
+                            kept.append(batch_dir)
+                        else:
+                            dirs_to_remove.append(batch_dir)
+                    self._drop_batches_by_kind[k] = kept
 
             for batch_dir in dirs_to_remove:
                 shutil.rmtree(batch_dir, ignore_errors=True)
@@ -264,16 +283,17 @@ class BridgeDropsMixin:
                     {"state": None},
                 )
             raw = _decode_dropped_base64(content_b64)
-            with tempfile.TemporaryDirectory(prefix="handwrite_drop_proj_") as tmp_dir:
-                tmp_file = Path(tmp_dir) / safe_name
-                tmp_file.write_bytes(raw)
-                state = _bridge.load_project(tmp_file)
+            with self._track_operation():
+                with tempfile.TemporaryDirectory(prefix="handwrite_drop_proj_") as tmp_dir:
+                    tmp_file = Path(tmp_dir) / safe_name
+                    tmp_file.write_bytes(raw)
+                    state = _bridge.load_project(tmp_file)
 
-            raw_profile = str(state.get("profile") or "").strip()
-            prepared_figures = self._prepare_session_figures(state.get("figures", []))
-            pdf_doc_info = self._hydrate_pdf_document_from_project(state)
-            with self._state_lock:
-                self._figures = prepared_figures
+                raw_profile = str(state.get("profile") or "").strip()
+                prepared_figures = self._prepare_session_figures(state.get("figures", []))
+                pdf_doc_info = self._hydrate_pdf_document_from_project(state)
+                with self._state_lock:
+                    self._figures = prepared_figures
             matched = (
                 self._match_available_profile(raw_profile) if raw_profile else None
             )
@@ -324,59 +344,62 @@ class BridgeDropsMixin:
                 created_batch_dir = not batch_dir.exists()
                 batch_dir.mkdir(parents=True, exist_ok=True)
 
-            staged_paths: list[str] = []
-            for idx, item in enumerate(files):
-                if not isinstance(item, dict):
-                    raise ValueError("Item de arquivo invalido.")
-                raw_name = item.get("name")
-                b64 = (
-                    item.get("data_b64") or item.get("content_b64") or item.get("data")
-                )
-                safe_name = _sanitize_dropped_filename(raw_name)
-                ext = Path(safe_name).suffix.lower()
-                if ext not in allowed_exts:
-                    raise ValueError(
-                        f"Extensao nao suportada ({ext or 'sem extensao'}): {safe_name}"
+            with self._track_operation(
+                protected_paths=[batch_dir] if batch_dir is not None else None
+            ):
+                staged_paths: list[str] = []
+                for idx, item in enumerate(files):
+                    if not isinstance(item, dict):
+                        raise ValueError("Item de arquivo invalido.")
+                    raw_name = item.get("name")
+                    b64 = (
+                        item.get("data_b64") or item.get("content_b64") or item.get("data")
                     )
-                raw = _decode_dropped_base64(b64)
-                if kind_norm == "layout":
-                    try:
-                        parsed = json.loads(raw.decode("utf-8"))
-                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                        raise ValueError(f"Arquivo JSON invalido: {safe_name}") from exc
-                    if not isinstance(parsed, dict):
+                    safe_name = _sanitize_dropped_filename(raw_name)
+                    ext = Path(safe_name).suffix.lower()
+                    if ext not in allowed_exts:
                         raise ValueError(
-                            f"Arquivo de layout deve conter um objeto JSON: {safe_name}"
+                            f"Extensao nao suportada ({ext or 'sem extensao'}): {safe_name}"
                         )
+                    raw = _decode_dropped_base64(b64)
+                    if kind_norm == "layout":
+                        try:
+                            parsed = json.loads(raw.decode("utf-8"))
+                        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                            raise ValueError(f"Arquivo JSON invalido: {safe_name}") from exc
+                        if not isinstance(parsed, dict):
+                            raise ValueError(
+                                f"Arquivo de layout deve conter um objeto JSON: {safe_name}"
+                            )
 
-                if kind_norm == "paper":
-                    papers_dir = self._ensure_dropped_papers_dir()
-                    digest = hashlib.sha256(raw).hexdigest()[:12]
-                    dest_dir = papers_dir / digest
-                    dest_dir.mkdir(parents=True, exist_ok=True)
-                    dest_path = dest_dir / safe_name
-                    if not dest_path.exists():
+                    if kind_norm == "paper":
+                        papers_dir = self._ensure_dropped_papers_dir()
+                        digest = hashlib.sha256(raw).hexdigest()[:12]
+                        dest_dir = papers_dir / digest
+                        dest_dir.mkdir(parents=True, exist_ok=True)
+                        dest_path = dest_dir / safe_name
+                        if not dest_path.exists():
+                            dest_path.write_bytes(raw)
+                            created_files.append(dest_path)
+                        os.utime(dest_path, None)
+                        paper_paths.add(dest_path)
+                    else:
+                        assert batch_dir is not None
+                        dest_path = batch_dir / safe_name
+                        if dest_path.exists():
+                            dup_idx = idx
+                            while True:
+                                dup_dir = batch_dir / f"dup_{dup_idx}"
+                                cand = dup_dir / safe_name
+                                if not cand.exists():
+                                    dup_dir.mkdir(parents=True, exist_ok=True)
+                                    dest_path = cand
+                                    break
+                                dup_idx += 1
                         dest_path.write_bytes(raw)
                         created_files.append(dest_path)
-                    os.utime(dest_path, None)
-                    paper_paths.add(dest_path)
-                else:
-                    assert batch_dir is not None
-                    dest_path = batch_dir / safe_name
-                    if dest_path.exists():
-                        dup_idx = idx
-                        while True:
-                            dup_dir = batch_dir / f"dup_{dup_idx}"
-                            cand = dup_dir / safe_name
-                            if not cand.exists():
-                                dup_dir.mkdir(parents=True, exist_ok=True)
-                                dest_path = cand
-                                break
-                            dup_idx += 1
-                    dest_path.write_bytes(raw)
-                    created_files.append(dest_path)
 
-                staged_paths.append(str(dest_path))
+                    staged_paths.append(str(dest_path))
 
             prev_dirs_to_remove: list[Path] = []
             if batch_dir is not None:
@@ -391,12 +414,15 @@ class BridgeDropsMixin:
                             else bool(replace_existing)
                         )
                         if should_replace:
-                            prev_dirs_to_remove = [
-                                prev_dir
-                                for prev_dir in tracked
-                                if prev_dir != batch_dir
-                            ]
-                            self._drop_batches_by_kind[kind_norm] = [batch_dir]
+                            kept_dirs: list[Path] = []
+                            for prev_dir in tracked:
+                                if prev_dir == batch_dir or self._is_temp_path_protected(
+                                    prev_dir
+                                ):
+                                    kept_dirs.append(prev_dir)
+                                else:
+                                    prev_dirs_to_remove.append(prev_dir)
+                            self._drop_batches_by_kind[kind_norm] = kept_dirs
             for prev_dir in prev_dirs_to_remove:
                 shutil.rmtree(prev_dir, ignore_errors=True)
 

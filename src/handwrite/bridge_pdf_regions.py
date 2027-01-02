@@ -465,8 +465,17 @@ class BridgePdfRegionsMixin:
             with self._state_lock:
                 tracked = self._drop_batches_by_kind.get("pdf_list", [])
                 prev_dirs = [d for d in tracked if d != new_batch_dir]
-                self._drop_batches_by_kind["pdf_list"] = [new_batch_dir]
-            for prev_dir in prev_dirs:
+                kept_dirs = [
+                    d for d in prev_dirs if self._is_temp_path_protected(d)
+                ]
+                removable_dirs = [
+                    d for d in prev_dirs if not self._is_temp_path_protected(d)
+                ]
+                self._drop_batches_by_kind["pdf_list"] = [
+                    *kept_dirs,
+                    new_batch_dir,
+                ]
+            for prev_dir in removable_dirs:
                 shutil.rmtree(prev_dir, ignore_errors=True)
             return loaded
         except Exception as exc:
@@ -474,31 +483,43 @@ class BridgePdfRegionsMixin:
                 with self._state_lock:
                     tracked = self._drop_batches_by_kind.get("pdf_list", [])
                     self._drop_batches_by_kind["pdf_list"] = [
-                        d for d in tracked if d != new_batch_dir
+                        d
+                        for d in tracked
+                        if d != new_batch_dir or self._is_temp_path_protected(d)
                     ]
-                shutil.rmtree(new_batch_dir, ignore_errors=True)
+                if not self._is_temp_path_protected(new_batch_dir):
+                    shutil.rmtree(new_batch_dir, ignore_errors=True)
             return _err(exc, {"document": None, "page_image": None})
 
     def _register_pdf_list_batch(self, batch_dir: Path, *, replace_previous: bool) -> None:
-        prev_dirs: list[Path] = []
+        removable_dirs: list[Path] = []
         with self._state_lock:
             tracked = self._drop_batches_by_kind.get("pdf_list", [])
             if replace_previous:
                 prev_dirs = [d for d in tracked if d != batch_dir]
-                self._drop_batches_by_kind["pdf_list"] = [batch_dir]
+                kept_dirs = [
+                    d for d in prev_dirs if self._is_temp_path_protected(d)
+                ]
+                removable_dirs = [
+                    d for d in prev_dirs if not self._is_temp_path_protected(d)
+                ]
+                self._drop_batches_by_kind["pdf_list"] = [*kept_dirs, batch_dir]
             elif batch_dir not in tracked:
                 tracked.append(batch_dir)
                 self._drop_batches_by_kind["pdf_list"] = tracked
-        for prev_dir in prev_dirs:
+        for prev_dir in removable_dirs:
             shutil.rmtree(prev_dir, ignore_errors=True)
 
     def _discard_pdf_list_batch(self, batch_dir: Path) -> None:
         with self._state_lock:
             tracked = self._drop_batches_by_kind.get("pdf_list", [])
             self._drop_batches_by_kind["pdf_list"] = [
-                d for d in tracked if d != batch_dir
+                d
+                for d in tracked
+                if d != batch_dir or self._is_temp_path_protected(d)
             ]
-        shutil.rmtree(batch_dir, ignore_errors=True)
+        if not self._is_temp_path_protected(batch_dir):
+            shutil.rmtree(batch_dir, ignore_errors=True)
 
     def _new_pdf_list_batch_dir(self) -> Path:
         root_tmp = self._ensure_drop_temp_dir()
@@ -857,74 +878,75 @@ class BridgePdfRegionsMixin:
         """Retorna imagem base (sem texto manuscrito) de uma pagina especifica."""
         try:
             doc_path = self._resolve_pdf_regions_doc_path(path)
-            info = _bridge.inspecionar_documento_paginas(doc_path)
-            p_idx = int(page_index)
-            if p_idx < 0 or p_idx >= int(info["page_count"]):
-                raise IndexError(
-                    f"Pagina {p_idx} fora do intervalo (total: {info['page_count']})."
-                )
-            adj_map = _bridge.normalizar_mapa_ajustes_paginas(page_adjustments)
-            raw_adj = adj_map.get(str(p_idx))
-            p_adj = _bridge.normalizar_ajuste_pagina(raw_adj) if raw_adj else None
-            eff_fit_mode = str((p_adj and p_adj["fit_mode"]) or page_fit_mode)
+            with self._track_operation(protected_paths=[doc_path]):
+                info = _bridge.inspecionar_documento_paginas(doc_path)
+                p_idx = int(page_index)
+                if p_idx < 0 or p_idx >= int(info["page_count"]):
+                    raise IndexError(
+                        f"Pagina {p_idx} fora do intervalo (total: {info['page_count']})."
+                    )
+                adj_map = _bridge.normalizar_mapa_ajustes_paginas(page_adjustments)
+                raw_adj = adj_map.get(str(p_idx))
+                p_adj = _bridge.normalizar_ajuste_pagina(raw_adj) if raw_adj else None
+                eff_fit_mode = str((p_adj and p_adj["fit_mode"]) or page_fit_mode)
 
-            p_meta = info["pages"][p_idx]
-            orig_w_mm = round(float(p_meta.get("width_mm", _bridge.pt_to_mm(p_meta["width_pt"]))), 2)
-            orig_h_mm = round(float(p_meta.get("height_mm", _bridge.pt_to_mm(p_meta["height_pt"]))), 2)
-            target_mm = _bridge.resolver_dimensoes_pagina_alvo(
-                page_size_preset=page_size_preset,
-                page_width_mm=page_width_mm,
-                page_height_mm=page_height_mm,
-                page_orientation=page_orientation,
-            )
-            dpi_int = int(dpi)
-            if target_mm is not None:
-                tw_mm, th_mm = target_mm
-                tw_px = _bridge.mm_to_px(tw_mm, dpi_int)
-                th_px = _bridge.mm_to_px(th_mm, dpi_int)
-                with _bridge.abrir_documento_completo(doc_path) as handle:
-                    img = handle.rasterizar_ajustado(
-                        p_idx,
-                        tw_px,
-                        th_px,
-                        fit_mode=eff_fit_mode,
-                        adjustment=p_adj,
-                    )
-                eff_w_mm, eff_h_mm = round(tw_mm, 2), round(th_mm, 2)
-            elif p_adj is not None and _bridge.ajuste_ativo(p_adj):
-                with _bridge.abrir_documento_completo(doc_path) as handle:
-                    img, vis_w_pt, vis_h_pt = handle.rasterizar(
-                        p_idx, dpi_int, adjustment=p_adj
-                    )
-                eff_w_mm = round(_bridge.pt_to_mm(vis_w_pt), 2)
-                eff_h_mm = round(_bridge.pt_to_mm(vis_h_pt), 2)
-            else:
-                img, _, _ = _bridge.rasterizar_pagina_documento(
-                    doc_path,
-                    page_index=p_idx,
-                    dpi=dpi_int,
+                p_meta = info["pages"][p_idx]
+                orig_w_mm = round(float(p_meta.get("width_mm", _bridge.pt_to_mm(p_meta["width_pt"]))), 2)
+                orig_h_mm = round(float(p_meta.get("height_mm", _bridge.pt_to_mm(p_meta["height_pt"]))), 2)
+                target_mm = _bridge.resolver_dimensoes_pagina_alvo(
+                    page_size_preset=page_size_preset,
+                    page_width_mm=page_width_mm,
+                    page_height_mm=page_height_mm,
+                    page_orientation=page_orientation,
                 )
-                eff_w_mm, eff_h_mm = orig_w_mm, orig_h_mm
-            try:
-                data_url, out_w, out_h = self._encode_preview_image(
-                    img, max_width=PDF_REGIONS_PREVIEW_MAX_WIDTH_PX
+                dpi_int = int(dpi)
+                if target_mm is not None:
+                    tw_mm, th_mm = target_mm
+                    tw_px = _bridge.mm_to_px(tw_mm, dpi_int)
+                    th_px = _bridge.mm_to_px(th_mm, dpi_int)
+                    with _bridge.abrir_documento_completo(doc_path) as handle:
+                        img = handle.rasterizar_ajustado(
+                            p_idx,
+                            tw_px,
+                            th_px,
+                            fit_mode=eff_fit_mode,
+                            adjustment=p_adj,
+                        )
+                    eff_w_mm, eff_h_mm = round(tw_mm, 2), round(th_mm, 2)
+                elif p_adj is not None and _bridge.ajuste_ativo(p_adj):
+                    with _bridge.abrir_documento_completo(doc_path) as handle:
+                        img, vis_w_pt, vis_h_pt = handle.rasterizar(
+                            p_idx, dpi_int, adjustment=p_adj
+                        )
+                    eff_w_mm = round(_bridge.pt_to_mm(vis_w_pt), 2)
+                    eff_h_mm = round(_bridge.pt_to_mm(vis_h_pt), 2)
+                else:
+                    img, _, _ = _bridge.rasterizar_pagina_documento(
+                        doc_path,
+                        page_index=p_idx,
+                        dpi=dpi_int,
+                    )
+                    eff_w_mm, eff_h_mm = orig_w_mm, orig_h_mm
+                try:
+                    data_url, out_w, out_h = self._encode_preview_image(
+                        img, max_width=PDF_REGIONS_PREVIEW_MAX_WIDTH_PX
+                    )
+                finally:
+                    img.close()
+                return _ok(
+                    {
+                        "page_index": p_idx,
+                        "page_count": int(info["page_count"]),
+                        "page_image": data_url,
+                        "image_width": out_w,
+                        "image_height": out_h,
+                        "page_width_mm": eff_w_mm,
+                        "page_height_mm": eff_h_mm,
+                        "orig_width_mm": orig_w_mm,
+                        "orig_height_mm": orig_h_mm,
+                        "has_mixed_sizes": bool(info.get("has_mixed_sizes", False)),
+                    }
                 )
-            finally:
-                img.close()
-            return _ok(
-                {
-                    "page_index": p_idx,
-                    "page_count": int(info["page_count"]),
-                    "page_image": data_url,
-                    "image_width": out_w,
-                    "image_height": out_h,
-                    "page_width_mm": eff_w_mm,
-                    "page_height_mm": eff_h_mm,
-                    "orig_width_mm": orig_w_mm,
-                    "orig_height_mm": orig_h_mm,
-                    "has_mixed_sizes": bool(info.get("has_mixed_sizes", False)),
-                }
-            )
         except Exception as exc:
             return _err(exc, {"page_image": None})
 
@@ -944,77 +966,78 @@ class BridgePdfRegionsMixin:
             dim = max(64, min(320, int(max_dim)))
             adj_map = _bridge.normalizar_mapa_ajustes_paginas(page_adjustments)
             thumbs: list[dict[str, Any]] = []
-            with _bridge.abrir_documento_completo(doc_path) as handle:
-                page_count = int(handle.info["page_count"])
-                pages_meta = handle.info["pages"]
-                if page_indices is None:
-                    selected_indices = range(page_count)
-                else:
-                    selected: list[int] = []
-                    seen: set[int] = set()
-                    for index in page_indices:
-                        if (
-                            isinstance(index, int)
-                            and not isinstance(index, bool)
-                            and 0 <= index < page_count
-                            and index not in seen
-                        ):
-                            selected.append(index)
-                            seen.add(index)
-                    selected_indices = selected
-                for p_idx in selected_indices:
-                    p_meta = pages_meta[p_idx]
-                    raw_adj = adj_map.get(str(p_idx))
-                    p_adj = _bridge.normalizar_ajuste_pagina(raw_adj) if raw_adj else None
-                    w_pt = max(1.0, float(p_meta["width_pt"]))
-                    h_pt = max(1.0, float(p_meta["height_pt"]))
-                    scale = min(1.0, float(dim) / max(w_pt, h_pt))
-                    # rasterizar_ajustado respeita rotacao e crop visual
-                    if p_adj is not None and _bridge.ajuste_ativo(p_adj):
-                        rot = int(p_adj["rotation_deg"]) % 360
-                        swapped = rot in (90, 270)
-                        bw = h_pt if swapped else w_pt
-                        bh = w_pt if swapped else h_pt
-                        fw = max(1e-4, 1.0 - float(p_adj["crop_left"]) - float(p_adj["crop_right"]))
-                        fh = max(1e-4, 1.0 - float(p_adj["crop_top"]) - float(p_adj["crop_bottom"]))
-                        vw = max(1.0, bw * fw)
-                        vh = max(1.0, bh * fh)
-                        t_scale = float(dim) / max(vw, vh)
-                        tw = max(1, int(round(vw * t_scale)))
-                        th = max(1, int(round(vh * t_scale)))
-                        img = handle.rasterizar_ajustado(
-                            p_idx, tw, th, fit_mode="stretch", adjustment=p_adj
-                        )
+            with self._track_operation(protected_paths=[doc_path]):
+                with _bridge.abrir_documento_completo(doc_path) as handle:
+                    page_count = int(handle.info["page_count"])
+                    pages_meta = handle.info["pages"]
+                    if page_indices is None:
+                        selected_indices = range(page_count)
                     else:
-                        tw = max(1, int(round(w_pt * scale)))
-                        th = max(1, int(round(h_pt * scale)))
-                        img = handle.rasterizar_ajustado(
-                            p_idx, tw, th, fit_mode="contain"
-                        )
-                    try:
-                        if img.width > dim or img.height > dim:
-                            img.thumbnail((dim, dim), Image.Resampling.LANCZOS)
-                        buf = io.BytesIO()
-                        try:
-                            img.convert("RGB").save(
-                                buf, format="JPEG", quality=78, optimize=True
+                        selected: list[int] = []
+                        seen: set[int] = set()
+                        for index in page_indices:
+                            if (
+                                isinstance(index, int)
+                                and not isinstance(index, bool)
+                                and 0 <= index < page_count
+                                and index not in seen
+                            ):
+                                selected.append(index)
+                                seen.add(index)
+                        selected_indices = selected
+                    for p_idx in selected_indices:
+                        p_meta = pages_meta[p_idx]
+                        raw_adj = adj_map.get(str(p_idx))
+                        p_adj = _bridge.normalizar_ajuste_pagina(raw_adj) if raw_adj else None
+                        w_pt = max(1.0, float(p_meta["width_pt"]))
+                        h_pt = max(1.0, float(p_meta["height_pt"]))
+                        scale = min(1.0, float(dim) / max(w_pt, h_pt))
+                        # rasterizar_ajustado respeita rotacao e crop visual
+                        if p_adj is not None and _bridge.ajuste_ativo(p_adj):
+                            rot = int(p_adj["rotation_deg"]) % 360
+                            swapped = rot in (90, 270)
+                            bw = h_pt if swapped else w_pt
+                            bh = w_pt if swapped else h_pt
+                            fw = max(1e-4, 1.0 - float(p_adj["crop_left"]) - float(p_adj["crop_right"]))
+                            fh = max(1e-4, 1.0 - float(p_adj["crop_top"]) - float(p_adj["crop_bottom"]))
+                            vw = max(1.0, bw * fw)
+                            vh = max(1.0, bh * fh)
+                            t_scale = float(dim) / max(vw, vh)
+                            tw = max(1, int(round(vw * t_scale)))
+                            th = max(1, int(round(vh * t_scale)))
+                            img = handle.rasterizar_ajustado(
+                                p_idx, tw, th, fit_mode="stretch", adjustment=p_adj
                             )
-                            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-                            data_url = f"data:image/jpeg;base64,{b64}"
+                        else:
+                            tw = max(1, int(round(w_pt * scale)))
+                            th = max(1, int(round(h_pt * scale)))
+                            img = handle.rasterizar_ajustado(
+                                p_idx, tw, th, fit_mode="contain"
+                            )
+                        try:
+                            if img.width > dim or img.height > dim:
+                                img.thumbnail((dim, dim), Image.Resampling.LANCZOS)
+                            buf = io.BytesIO()
+                            try:
+                                img.convert("RGB").save(
+                                    buf, format="JPEG", quality=78, optimize=True
+                                )
+                                b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                                data_url = f"data:image/jpeg;base64,{b64}"
+                            finally:
+                                buf.close()
+                            thumbs.append(
+                                {
+                                    "page_index": p_idx,
+                                    "data_url": data_url,
+                                    "width": int(img.width),
+                                    "height": int(img.height),
+                                    "adjusted": bool(p_adj is not None and _bridge.ajuste_ativo(p_adj)),
+                                    "rotation_deg": int(p_adj["rotation_deg"]) if p_adj else 0,
+                                }
+                            )
                         finally:
-                            buf.close()
-                        thumbs.append(
-                            {
-                                "page_index": p_idx,
-                                "data_url": data_url,
-                                "width": int(img.width),
-                                "height": int(img.height),
-                                "adjusted": bool(p_adj is not None and _bridge.ajuste_ativo(p_adj)),
-                                "rotation_deg": int(p_adj["rotation_deg"]) if p_adj else 0,
-                            }
-                        )
-                    finally:
-                        img.close()
+                            img.close()
             result = {"page_count": page_count, "thumbnails": thumbs}
             if page_indices is not None:
                 result["partial"] = True
@@ -1131,20 +1154,57 @@ class BridgePdfRegionsMixin:
         }
 
     def render_pdf_regions_preview(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Renderiza previa de uma unica pagina com as regioes manuscritas compostas."""
+        """Renderiza previa (120-150 DPI) de uma pagina com cancelamento cooperativo por geracao."""
         t0 = time.perf_counter()
+        gen, cancel_event = self._begin_preview_generation("regions")
+
+        def _cancelled_response() -> dict[str, Any]:
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return _ok(
+                {
+                    "cancelled": True,
+                    "page_image": None,
+                    "regions_meta": [],
+                    "overflow_ids": [],
+                    "ausentes": [],
+                    "elapsed_ms": elapsed_ms,
+                }
+            )
+
+        if self._is_preview_generation_stale("regions", gen, cancel_event):
+            return _cancelled_response()
+
         try:
             params = self._parse_pdf_regions_render_payload(payload)
             page_index = int(payload.get("page_index", 0))
-            dpi = int(payload.get("dpi", _bridge.DOCUMENT_DEFAULT_PREVIEW_DPI))
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)
-                res = _bridge.renderizar_lista_pdf_regioes(
-                    **params,
-                    dpi=dpi,
-                    page_index=page_index,
-                    saida_pdf=None,
-                )
+            raw_dpi = int(payload.get("dpi", _bridge.DOCUMENT_DEFAULT_PREVIEW_DPI))
+            dpi = max(
+                _bridge.PDF_REGIONS_PREVIEW_MIN_DPI,
+                min(_bridge.PDF_REGIONS_PREVIEW_MAX_DPI, raw_dpi),
+            )
+            with self._track_operation(
+                cancel_event=cancel_event,
+                protected_paths=[params["documento"]],
+            ):
+                if self._is_preview_generation_stale("regions", gen, cancel_event):
+                    return _cancelled_response()
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    res = _bridge.renderizar_lista_pdf_regioes(
+                        **params,
+                        dpi=dpi,
+                        page_index=page_index,
+                        saida_pdf=None,
+                        cancel_event=cancel_event,
+                    )
+            if res.get("cancelled") or self._is_preview_generation_stale(
+                "regions", gen, cancel_event
+            ):
+                for pg_left in res.get("pages", ()):
+                    with contextlib.suppress(Exception):
+                        pg_left.close()
+                return _cancelled_response()
+
             img = res["pages"][0]
             try:
                 data_url, out_w, out_h = self._encode_preview_image(
@@ -1159,6 +1219,7 @@ class BridgePdfRegionsMixin:
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             return _ok(
                 {
+                    "cancelled": False,
                     "page_index": page_index,
                     "page_count": int(res["page_count"]),
                     "page_image": data_url,
@@ -1169,14 +1230,18 @@ class BridgePdfRegionsMixin:
                     "regions_meta": list(res["regions_meta"]),
                     "overflow_ids": list(res["overflow_ids"]),
                     "ausentes": list(res["caracteres_ausentes"]),
+                    "dpi": dpi,
                     "elapsed_ms": elapsed_ms,
                 }
             )
         except Exception as exc:
+            if self._is_preview_generation_stale("regions", gen, cancel_event):
+                return _cancelled_response()
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             return _err(
                 exc,
                 {
+                    "cancelled": False,
                     "page_image": None,
                     "regions_meta": [],
                     "overflow_ids": [],
@@ -1237,39 +1302,68 @@ class BridgePdfRegionsMixin:
                 str(params.get("export_quality") or "lossless"), _bridge.DOCUMENT_EXPORT_DPI
             )
             booklet_meta: dict[str, Any] | None = None
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)
-                if booklet_cfg["booklet_mode"]:
-                    with tempfile.TemporaryDirectory(prefix="hw_booklet_") as tmp_dir:
-                        tmp_pdf = Path(tmp_dir) / "source.pdf"
+            with self._track_operation(
+                protected_paths=[params["documento"]]
+            ) as op_cancel:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    if booklet_cfg["booklet_mode"]:
+                        with tempfile.TemporaryDirectory(prefix="hw_booklet_") as tmp_dir:
+                            tmp_pdf = Path(tmp_dir) / "source.pdf"
+                            res = _bridge.renderizar_lista_pdf_regioes(
+                                **params,
+                                dpi=export_dpi,
+                                page_index=None,
+                                saida_pdf=tmp_pdf,
+                                retornar_paginas=False,
+                                cancel_event=op_cancel,
+                            )
+                            for pg_img in res.get("pages", ()):
+                                pg_img.close()
+                            if res.get("cancelled"):
+                                return {
+                                    "ok": False,
+                                    "cancelled": True,
+                                    "error": None,
+                                    "pdf": None,
+                                    "pngs": [],
+                                    "num_pages": 0,
+                                    "overflow_ids": [],
+                                    "regions_meta": [],
+                                    "ausentes": [],
+                                }
+                            booklet_meta = _bridge.impor_pdf_livreto(
+                                tmp_pdf,
+                                destino_path,
+                                direction=booklet_cfg["booklet_direction"],
+                                sheet_preset=booklet_cfg["booklet_sheet"],
+                                blank_position=booklet_cfg["booklet_blank_position"],
+                                fold_guide=booklet_cfg["booklet_fold_guide"],
+                            )
+                            res["pdf"] = str(destino_path)
+                    else:
                         res = _bridge.renderizar_lista_pdf_regioes(
                             **params,
                             dpi=export_dpi,
                             page_index=None,
-                            saida_pdf=tmp_pdf,
+                            saida_pdf=destino_path,
                             retornar_paginas=False,
+                            cancel_event=op_cancel,
                         )
                         for pg_img in res.get("pages", ()):
                             pg_img.close()
-                        booklet_meta = _bridge.impor_pdf_livreto(
-                            tmp_pdf,
-                            destino_path,
-                            direction=booklet_cfg["booklet_direction"],
-                            sheet_preset=booklet_cfg["booklet_sheet"],
-                            blank_position=booklet_cfg["booklet_blank_position"],
-                            fold_guide=booklet_cfg["booklet_fold_guide"],
-                        )
-                        res["pdf"] = str(destino_path)
-                else:
-                    res = _bridge.renderizar_lista_pdf_regioes(
-                        **params,
-                        dpi=export_dpi,
-                        page_index=None,
-                        saida_pdf=destino_path,
-                        retornar_paginas=False,
-                    )
-                    for pg_img in res.get("pages", ()):
-                        pg_img.close()
+                        if res.get("cancelled"):
+                            return {
+                                "ok": False,
+                                "cancelled": True,
+                                "error": None,
+                                "pdf": None,
+                                "pngs": [],
+                                "num_pages": 0,
+                                "overflow_ids": [],
+                                "regions_meta": [],
+                                "ausentes": [],
+                            }
             with self._state_lock:
                 self._session_output_dirs.add(Path(res["pdf"]).resolve().parent)
 
@@ -1367,35 +1461,60 @@ class BridgePdfRegionsMixin:
             )
 
             booklet_meta: dict[str, Any] | None = None
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)
-                if booklet_cfg["booklet_mode"]:
-                    with tempfile.TemporaryDirectory(prefix="hw_booklet_") as tmp_dir:
-                        tmp_pdf = Path(tmp_dir) / "source.pdf"
+            with self._track_operation(
+                protected_paths=[params.get("fundo_personalizado")]
+            ) as op_cancel:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    if booklet_cfg["booklet_mode"]:
+                        with tempfile.TemporaryDirectory(prefix="hw_booklet_") as tmp_dir:
+                            tmp_pdf = Path(tmp_dir) / "source.pdf"
+                            res = _bridge.renderizar_texto(
+                                texto_path=None,
+                                saida_path=tmp_pdf,
+                                segmentos=segmentos_arg,
+                                salvar_pngs=False,
+                                cancel_event=op_cancel,
+                                **params,
+                            )
+                            if res.get("cancelled"):
+                                return {
+                                    "ok": False,
+                                    "cancelled": True,
+                                    "error": None,
+                                    "pdf": None,
+                                    "pngs": [],
+                                    "num_pages": 0,
+                                    "ausentes": [],
+                                }
+                            booklet_meta = _bridge.impor_pdf_livreto(
+                                res["pdf"],
+                                destino_path,
+                                direction=booklet_cfg["booklet_direction"],
+                                sheet_preset=booklet_cfg["booklet_sheet"],
+                                blank_position=booklet_cfg["booklet_blank_position"],
+                                fold_guide=booklet_cfg["booklet_fold_guide"],
+                            )
+                            res["pdf"] = str(destino_path)
+                    else:
                         res = _bridge.renderizar_texto(
                             texto_path=None,
-                            saida_path=tmp_pdf,
+                            saida_path=destino_path,
                             segmentos=segmentos_arg,
                             salvar_pngs=False,
+                            cancel_event=op_cancel,
                             **params,
                         )
-                        booklet_meta = _bridge.impor_pdf_livreto(
-                            res["pdf"],
-                            destino_path,
-                            direction=booklet_cfg["booklet_direction"],
-                            sheet_preset=booklet_cfg["booklet_sheet"],
-                            blank_position=booklet_cfg["booklet_blank_position"],
-                            fold_guide=booklet_cfg["booklet_fold_guide"],
-                        )
-                        res["pdf"] = str(destino_path)
-                else:
-                    res = _bridge.renderizar_texto(
-                        texto_path=None,
-                        saida_path=destino_path,
-                        segmentos=segmentos_arg,
-                        salvar_pngs=False,
-                        **params,
-                    )
+                        if res.get("cancelled"):
+                            return {
+                                "ok": False,
+                                "cancelled": True,
+                                "error": None,
+                                "pdf": None,
+                                "pngs": [],
+                                "num_pages": 0,
+                                "ausentes": [],
+                            }
             with self._state_lock:
                 self._session_output_dirs.add(Path(res["pdf"]).resolve().parent)
 
@@ -1440,57 +1559,58 @@ class BridgePdfRegionsMixin:
                 raise KeyError(f"Regiao nao encontrada: {target_id!r}")
 
             p_idx = int(reg["page"])
-            info = _bridge.inspecionar_documento_paginas(params["documento"])
-            if p_idx < 0 or p_idx >= int(info["page_count"]):
-                raise IndexError(
-                    f"Pagina {p_idx} fora do intervalo (total: {info['page_count']})."
+            with self._track_operation(protected_paths=[params["documento"]]):
+                info = _bridge.inspecionar_documento_paginas(params["documento"])
+                if p_idx < 0 or p_idx >= int(info["page_count"]):
+                    raise IndexError(
+                        f"Pagina {p_idx} fora do intervalo (total: {info['page_count']})."
+                    )
+                target_mm = _bridge.resolver_dimensoes_pagina_alvo(
+                    page_size_preset=params["page_size_preset"],
+                    page_width_mm=params["page_width_mm"],
+                    page_height_mm=params["page_height_mm"],
+                    page_orientation=params["page_orientation"],
                 )
-            target_mm = _bridge.resolver_dimensoes_pagina_alvo(
-                page_size_preset=params["page_size_preset"],
-                page_width_mm=params["page_width_mm"],
-                page_height_mm=params["page_height_mm"],
-                page_orientation=params["page_orientation"],
-            )
-            if target_mm is not None:
-                page_w_300 = _bridge.mm_to_px(target_mm[0], _bridge.DOCUMENT_EXPORT_DPI)
-                page_h_300 = _bridge.mm_to_px(target_mm[1], _bridge.DOCUMENT_EXPORT_DPI)
-            else:
-                p_meta = info["pages"][p_idx]
-                raw_adj = params["page_adjustments"].get(str(p_idx))
-                adj = _bridge.normalizar_ajuste_pagina(raw_adj) if raw_adj else None
-                bw = float(p_meta["width_px_300"])
-                bh = float(p_meta["height_px_300"])
-                if adj and int(adj["rotation_deg"]) in (90, 270):
-                    bw, bh = bh, bw
-                if adj:
-                    fw = max(
-                        1e-4, 1.0 - float(adj["crop_left"]) - float(adj["crop_right"])
-                    )
-                    fh = max(
-                        1e-4, 1.0 - float(adj["crop_top"]) - float(adj["crop_bottom"])
-                    )
-                    bw *= fw
-                    bh *= fh
-                page_w_300 = max(1, int(round(bw)))
-                page_h_300 = max(1, int(round(bh)))
+                if target_mm is not None:
+                    page_w_300 = _bridge.mm_to_px(target_mm[0], _bridge.DOCUMENT_EXPORT_DPI)
+                    page_h_300 = _bridge.mm_to_px(target_mm[1], _bridge.DOCUMENT_EXPORT_DPI)
+                else:
+                    p_meta = info["pages"][p_idx]
+                    raw_adj = params["page_adjustments"].get(str(p_idx))
+                    adj = _bridge.normalizar_ajuste_pagina(raw_adj) if raw_adj else None
+                    bw = float(p_meta["width_px_300"])
+                    bh = float(p_meta["height_px_300"])
+                    if adj and int(adj["rotation_deg"]) in (90, 270):
+                        bw, bh = bh, bw
+                    if adj:
+                        fw = max(
+                            1e-4, 1.0 - float(adj["crop_left"]) - float(adj["crop_right"])
+                        )
+                        fh = max(
+                            1e-4, 1.0 - float(adj["crop_top"]) - float(adj["crop_bottom"])
+                        )
+                        bw *= fw
+                        bh *= fh
+                    page_w_300 = max(1, int(round(bw)))
+                    page_h_300 = max(1, int(round(bh)))
 
-            box_w_300 = max(1, int(round(float(reg["w"]) * page_w_300)))
-            box_h_300 = max(1, int(round(float(reg["h"]) * page_h_300)))
+                box_w_300 = max(1, int(round(float(reg["w"]) * page_w_300)))
+                box_h_300 = max(1, int(round(float(reg["h"]) * page_h_300)))
 
-            best_scale, fits = _bridge.calcular_escala_auto_ajuste(
-                reg,
-                box_w_300,
-                box_h_300,
-                params["dir_glifos"],
-                cor_hex=params["cor_hex"],
-                espacamento=params["espacamento"],
-                ritmo_humano=params["ritmo_humano"],
-                micro_variacao=params["micro_variacao"],
-                usar_latex=params["usar_latex"],
-                centralizar_equacoes=params["centralizar_equacoes"],
-                seed=params["seed"],
-                figuras=params["figuras"],
-            )
+                best_scale, fits = _bridge.calcular_escala_auto_ajuste(
+                    reg,
+                    box_w_300,
+                    box_h_300,
+                    params["dir_glifos"],
+                    cor_hex=params["cor_hex"],
+                    espacamento=params["espacamento"],
+                    ritmo_humano=params["ritmo_humano"],
+                    micro_variacao=params["micro_variacao"],
+                    usar_latex=params["usar_latex"],
+                    centralizar_equacoes=params["centralizar_equacoes"],
+                    seed=params["seed"],
+                    figuras=params["figuras"],
+                )
             return _ok(
                 {
                     "region_id": target_id,
@@ -1537,20 +1657,26 @@ class BridgePdfRegionsMixin:
             export_dpi = _bridge.EXPORT_QUALITY_DPI.get(
                 str(params.get("export_quality") or "lossless"), _bridge.DOCUMENT_EXPORT_DPI
             )
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)
-                res = _bridge.renderizar_lista_pdf_regioes(
-                    **params,
-                    dpi=export_dpi,
-                    page_index=None,
-                    saida_pdf=None,
-                    retornar_paginas=True,
+            with contextlib.ExitStack() as stack:
+                op_cancel = stack.enter_context(
+                    self._track_operation(protected_paths=[params["documento"]])
                 )
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    res = _bridge.renderizar_lista_pdf_regioes(
+                        **params,
+                        dpi=export_dpi,
+                        page_index=None,
+                        saida_pdf=None,
+                        retornar_paginas=True,
+                        cancel_event=op_cancel,
+                    )
             return {
                 "pages": list(res["pages"]),
                 "overflow_ids": list(res["overflow_ids"]),
                 "ausentes": list(res["caracteres_ausentes"]),
                 "export_quality": str(params.get("export_quality") or "lossless"),
+                "cancelled": bool(res.get("cancelled", False)),
             }
 
         params = self._parse_render_payload(payload)
@@ -1611,6 +1737,17 @@ class BridgePdfRegionsMixin:
             if is_regions:
                 rendered = self._renderizar_paginas_para_exportacao_imagem(payload)
                 paginas = rendered["pages"]
+                if rendered.get("cancelled"):
+                    return {
+                        "ok": False,
+                        "cancelled": True,
+                        "error": None,
+                        "dir": None,
+                        "files": [],
+                        "num_pages": 0,
+                        "overflow_ids": [],
+                        "ausentes": [],
+                    }
                 overflow_ids = list(rendered["overflow_ids"])
                 ausentes = list(rendered["ausentes"])
                 for idx, pg in enumerate(paginas, start=1):
@@ -1630,29 +1767,53 @@ class BridgePdfRegionsMixin:
                 params.pop("export_quality", None)
                 params.pop("max_paginas", None)
                 info_out: dict[str, Any] = {}
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", UserWarning)
-                    page_iter = _bridge.iter_renderizar_paginas(
-                        **params, info_out=info_out
-                    )
-                    try:
-                        for idx, pg in enumerate(page_iter, start=1):
-                            final_file = dest_dir / f"pagina_{idx:03d}.png"
-                            tmp_file = dest_dir / f"pagina_{idx:03d}.png.tmp"
-                            created_tmps.append(tmp_file)
-                            rgb: Any | None = None
-                            try:
-                                rgb = pg if pg.mode == "RGB" else pg.convert("RGB")
-                                rgb.save(str(tmp_file), format="PNG")
-                            finally:
-                                if rgb is not None and rgb is not pg:
+                with self._track_operation(
+                    protected_paths=[params.get("fundo_personalizado")]
+                ) as op_cancel:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", UserWarning)
+                        page_iter = _bridge.iter_renderizar_paginas(
+                            **params,
+                            info_out=info_out,
+                            cancel_event=op_cancel,
+                        )
+                        try:
+                            for idx, pg in enumerate(page_iter, start=1):
+                                if op_cancel.is_set():
                                     with contextlib.suppress(Exception):
-                                        rgb.close()
-                                with contextlib.suppress(Exception):
-                                    pg.close()
-                            staged_pairs.append((tmp_file, final_file))
-                    finally:
-                        page_iter.close()
+                                        pg.close()
+                                    info_out["cancelled"] = True
+                                    break
+                                final_file = dest_dir / f"pagina_{idx:03d}.png"
+                                tmp_file = dest_dir / f"pagina_{idx:03d}.png.tmp"
+                                created_tmps.append(tmp_file)
+                                rgb: Any | None = None
+                                try:
+                                    rgb = pg if pg.mode == "RGB" else pg.convert("RGB")
+                                    rgb.save(str(tmp_file), format="PNG")
+                                finally:
+                                    if rgb is not None and rgb is not pg:
+                                        with contextlib.suppress(Exception):
+                                            rgb.close()
+                                    with contextlib.suppress(Exception):
+                                        pg.close()
+                                staged_pairs.append((tmp_file, final_file))
+                        finally:
+                            page_iter.close()
+                if info_out.get("cancelled"):
+                    for tmp_file in created_tmps:
+                        with contextlib.suppress(OSError):
+                            tmp_file.unlink()
+                    return {
+                        "ok": False,
+                        "cancelled": True,
+                        "error": None,
+                        "dir": None,
+                        "files": [],
+                        "num_pages": 0,
+                        "overflow_ids": [],
+                        "ausentes": [],
+                    }
                 ausentes = sorted(set(info_out.get("caracteres_ausentes", [])))
 
             if not staged_pairs:
@@ -1732,6 +1893,17 @@ class BridgePdfRegionsMixin:
             dest_path = Path(reject_unc_path(destino_str, "Caminho de exportacao CBZ"))
             rendered = self._renderizar_paginas_para_exportacao_imagem(payload)
             paginas = rendered["pages"]
+            if rendered.get("cancelled"):
+                return {
+                    "ok": False,
+                    "cancelled": True,
+                    "error": None,
+                    "cbz": None,
+                    "parent_dir": None,
+                    "num_pages": 0,
+                    "overflow_ids": [],
+                    "ausentes": [],
+                }
             jpeg_q = 90 if rendered["export_quality"] == "web" else None
             saved_cbz = _bridge.exportar_paginas_cbz(
                 paginas, dest_path, jpeg_quality=jpeg_q
@@ -1893,14 +2065,15 @@ class BridgePdfRegionsMixin:
 
             from handwrite.region_detect import detect_pdf_regions
 
-            result = detect_pdf_regions(
-                doc_path,
-                pages=pages_arg,
-                dpi=dpi,
-                include_acroform=bool(include_acroform),
-                include_tables=bool(include_tables),
-                include_lines=bool(include_lines),
-            )
+            with self._track_operation(protected_paths=[doc_path]):
+                result = detect_pdf_regions(
+                    doc_path,
+                    pages=pages_arg,
+                    dpi=dpi,
+                    include_acroform=bool(include_acroform),
+                    include_tables=bool(include_tables),
+                    include_lines=bool(include_lines),
+                )
             regions = list(result.get("regions") or [])
             regions_meta = dict(result.get("regions_meta") or {})
             counts_by_source: dict[str, int] = {
@@ -1952,50 +2125,51 @@ class BridgePdfRegionsMixin:
             if not regioes_norm:
                 raise ValueError("Nenhuma regiao informada para gerar o mapa de IA.")
 
-            doc_info = _bridge.inspecionar_documento_paginas(doc_path)
-            page_count = int(doc_info["page_count"])
-            for reg in regioes_norm:
-                p_idx = int(reg["page"])
-                if p_idx < 0 or p_idx >= page_count:
-                    raise IndexError(
-                        f"Pagina {p_idx} da regiao {reg['id']!r} fora do intervalo (total: {page_count})."
-                    )
+            with self._track_operation(protected_paths=[doc_path]):
+                doc_info = _bridge.inspecionar_documento_paginas(doc_path)
+                page_count = int(doc_info["page_count"])
+                for reg in regioes_norm:
+                    p_idx = int(reg["page"])
+                    if p_idx < 0 or p_idx >= page_count:
+                        raise IndexError(
+                            f"Pagina {p_idx} da regiao {reg['id']!r} fora do intervalo (total: {page_count})."
+                        )
 
-            target_pages = sorted({int(r["page"]) for r in regioes_norm})
-            stamp = time.strftime("%Y%m%d_%H%M%S")
-            out_dir = (
-                Path(tempfile.gettempdir())
-                / "handwrite_ai"
-                / f"{_safe_ai_dir_stem(doc_path)}_{stamp}_{uuid.uuid4().hex[:6]}"
-            )
-            annotated_dir = out_dir / "annotated"
-            out_dir.mkdir(parents=True, exist_ok=True)
+                target_pages = sorted({int(r["page"]) for r in regioes_norm})
+                stamp = time.strftime("%Y%m%d_%H%M%S")
+                out_dir = (
+                    Path(tempfile.gettempdir())
+                    / "handwrite_ai"
+                    / f"{_safe_ai_dir_stem(doc_path)}_{stamp}_{uuid.uuid4().hex[:6]}"
+                )
+                annotated_dir = out_dir / "annotated"
+                out_dir.mkdir(parents=True, exist_ok=True)
 
-            slots_payload = {
-                "pdf_path": str(doc_path),
-                "name": str(doc_info["name"]),
-                "page_count": page_count,
-                "detected_pages": target_pages,
-                "dpi": dpi_eff,
-                "regions": regioes_norm,
-            }
-            slots_path = out_dir / "slots.json"
-            atomic_write_json(slots_path, slots_payload)
+                slots_payload = {
+                    "pdf_path": str(doc_path),
+                    "name": str(doc_info["name"]),
+                    "page_count": page_count,
+                    "detected_pages": target_pages,
+                    "dpi": dpi_eff,
+                    "regions": regioes_norm,
+                }
+                slots_path = out_dir / "slots.json"
+                atomic_write_json(slots_path, slots_payload)
 
-            ids = [str(r["id"]) for r in regioes_norm]
-            template_path = out_dir / "answers_template.json"
-            atomic_write_json(template_path, {reg_id: "" for reg_id in ids})
+                ids = [str(r["id"]) for r in regioes_norm]
+                template_path = out_dir / "answers_template.json"
+                atomic_write_json(template_path, {reg_id: "" for reg_id in ids})
 
-            from handwrite.region_detect import render_annotated_pages
+                from handwrite.region_detect import render_annotated_pages
 
-            render_regions = [{**r, "label": str(r["id"])} for r in regioes_norm]
-            annotated_paths = render_annotated_pages(
-                doc_path,
-                render_regions,
-                annotated_dir,
-                dpi=dpi_eff,
-                pages=target_pages,
-            )
+                render_regions = [{**r, "label": str(r["id"])} for r in regioes_norm]
+                annotated_paths = render_annotated_pages(
+                    doc_path,
+                    render_regions,
+                    annotated_dir,
+                    dpi=dpi_eff,
+                    pages=target_pages,
+                )
 
             with self._state_lock:
                 self._session_output_dirs.add(out_dir.resolve())
@@ -2094,22 +2268,23 @@ class BridgePdfRegionsMixin:
                     ]
                     if target_regions:
                         doc_path = self._resolve_pdf_regions_doc_path(documento_path)
-                        page_sizes_300 = self._compute_pdf_page_sizes_300(
-                            doc_path, page_adjustments, render_options
-                        )
-                        fit_kwargs = self._extract_autofill_render_kwargs(render_options)
-                        from handwrite.renderer_pdf_regions import (
-                            calcular_escalas_auto_ajuste_lote,
-                        )
-
-                        with warnings.catch_warnings():
-                            warnings.simplefilter("ignore", UserWarning)
-                            scales, overflow_ids = calcular_escalas_auto_ajuste_lote(
-                                target_regions,
-                                page_sizes_300,
-                                profile_dir,
-                                **fit_kwargs,
+                        with self._track_operation(protected_paths=[doc_path]):
+                            page_sizes_300 = self._compute_pdf_page_sizes_300(
+                                doc_path, page_adjustments, render_options
                             )
+                            fit_kwargs = self._extract_autofill_render_kwargs(render_options)
+                            from handwrite.renderer_pdf_regions import (
+                                calcular_escalas_auto_ajuste_lote,
+                            )
+
+                            with warnings.catch_warnings():
+                                warnings.simplefilter("ignore", UserWarning)
+                                scales, overflow_ids = calcular_escalas_auto_ajuste_lote(
+                                    target_regions,
+                                    page_sizes_300,
+                                    profile_dir,
+                                    **fit_kwargs,
+                                )
                         for r in regioes_norm:
                             rid = str(r["id"])
                             if rid in scales:
@@ -2166,22 +2341,23 @@ class BridgePdfRegionsMixin:
                     }
                 )
 
-            page_sizes_300 = self._compute_pdf_page_sizes_300(
-                doc_path, page_adjustments, render_options
-            )
-            fit_kwargs = self._extract_autofill_render_kwargs(render_options)
-            from handwrite.renderer_pdf_regions import (
-                calcular_escalas_auto_ajuste_lote,
-            )
-
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)
-                scales, overflow_ids = calcular_escalas_auto_ajuste_lote(
-                    target_regions,
-                    page_sizes_300,
-                    profile_dir,
-                    **fit_kwargs,
+            with self._track_operation(protected_paths=[doc_path]):
+                page_sizes_300 = self._compute_pdf_page_sizes_300(
+                    doc_path, page_adjustments, render_options
                 )
+                fit_kwargs = self._extract_autofill_render_kwargs(render_options)
+                from handwrite.renderer_pdf_regions import (
+                    calcular_escalas_auto_ajuste_lote,
+                )
+
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    scales, overflow_ids = calcular_escalas_auto_ajuste_lote(
+                        target_regions,
+                        page_sizes_300,
+                        profile_dir,
+                        **fit_kwargs,
+                    )
             for r in regioes_norm:
                 rid = str(r["id"])
                 if rid in scales:

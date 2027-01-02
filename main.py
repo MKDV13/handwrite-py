@@ -320,7 +320,7 @@ def main() -> None:
     )
     bridge._set_window(window)
     try:
-        window.events.closed += bridge._cleanup_dropped_temp_files
+        window.events.closed += bridge.shutdown
     except Exception:
         logger.debug("Falha ao registrar limpeza ao fechar a janela", exc_info=True)
     icon_path = resolve_app_icon(effective_res_dir) or resolve_app_icon()
@@ -344,7 +344,7 @@ def main() -> None:
                 raise
     finally:
         try:
-            bridge._cleanup_for_exit()
+            bridge.shutdown()
         except Exception:
             logger.debug("Falha durante a limpeza ao encerrar o aplicativo", exc_info=True)
 

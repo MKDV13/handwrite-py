@@ -7,6 +7,7 @@ import hashlib
 import io
 import math
 import random
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -451,6 +452,7 @@ def _renderizar_regiao_lossless_em_pagina(
     pasta_imagens: str | Path | None,
     preloaded_glyphs: Any,
     cell_height_px: float,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[dict[str, Any], list[str], bool]:
     """Renderiza uma regiao vetorialmente sobre o canvas PDF lossless."""
     reg_rect_pt = (
@@ -593,7 +595,27 @@ def _renderizar_regiao_lossless_em_pagina(
         _preloaded_glyphs=preloaded_glyphs,
         _transparent_canvas=True,
         _box_meta_out=box_meta,
+        cancel_event=cancel_event,
     )
+
+    if not reg_pages or (cancel_event is not None and cancel_event.is_set()):
+        for pg in reg_pages:
+            with contextlib.suppress(Exception):
+                pg.close()
+        return (
+            {
+                "id": reg["id"],
+                "label": reg["label"],
+                "page": p_idx,
+                "overflow": False,
+                "detected_lines": detected_lines,
+                "ausentes": [],
+                "bbox_px": [x0_300, y0_300, x1_300, y1_300],
+                "cancelled": True,
+            },
+            [],
+            False,
+        )
 
     region_rgba = reg_pages[0]
     is_overflow = bool(box_meta.get("overflow", False))
@@ -671,6 +693,21 @@ def _renderizar_regiao_lossless_em_pagina(
     )
 
 
+def _cancelled_regions_result(page_count: int = 0) -> dict[str, Any]:
+    return {
+        "pages": [],
+        "page_indices": [],
+        "page_count": int(page_count),
+        "page_sizes_pt": [],
+        "page_sizes_mm": [],
+        "regions_meta": [],
+        "overflow_ids": [],
+        "caracteres_ausentes": [],
+        "pdf": None,
+        "cancelled": True,
+    }
+
+
 def renderizar_lista_pdf_regioes(
     documento: str | Path | bytes,
     regioes: list[dict[str, Any]],
@@ -700,6 +737,7 @@ def renderizar_lista_pdf_regioes(
     export_quality: str = "lossless",
     scan_effect_scope: str = "ink_only",
     page_adjustments: dict[str, dict[str, Any]] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Renderiza regioes manuscritas sobre todas (ou uma) pagina de um PDF ou imagem."""
     escala = _validate_finite_float(escala, "escala", positive=True)
@@ -729,6 +767,9 @@ def renderizar_lista_pdf_regioes(
     )
     quality_eff = quality_cfg["export_quality"]
     scan_scope_eff = quality_cfg["scan_effect_scope"]
+
+    if cancel_event is not None and cancel_event.is_set():
+        return _cancelled_regions_result(0)
 
     regioes_por_pagina: dict[int, list[tuple[int, dict[str, Any]]]] = {}
     for r_idx, reg in enumerate(regioes_norm):
@@ -767,6 +808,8 @@ def renderizar_lista_pdf_regioes(
     cell_height_px = float(meta_glyphs.get("cell_height_px", 195.0))
     dpi_scale_local = max(36.0, float(dpi)) / float(DOCUMENT_EXPORT_DPI)
 
+    page_count = 0
+    cancelled = False
     try:
         with abrir_documento_completo(documento, filename=filename) as handle:
             if handle.is_pdf and use_lossless_pdf:
@@ -808,6 +851,9 @@ def renderizar_lista_pdf_regioes(
                 target_pages = list(range(page_count))
 
             for p_idx in target_pages:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
                 p_meta = pages_info[p_idx]
                 page_regions = regioes_por_pagina.get(p_idx, [])
                 raw_p_adj = adj_map.get(str(p_idx))
@@ -895,6 +941,9 @@ def renderizar_lista_pdf_regioes(
                                     p_idx, 150, adjustment=p_adj
                                 )
                         for r_idx, reg in page_regions:
+                            if cancel_event is not None and cancel_event.is_set():
+                                cancelled = True
+                                break
                             r_meta, r_aus, r_ov = _renderizar_regiao_lossless_em_pagina(
                                 overlay_canvas,
                                 overlay_images,
@@ -920,11 +969,19 @@ def renderizar_lista_pdf_regioes(
                                 pasta_imagens=pasta_imagens,
                                 preloaded_glyphs=preloaded_glyphs,
                                 cell_height_px=cell_height_px,
+                                cancel_event=cancel_event,
                             )
+                            if r_meta.get("cancelled") or (
+                                cancel_event is not None and cancel_event.is_set()
+                            ):
+                                cancelled = True
+                                break
                             regions_meta.append(r_meta)
                             ausentes_total.update(r_aus)
                             if r_ov:
                                 overflow_ids.append(reg["id"])
+                        if cancelled:
+                            break
                         _merge_reportlab_layer(
                             out_page, overlay_canvas, overlay_buffer
                         )
@@ -934,6 +991,8 @@ def renderizar_lista_pdf_regioes(
                         overlay_buffer.close()
                         for image_buffer in overlay_images:
                             image_buffer.close()
+                    if cancelled:
+                        break
                     page_sizes_pt.append(pg_size)
                     if not keep_pages_in_memory:
                         continue
@@ -976,6 +1035,9 @@ def renderizar_lista_pdf_regioes(
                     )
 
                     for r_idx, reg in page_regions:
+                        if cancel_event is not None and cancel_event.is_set():
+                            cancelled = True
+                            break
                         x0 = max(0, min(page_w - 1, int(round(reg["x"] * page_w))))
                         y0 = max(0, min(page_h - 1, int(round(reg["y"] * page_h))))
                         x1 = max(
@@ -1123,7 +1185,17 @@ def renderizar_lista_pdf_regioes(
                             _preloaded_glyphs=preloaded_glyphs,
                             _transparent_canvas=True,
                             _box_meta_out=box_meta,
+                            cancel_event=cancel_event,
                         )
+
+                        if not reg_pages or (
+                            cancel_event is not None and cancel_event.is_set()
+                        ):
+                            for pg_part in reg_pages:
+                                with contextlib.suppress(Exception):
+                                    pg_part.close()
+                            cancelled = True
+                            break
 
                         region_rgba = reg_pages[0]
                         is_overflow = bool(box_meta.get("overflow", False))
@@ -1270,6 +1342,12 @@ def renderizar_lista_pdf_regioes(
                                 }
                             )
 
+                    if cancelled or (
+                        cancel_event is not None and cancel_event.is_set()
+                    ):
+                        cancelled = True
+                        break
+
                     if apply_scan_full and camada_tinta_page is not None:
                         scan_seed = (
                             _derivar_subseed(seed, "scan_page", p_idx)
@@ -1354,6 +1432,15 @@ def renderizar_lista_pdf_regioes(
                         if page_rgb is not final_page_img:
                             with contextlib.suppress(Exception):
                                 page_rgb.close()
+                if cancelled:
+                    break
+
+            if cancelled or (cancel_event is not None and cancel_event.is_set()):
+                for pg in rendered_pages:
+                    with contextlib.suppress(Exception):
+                        pg.close()
+                rendered_pages.clear()
+                return _cancelled_regions_result(page_count)
 
             if out_pdf_writer is not None and pdf_out is not None:
                 _salvar_pdf_pypdf_atomico(out_pdf_writer, pdf_out)
@@ -1381,6 +1468,7 @@ def renderizar_lista_pdf_regioes(
         "overflow_ids": overflow_ids,
         "caracteres_ausentes": sorted(ausentes_total),
         "pdf": pdf_out_str,
+        "cancelled": False,
     }
 
 

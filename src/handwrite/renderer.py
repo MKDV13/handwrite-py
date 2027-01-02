@@ -9,10 +9,13 @@ import io  # noqa: F401
 import json
 import logging
 import math
+import os
 import random
 import statistics
+import threading
 import warnings
 import zlib
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -128,6 +131,17 @@ from handwrite.renderer_compose import (
 logger = logging.getLogger(__name__)
 
 MAX_RENDER_PAGES = 200
+PREVIEW_CONTINUOUS_DPI = 135
+_GLYPH_CACHE_MAX_PROFILES = 6
+_GLYPH_CACHE_LOCK = threading.RLock()
+_GLYPH_CACHE: OrderedDict[
+    Path,
+    tuple[
+        Any,
+        dict[str, Any],
+        dict[str, list[tuple[dict[str, Any], Image.Image]]],
+    ],
+] = OrderedDict()
 
 ALPHA_GAIN_LUT = [
     0 if v == 0 else min(255, int(round(((v / 255.0) ** 0.92) * 1.04 * 255.0)))
@@ -255,16 +269,118 @@ def parse_hex_color(cor_hex: str) -> tuple[int, int, int]:
         raise ValueError(f"Cor hexadecimal invalida: {cor_hex!r}") from exc
 
 
+def _assinatura_perfil_glifos(glifos_root: Path) -> Any:
+    """Computa assinatura leve (mtime_ns/size de metadados.json e PNGs) para invalidacao."""
+    meta_path = glifos_root / "metadados.json"
+    if not meta_path.is_file():
+        raise FileNotFoundError(
+            f"Arquivo metadados.json nao encontrado em: {glifos_root}"
+        )
+    meta_stat = meta_path.stat()
+    png_entries: list[tuple[str, int, int]] = []
+    max_mtime_ns = 0
+
+    def _walk(cur_dir: Path, rel_prefix: str) -> None:
+        nonlocal max_mtime_ns
+        try:
+            with os.scandir(cur_dir) as it:
+                for entry in it:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            next_prefix = (
+                                f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
+                            )
+                            _walk(Path(entry.path), next_prefix)
+                        elif (
+                            entry.is_file(follow_symlinks=False)
+                            and entry.name.lower().endswith(".png")
+                        ):
+                            st = entry.stat(follow_symlinks=False)
+                            rel = (
+                                f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
+                            )
+                            mt_ns = int(st.st_mtime_ns)
+                            if mt_ns > max_mtime_ns:
+                                max_mtime_ns = mt_ns
+                            png_entries.append((rel, mt_ns, int(st.st_size)))
+                    except OSError:
+                        continue
+        except OSError:
+            return
+
+    _walk(glifos_root, "")
+    png_entries.sort(key=lambda item: item[0])
+    hasher = hashlib.blake2b(digest_size=16)
+    for rel, mt_ns, sz in png_entries:
+        hasher.update(rel.encode("utf-8", errors="surrogatepass"))
+        hasher.update(b"|")
+        hasher.update(str(mt_ns).encode("ascii"))
+        hasher.update(b"|")
+        hasher.update(str(sz).encode("ascii"))
+        hasher.update(b"\n")
+    return (
+        int(meta_stat.st_mtime_ns),
+        int(meta_stat.st_size),
+        len(png_entries),
+        max_mtime_ns,
+        hasher.digest(),
+    )
+
+
+def _clonar_bundle_glifos(
+    meta: dict[str, Any],
+    cache: dict[str, list[tuple[dict[str, Any], Image.Image]]],
+) -> tuple[dict[str, Any], dict[str, list[tuple[dict[str, Any], Image.Image]]]]:
+    """Retorna copia independente de metadados e canais alfa para evitar mutacao no cache."""
+    meta_copy = dict(meta)
+    if isinstance(meta.get("canonical_size_px"), list):
+        meta_copy["canonical_size_px"] = list(meta["canonical_size_px"])
+    if isinstance(meta.get("glifos"), dict):
+        meta_copy["glifos"] = {
+            ch: [dict(item) for item in variacoes]
+            for ch, variacoes in meta["glifos"].items()
+            if isinstance(variacoes, list)
+        }
+    cache_copy: dict[str, list[tuple[dict[str, Any], Image.Image]]] = {
+        ch: [(dict(item), alpha.copy()) for item, alpha in lista]
+        for ch, lista in cache.items()
+    }
+    return meta_copy, cache_copy
+
+
+def limpar_cache_glifos(perfil_dir: str | Path | None = None) -> None:
+    """Invalida e fecha entradas do cache LRU de glifos (um perfil ou todos)."""
+    with _GLYPH_CACHE_LOCK:
+        if perfil_dir is None:
+            while _GLYPH_CACHE:
+                _, (_, _, cached_imgs) = _GLYPH_CACHE.popitem(last=False)
+                _fechar_cache_glifos(cached_imgs)
+            return
+        alvo = Path(perfil_dir).resolve()
+        entry = _GLYPH_CACHE.pop(alvo, None)
+        if entry is not None:
+            _fechar_cache_glifos(entry[2])
+
+
 def _carregar_glifos(
     glifos_dir: Path,
 ) -> tuple[dict[str, Any], dict[str, list[tuple[dict[str, Any], Image.Image]]]]:
-    """Carrega metadados.json e canais alfa dos glifos em memoria."""
+    """Carrega metadados.json e canais alfa dos glifos com cache LRU invalidado por mtime."""
     glifos_root = glifos_dir.resolve()
     meta_path = glifos_root / "metadados.json"
     if not meta_path.is_file():
         raise FileNotFoundError(
             f"Arquivo metadados.json nao encontrado em: {glifos_dir}"
         )
+
+    sig = _assinatura_perfil_glifos(glifos_root)
+    with _GLYPH_CACHE_LOCK:
+        cached_entry = _GLYPH_CACHE.get(glifos_root)
+        if cached_entry is not None and cached_entry[0] == sig:
+            _GLYPH_CACHE.move_to_end(glifos_root)
+            return _clonar_bundle_glifos(cached_entry[1], cached_entry[2])
 
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     if not isinstance(meta, dict):
@@ -297,7 +413,17 @@ def _carregar_glifos(
             lista.append((item, alpha))
         if lista:
             cache[ch] = lista
-    return meta, cache
+
+    with _GLYPH_CACHE_LOCK:
+        old_entry = _GLYPH_CACHE.pop(glifos_root, None)
+        if old_entry is not None:
+            _fechar_cache_glifos(old_entry[2])
+        _GLYPH_CACHE[glifos_root] = (sig, meta, cache)
+        _GLYPH_CACHE.move_to_end(glifos_root)
+        while len(_GLYPH_CACHE) > _GLYPH_CACHE_MAX_PROFILES:
+            _, (_, _, evicted_cache) = _GLYPH_CACHE.popitem(last=False)
+            _fechar_cache_glifos(evicted_cache)
+        return _clonar_bundle_glifos(meta, cache)
 
 
 def _normalizar_mapa_figuras(
@@ -738,6 +864,8 @@ def _validar_params_render(
     seed: int | None,
     max_paginas: int | None,
     micro_variacao: float,
+    render_dpi: int = DOCUMENT_EXPORT_DPI,
+    target_page_index: int | None = None,
 ) -> tuple[float, float, float | None, int | None, int | None, float, tuple[int, int, int]]:
     """Valida parametros escalares de renderizacao de forma imediata."""
     escala_v = _validate_finite_float(escala, "escala", positive=True)
@@ -753,9 +881,20 @@ def _validar_params_render(
         max_pag_v = _validate_strict_int(max_paginas, "max_paginas")
         if max_pag_v <= 0 or max_pag_v > MAX_RENDER_PAGES:
             raise ValueError(f"max_paginas deve estar entre 1 e {MAX_RENDER_PAGES}.")
+    dpi_v = _validate_strict_int(render_dpi, "render_dpi")
+    if not (36 <= dpi_v <= 600):
+        raise ValueError("render_dpi deve estar entre 36 e 600.")
+    if target_page_index is not None:
+        t_idx = _validate_strict_int(target_page_index, "target_page_index")
+        if t_idx < 0:
+            raise ValueError("target_page_index deve ser >= 0.")
     micro_norm = _normalizar_micro_variacao(micro_variacao)
     default_rgb = parse_hex_color(cor)
     return escala_v, espacamento_v, pauta_mm_v, seed_v, max_pag_v, micro_norm, default_rgb
+
+
+def _is_cancelled(cancel_event: threading.Event | None) -> bool:
+    return cancel_event is not None and cancel_event.is_set()
 
 
 def iter_renderizar_paginas(
@@ -784,6 +923,10 @@ def iter_renderizar_paginas(
     page_height_mm: float | None = None,
     page_orientation: str = "portrait",
     page_fit_mode: str = "contain",
+    *,
+    render_dpi: int = DOCUMENT_EXPORT_DPI,
+    target_page_index: int | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> Iterator[Image.Image]:
     """Gera uma pagina PIL por vez em streaming (RAM constante no modo continuo)."""
     _validar_params_render(
@@ -794,6 +937,8 @@ def iter_renderizar_paginas(
         seed=seed,
         max_paginas=max_paginas,
         micro_variacao=micro_variacao,
+        render_dpi=render_dpi,
+        target_page_index=target_page_index,
     )
     return _iter_renderizar_paginas_core(
         texto=texto,
@@ -821,6 +966,9 @@ def iter_renderizar_paginas(
         page_height_mm=page_height_mm,
         page_orientation=page_orientation,
         page_fit_mode=page_fit_mode,
+        render_dpi=render_dpi,
+        target_page_index=target_page_index,
+        cancel_event=cancel_event,
     )
 
 
@@ -850,6 +998,10 @@ def renderizar_paginas(
     page_height_mm: float | None = None,
     page_orientation: str = "portrait",
     page_fit_mode: str = "contain",
+    *,
+    render_dpi: int = DOCUMENT_EXPORT_DPI,
+    target_page_index: int | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[list[Image.Image], list[str]]:
     """Renderiza texto em memoria para uma lista de paginas PIL RGBA."""
     return _renderizar_paginas_core(
@@ -878,6 +1030,9 @@ def renderizar_paginas(
         page_height_mm=page_height_mm,
         page_orientation=page_orientation,
         page_fit_mode=page_fit_mode,
+        render_dpi=render_dpi,
+        target_page_index=target_page_index,
+        cancel_event=cancel_event,
     )
 
 
@@ -931,6 +1086,9 @@ def _iter_renderizar_paginas_core(
     _transparent_canvas: bool = False,
     _box_meta_out: dict[str, Any] | None = None,
     _ausentes_out: list[str] | None = None,
+    render_dpi: int = DOCUMENT_EXPORT_DPI,
+    target_page_index: int | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> Iterator[Image.Image]:
     """Nucleo em streaming compartilhado entre modo continuo e caixas de regiao."""
     escala, espacamento, pauta_mm, seed, max_paginas, micro_variacao_norm, default_rgb = (
@@ -942,8 +1100,14 @@ def _iter_renderizar_paginas_core(
             seed=seed,
             max_paginas=max_paginas,
             micro_variacao=micro_variacao,
+            render_dpi=render_dpi,
+            target_page_index=target_page_index,
         )
     )
+    if _is_cancelled(cancel_event):
+        if info_out is not None:
+            info_out["cancelled"] = True
+        return
     micro_eff = micro_variacao_norm if ritmo_humano else 0.0
 
     owns_cache = _preloaded_glyphs is None
@@ -992,6 +1156,9 @@ def _iter_renderizar_paginas_core(
             _box_meta_out=_box_meta_out,
             _ausentes_out=_ausentes_out,
             _recursos=recursos,
+            render_dpi=int(render_dpi),
+            target_page_index=target_page_index,
+            cancel_event=cancel_event,
         )
     finally:
         for pg in recursos["paginas"]:
@@ -1045,10 +1212,14 @@ def _renderizar_paginas_core(
     | None = None,
     _transparent_canvas: bool = False,
     _box_meta_out: dict[str, Any] | None = None,
+    render_dpi: int = DOCUMENT_EXPORT_DPI,
+    target_page_index: int | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[list[Image.Image], list[str]]:
     """Nucleo de renderizacao compartilhado entre modo continuo e caixas de regiao."""
     ausentes_out: list[str] = []
     paginas: list[Image.Image] = []
+    local_info: dict[str, Any] = info_out if info_out is not None else {}
     page_iter = _iter_renderizar_paginas_core(
         texto=texto,
         glifos_dir=glifos_dir,
@@ -1066,7 +1237,7 @@ def _renderizar_paginas_core(
         pauta_mm=pauta_mm,
         fundo_personalizado=fundo_personalizado,
         pular_primeira_linha=pular_primeira_linha,
-        info_out=info_out,
+        info_out=local_info,
         micro_variacao=micro_variacao,
         figuras=figuras,
         pasta_imagens=pasta_imagens,
@@ -1085,9 +1256,17 @@ def _renderizar_paginas_core(
         _transparent_canvas=_transparent_canvas,
         _box_meta_out=_box_meta_out,
         _ausentes_out=ausentes_out,
+        render_dpi=render_dpi,
+        target_page_index=target_page_index,
+        cancel_event=cancel_event,
     )
     try:
         for pg in page_iter:
+            if _is_cancelled(cancel_event):
+                with contextlib.suppress(Exception):
+                    pg.close()
+                local_info["cancelled"] = True
+                break
             paginas.append(pg)
     except Exception:
         for pg in paginas:
@@ -1096,7 +1275,210 @@ def _renderizar_paginas_core(
         raise
     finally:
         page_iter.close()
+    if local_info.get("cancelled") or _is_cancelled(cancel_event):
+        for pg in paginas:
+            with contextlib.suppress(Exception):
+                pg.close()
+        local_info["cancelled"] = True
+        return [], []
     return paginas, ausentes_out
+
+
+def _paginar_linhas_continuas(
+    compose_ctx: RenderPageContext,
+    linhas_render: list[tuple[str, Any]],
+    *,
+    max_paginas: int | None,
+    cancel_event: threading.Event | None = None,
+) -> tuple[list[list[tuple[str, Any]]], bool, bool]:
+    """Particiona linhas em paginas sem rasterizar paginas nao visiveis."""
+    page_slices: list[list[tuple[str, Any]]] = [[]]
+    truncated = False
+    baseline_y = compose_ctx.start_baseline_y
+    linha_idx = compose_ctx.start_linha_idx
+
+    def _start_new_slice() -> bool:
+        nonlocal baseline_y, linha_idx, truncated
+        if max_paginas is not None and len(page_slices) >= max_paginas:
+            truncated = True
+            return False
+        page_slices.append([])
+        baseline_y = compose_ctx.start_baseline_y
+        linha_idx = compose_ctx.start_linha_idx
+        return True
+
+    def _cur_base(idx_b: int) -> float:
+        assert compose_ctx.baselines_custom is not None
+        return compose_ctx.baselines_custom[
+            min(idx_b, len(compose_ctx.baselines_custom) - 1)
+        ]
+
+    for tipo_linha, conteudo_linha in linhas_render:
+        if _is_cancelled(cancel_event):
+            return [], truncated, True
+
+        if tipo_linha == "image":
+            img_block = conteudo_linha
+            raw_fig = _carregar_imagem_figura(
+                img_block.image_id, compose_ctx.figuras_map, compose_ctx.pasta_imagens
+            )
+            if raw_fig is None:
+                page_slices[-1].append((tipo_linha, conteudo_linha))
+                continue
+            try:
+                prep_fig = _preparar_figura_para_multiply(raw_fig)
+                fig_pw, fig_ph = prep_fig.size
+            finally:
+                raw_fig.close()
+            try:
+                prep_fig.close()
+            except Exception:
+                pass
+            has_caption = bool(img_block.caption or img_block.caption_styled)
+            pad_after = max(6.0 * compose_ctx.dpi_scale, compose_ctx.line_height_px * 0.25)
+            page_bottom_limit = (
+                compose_ctx.can_h
+                - compose_ctx.margin_bottom_px
+                + compose_ctx.line_height_px * 0.15
+            )
+            caption_reserve = (
+                compose_ctx.line_height_px * 1.15 if has_caption else 0.0
+            )
+            if compose_ctx.baselines_custom is not None:
+                at_top = linha_idx <= compose_ctx.start_linha_idx
+                cur_base = _cur_base(linha_idx)
+            else:
+                at_top = baseline_y <= compose_ctx.start_baseline_y + 1e-3
+                cur_base = baseline_y
+            top_of_page_y = compose_ctx.start_baseline_y - compose_ctx.line_height_px * 0.75
+            fig_top = cur_base - compose_ctx.line_height_px * 0.75
+            max_fig_h = max(
+                compose_ctx.line_height_px * 1.5,
+                page_bottom_limit - top_of_page_y - caption_reserve,
+            )
+            max_fig_w = max(40.0, compose_ctx.usable_w * img_block.width_ratio)
+            scale_fig = min(
+                max_fig_w / float(max(1, fig_pw)),
+                max_fig_h / float(max(1, fig_ph)),
+            )
+            fig_h = max(1, int(round(fig_ph * scale_fig)))
+            available_h = page_bottom_limit - fig_top - caption_reserve
+            if not at_top and fig_h > available_h:
+                if not _start_new_slice():
+                    break
+                cur_base = (
+                    compose_ctx.baselines_custom[compose_ctx.start_linha_idx]
+                    if compose_ctx.baselines_custom is not None
+                    else compose_ctx.start_baseline_y
+                )
+                fig_top = cur_base - compose_ctx.line_height_px * 0.75
+            page_slices[-1].append((tipo_linha, conteudo_linha))
+            target_next_y = fig_top + fig_h + pad_after
+            if compose_ctx.baselines_custom is not None:
+                while (
+                    linha_idx < len(compose_ctx.baselines_custom)
+                    and compose_ctx.baselines_custom[linha_idx]
+                    - compose_ctx.line_height_px * 0.55
+                    < target_next_y
+                ):
+                    linha_idx += 1
+                if has_caption and linha_idx < len(compose_ctx.baselines_custom):
+                    linha_idx += 1
+            else:
+                while baseline_y - compose_ctx.line_height_px * 0.55 < target_next_y:
+                    baseline_y += compose_ctx.line_height_px
+                if has_caption:
+                    baseline_y += compose_ctx.line_height_px
+            continue
+
+        eh_bloco = tipo_linha == "equation"
+        if not _contem_latex_nivel3(conteudo_linha):
+            if compose_ctx.baselines_custom is not None:
+                precisa_quebra = linha_idx > compose_ctx.start_linha_idx and (
+                    linha_idx >= len(compose_ctx.baselines_custom)
+                    or (eh_bloco and (linha_idx + 1 >= len(compose_ctx.baselines_custom)))
+                )
+            else:
+                precisa_quebra = baseline_y > compose_ctx.start_baseline_y and (
+                    baseline_y > compose_ctx.can_h - compose_ctx.margin_bottom_px
+                    or (
+                        eh_bloco
+                        and (
+                            baseline_y + compose_ctx.line_height_px
+                            > compose_ctx.can_h - compose_ctx.margin_bottom_px
+                        )
+                    )
+                )
+            if precisa_quebra and not _start_new_slice():
+                break
+            page_slices[-1].append((tipo_linha, conteudo_linha))
+            if compose_ctx.baselines_custom is not None:
+                linha_idx += 2 if eh_bloco else 1
+            else:
+                baseline_y += (
+                    2.0 * compose_ctx.line_height_px
+                    if eh_bloco
+                    else compose_ctx.line_height_px
+                )
+            continue
+
+        # Bloco LaTeX Nivel 3: mede altura vertical descartando ops temporarios.
+        from handwrite.renderer_compose import _calc_ref_y_l3, _preparar_linha_com_estilos
+
+        saved_drift = compose_ctx.margem_drift
+        saved_state = compose_ctx.rng.getstate()
+        (
+            linha_meta,
+            _wa,
+            _wp,
+            _wf,
+            line_min_y,
+            line_max_y,
+            _,
+        ) = _preparar_linha_com_estilos(
+            compose_ctx, conteudo_linha, eh_bloco, compose_ctx.escala
+        )
+        compose_ctx.margem_drift = saved_drift
+        compose_ctx.rng.setstate(saved_state)
+        for _tok, _gx, _adv, ops in linha_meta:
+            for img_op, _rx, _ry in ops:
+                with contextlib.suppress(Exception):
+                    img_op.close()
+        ref_origin_y, _, at_top = _calc_ref_y_l3(
+            compose_ctx, linha_idx, baseline_y, eh_bloco, line_min_y
+        )
+        block_bottom_y = ref_origin_y + line_max_y
+        page_bottom = (
+            compose_ctx.can_h
+            - compose_ctx.margin_bottom_px
+            + compose_ctx.line_height_px * 0.15
+        )
+        if not at_top and block_bottom_y > page_bottom:
+            if not _start_new_slice():
+                break
+            ref_origin_y, _, _ = _calc_ref_y_l3(
+                compose_ctx, linha_idx, baseline_y, eh_bloco, line_min_y
+            )
+            block_bottom_y = ref_origin_y + line_max_y
+        page_slices[-1].append((tipo_linha, conteudo_linha))
+        pad_after = max(6.0 * compose_ctx.dpi_scale, compose_ctx.line_height_px * 0.25)
+        target_next_y = block_bottom_y + pad_after
+        min_step = 2 if eh_bloco else 1
+        if compose_ctx.baselines_custom is not None:
+            linha_idx += min_step
+            while (
+                linha_idx < len(compose_ctx.baselines_custom)
+                and compose_ctx.baselines_custom[linha_idx]
+                - 0.72 * compose_ctx.line_height_px
+                < target_next_y
+            ):
+                linha_idx += 1
+        else:
+            baseline_y += min_step * compose_ctx.line_height_px
+            while baseline_y - 0.72 * compose_ctx.line_height_px < target_next_y:
+                baseline_y += compose_ctx.line_height_px
+
+    return page_slices, truncated, False
 
 
 def _iter_renderizar_paginas_core_impl(
@@ -1138,17 +1520,27 @@ def _iter_renderizar_paginas_core_impl(
     _box_meta_out: dict[str, Any] | None,
     _ausentes_out: list[str] | None,
     _recursos: dict[str, Any],
+    render_dpi: int = DOCUMENT_EXPORT_DPI,
+    target_page_index: int | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> Iterator[Image.Image]:
 
     box_mode = _box_size is not None
     blend_transparent = bool(modo_escaneado or _transparent_canvas)
-    px_per_mm_300 = float(DOCUMENT_EXPORT_DPI) / MM_PER_INCH
+    effective_dpi = DOCUMENT_EXPORT_DPI if box_mode else int(render_dpi)
+    dpi_ratio = (
+        1.0
+        if effective_dpi == DOCUMENT_EXPORT_DPI
+        else (float(effective_dpi) / float(DOCUMENT_EXPORT_DPI))
+    )
+    escala_eff = escala * dpi_ratio
+    px_per_mm_eff = float(effective_dpi) / MM_PER_INCH
 
     meta_can_w, meta_can_h = [
         int(v) for v in meta.get("canonical_size_px", [PAGE_W_PX, PAGE_H_PX])
     ]
     cell_height_px = float(meta.get("cell_height_px", 195.0))
-    glyph_line_ref_px = max(24.0, cell_height_px * 0.92 * escala)
+    glyph_line_ref_px = max(24.0 * dpi_ratio, cell_height_px * 0.92 * escala_eff)
 
     fundo_base_img: Image.Image | None = None
     baselines_custom: list[float] | None = None
@@ -1162,9 +1554,9 @@ def _iter_renderizar_paginas_core_impl(
         if pauta_mm is not None:
             if float(pauta_mm) <= 0:
                 raise ValueError("pauta_mm deve ser maior que zero.")
-            line_height_px = max(18.0, float(pauta_mm) * px_per_mm_300)
+            line_height_px = max(18.0, float(pauta_mm) * px_per_mm_eff)
         else:
-            line_height_px = max(20.0, cell_height_px * 0.92 * escala)
+            line_height_px = max(20.0, cell_height_px * 0.92 * escala_eff)
 
         if _box_baselines:
             baselines_custom = [float(y) for y in _box_baselines]
@@ -1214,21 +1606,24 @@ def _iter_renderizar_paginas_core_impl(
 
         if target_mm is not None:
             target_w_mm, target_h_mm = target_mm
-            can_w = mm_to_px(target_w_mm, DOCUMENT_EXPORT_DPI)
-            can_h = mm_to_px(target_h_mm, DOCUMENT_EXPORT_DPI)
+            can_w = mm_to_px(target_w_mm, effective_dpi)
+            can_h = mm_to_px(target_h_mm, effective_dpi)
             page_size_pt = (mm_to_pt(target_w_mm), mm_to_pt(target_h_mm))
             custom_page_margins = True
-            dpi_scale = float(meta_can_w) / float(PAGE_W_PX)
+            dpi_scale = (float(meta_can_w) / float(PAGE_W_PX)) * dpi_ratio
         else:
-            can_w, can_h = meta_can_w, meta_can_h
+            can_w = max(1, int(round(meta_can_w * dpi_ratio))) if dpi_ratio != 1.0 else meta_can_w
+            can_h = max(1, int(round(meta_can_h * dpi_ratio))) if dpi_ratio != 1.0 else meta_can_h
             dpi_scale = can_w / float(PAGE_W_PX)
 
         if pauta_mm is not None:
             if float(pauta_mm) <= 0:
                 raise ValueError("pauta_mm deve ser maior que zero.")
-            line_height_px = max(24.0, float(pauta_mm) * px_per_mm_300)
+            line_height_px = max(24.0 * dpi_ratio, float(pauta_mm) * px_per_mm_eff)
         else:
-            line_height_px = max(24.0, cell_height_px * 0.92 * ESCALA_PAUTA_REF)
+            line_height_px = max(
+                24.0 * dpi_ratio, cell_height_px * 0.92 * ESCALA_PAUTA_REF * dpi_ratio
+            )
 
         if fundo_personalizado is not None:
             fundo_path = Path(fundo_personalizado)
@@ -1240,24 +1635,34 @@ def _iter_renderizar_paginas_core_impl(
                         can_h,
                         line_height_fallback=line_height_px,
                         fit_mode=fit_mode_eff,
+                        dpi=effective_dpi,
                     )
                 )
             elif fundo_path.suffix.lower() == ".pdf":
                 pdf_info = inspecionar_documento_paginas(fundo_path)
                 p0 = pdf_info["pages"][0]
-                pdf_w_300 = max(1, int(p0["width_px_300"]))
-                pdf_h_300 = max(1, int(p0["height_px_300"]))
+                pdf_w_eff = (
+                    max(1, int(round(int(p0["width_px_300"]) * dpi_ratio)))
+                    if dpi_ratio != 1.0
+                    else max(1, int(p0["width_px_300"]))
+                )
+                pdf_h_eff = (
+                    max(1, int(round(int(p0["height_px_300"]) * dpi_ratio)))
+                    if dpi_ratio != 1.0
+                    else max(1, int(p0["height_px_300"]))
+                )
                 page_size_pt = (float(p0["width_pt"]), float(p0["height_pt"]))
                 fundo_base_img, baselines_custom, x_esq, x_dir = (
                     _carregar_fundo_personalizado(
                         fundo_path,
-                        pdf_w_300,
-                        pdf_h_300,
+                        pdf_w_eff,
+                        pdf_h_eff,
                         line_height_fallback=line_height_px,
                         fit_mode=None,
+                        dpi=effective_dpi,
                     )
                 )
-                dpi_scale = float(meta_can_w) / float(PAGE_W_PX)
+                dpi_scale = (float(meta_can_w) / float(PAGE_W_PX)) * dpi_ratio
             else:
                 fundo_base_img, baselines_custom, x_esq, x_dir = (
                     _carregar_fundo_personalizado(
@@ -1265,6 +1670,7 @@ def _iter_renderizar_paginas_core_impl(
                         can_w,
                         can_h,
                         line_height_fallback=line_height_px,
+                        dpi=effective_dpi,
                     )
                 )
             _recursos["fundo"] = fundo_base_img
@@ -1276,17 +1682,17 @@ def _iter_renderizar_paginas_core_impl(
                         for i in range(len(baselines_custom) - 1)
                     )
                 )
-                if step_med_custom >= 24.0:
+                if step_med_custom >= 24.0 * dpi_ratio:
                     line_height_px = step_med_custom
             sy = can_h / float(PAGE_H_PX)
             margin_left_x = float(x_esq)
-            usable_w = max(100.0, float(x_dir) - float(x_esq))
+            usable_w = max(100.0 * dpi_ratio, float(x_dir) - float(x_esq))
             margin_top_px = float(MARGIN_TOP_PX) * sy
             margin_bottom_px = float(MARGIN_BOTTOM_PX) * sy
         else:
             if target_mm is not None:
-                m_scale_x = min(1.0, can_w / float(PAGE_W_PX))
-                m_scale_y = min(1.0, can_h / float(PAGE_H_PX))
+                m_scale_x = min(dpi_ratio, can_w / float(PAGE_W_PX))
+                m_scale_y = min(dpi_ratio, can_h / float(PAGE_H_PX))
                 margin_left_x = float(MARGIN_LEFT_PX) * m_scale_x
                 margin_right_px = float(MARGIN_RIGHT_PX) * m_scale_x
                 margin_top_px = float(MARGIN_TOP_PX) * m_scale_y
@@ -1298,9 +1704,16 @@ def _iter_renderizar_paginas_core_impl(
                 margin_right_px = float(MARGIN_RIGHT_PX) * sx
                 margin_top_px = float(MARGIN_TOP_PX) * sy
                 margin_bottom_px = float(MARGIN_BOTTOM_PX) * sy
-            usable_w = max(100.0, float(can_w) - margin_left_x - margin_right_px)
+            usable_w = max(
+                100.0 * dpi_ratio, float(can_w) - margin_left_x - margin_right_px
+            )
 
-        if target_mm is None and page_size_pt is None and (can_w, can_h) == (PAGE_W_PX, PAGE_H_PX):
+        if (
+            target_mm is None
+            and page_size_pt is None
+            and effective_dpi == DOCUMENT_EXPORT_DPI
+            and (can_w, can_h) == (PAGE_W_PX, PAGE_H_PX)
+        ):
             page_size_pt = A4
 
     larguras_todas = [item["largura"] for lista in cache.values() for item, _ in lista]
@@ -1309,9 +1722,9 @@ def _iter_renderizar_paginas_core_impl(
         if larguras_todas
         else cell_height_px * 0.42
     )
-    space_w = ref_char_w * escala * 0.72
-    fallback_w = ref_char_w * escala * 0.75
-    base_tracking = ref_char_w * escala * 0.14 * espacamento
+    space_w = ref_char_w * escala_eff * 0.72
+    fallback_w = ref_char_w * escala_eff * 0.75
+    base_tracking = ref_char_w * escala_eff * 0.14 * espacamento
     jitter_factor = max(0.25, min(1.5, abs(espacamento)))
     recuo_tab_px = max(142.0 * dpi_scale, min(177.0 * dpi_scale, 4.5 * space_w))
 
@@ -1402,7 +1815,7 @@ def _iter_renderizar_paginas_core_impl(
             tokens_p,
             usable_w,
             cache,
-            escala,
+            escala_eff,
             space_w,
             fallback_w,
             base_tracking,
@@ -1430,7 +1843,7 @@ def _iter_renderizar_paginas_core_impl(
         micro_eff=micro_eff,
         ritmo_humano=ritmo_humano,
         jitter_factor=jitter_factor,
-        escala=escala,
+        escala=escala_eff,
         space_w=space_w,
         fallback_w=fallback_w,
         base_tracking=base_tracking,
@@ -1481,7 +1894,7 @@ def _iter_renderizar_paginas_core_impl(
         usable_w=usable_w,
         dpi_scale=dpi_scale,
         cell_height_px=cell_height_px,
-        escala=escala,
+        escala=escala_eff,
         ritmo_humano=ritmo_humano,
         centralizar_equacoes=centralizar_equacoes,
         max_paginas=max_paginas,
@@ -1541,7 +1954,7 @@ def _iter_renderizar_paginas_core_impl(
                 can_h,
                 scan_rng,
                 fundo_base=fundo_base_img,
-                dpi=DOCUMENT_EXPORT_DPI,
+                dpi=effective_dpi,
                 margin_left_px=margin_left_x if custom_page_margins else None,
                 margin_bottom_px=margin_bottom_px if custom_page_margins else None,
             )
@@ -1551,6 +1964,89 @@ def _iter_renderizar_paginas_core_impl(
     if info_out is not None and page_size_pt is not None:
         info_out["page_size_pt"] = page_size_pt
 
+    if _is_cancelled(cancel_event):
+        if info_out is not None:
+            info_out["cancelled"] = True
+        return
+
+    # Caminho sob demanda: pagina apenas por layout e rasteriza SOMENTE a pagina visivel.
+    if target_page_index is not None and not box_mode:
+        page_slices, truncated_flag, was_cancelled = _paginar_linhas_continuas(
+            compose_ctx,
+            linhas_render,
+            max_paginas=max_paginas,
+            cancel_event=cancel_event,
+        )
+        if was_cancelled or _is_cancelled(cancel_event):
+            if info_out is not None:
+                info_out["cancelled"] = True
+            return
+        total_pages = max(1, len(page_slices))
+        eff_page_idx = max(0, min(int(target_page_index), total_pages - 1))
+        if info_out is not None:
+            info_out["total_pages"] = total_pages
+            info_out["num_paginas"] = total_pages
+            info_out["page_index"] = eff_page_idx
+            info_out["truncated"] = bool(truncated_flag)
+
+        if seed is not None:
+            page_seed = (
+                int(seed)
+                if eff_page_idx == 0
+                else _derivar_subseed(seed, "preview_page", eff_page_idx)
+            )
+            rng.seed(page_seed)
+
+        compose_ctx.max_paginas = 1
+        compose_ctx.baseline_y = compose_ctx.start_baseline_y
+        compose_ctx.linha_idx = compose_ctx.start_linha_idx
+        compose_ctx.paginas = [_nova_pagina(compose_ctx)]
+        compose_ctx.recursos["paginas"] = compose_ctx.paginas
+        compose_ctx.margem_drift = (
+            rng.uniform(-3.0, 3.0) * dpi_scale if ritmo_humano else 0.0
+        )
+
+        for tipo_linha, conteudo_linha in page_slices[eff_page_idx]:
+            if _is_cancelled(cancel_event):
+                if info_out is not None:
+                    info_out["cancelled"] = True
+                return
+            if tipo_linha == "image":
+                ok = _compor_bloco_imagem(compose_ctx, conteudo_linha)
+            elif not _contem_latex_nivel3(conteudo_linha):
+                ok = _compor_linha_normal(
+                    compose_ctx, conteudo_linha, tipo_linha == "equation"
+                )
+            else:
+                ok = _compor_bloco_latex_nivel3(
+                    compose_ctx, conteudo_linha, tipo_linha == "equation"
+                )
+            if not ok:
+                break
+
+        if _is_cancelled(cancel_event):
+            if info_out is not None:
+                info_out["cancelled"] = True
+            return
+
+        ausentes_sorted = sorted(ausentes)
+        if _ausentes_out is not None:
+            _ausentes_out.extend(ausentes_sorted)
+        if info_out is not None:
+            info_out["caracteres_ausentes"] = ausentes_sorted
+
+        if compose_ctx.paginas:
+            finished_raw = compose_ctx.paginas.pop(0)
+            final_page = _finalizar_para_emissao(finished_raw, eff_page_idx)
+            if _is_cancelled(cancel_event):
+                with contextlib.suppress(Exception):
+                    final_page.close()
+                if info_out is not None:
+                    info_out["cancelled"] = True
+                return
+            yield final_page
+        return
+
     compose_ctx.paginas = [_nova_pagina(compose_ctx)]
     compose_ctx.recursos["paginas"] = compose_ctx.paginas
     compose_ctx.margem_drift = (
@@ -1559,6 +2055,10 @@ def _iter_renderizar_paginas_core_impl(
     emitted_count = 0
 
     for tipo_linha, conteudo_linha in linhas_render:
+        if _is_cancelled(cancel_event):
+            if info_out is not None:
+                info_out["cancelled"] = True
+            return
         if max_paginas is not None:
             compose_ctx.max_paginas = max(0, max_paginas - emitted_count)
         if tipo_linha == "image":
@@ -1573,6 +2073,10 @@ def _iter_renderizar_paginas_core_impl(
             )
 
         while len(compose_ctx.paginas) > 1:
+            if _is_cancelled(cancel_event):
+                if info_out is not None:
+                    info_out["cancelled"] = True
+                return
             finished_raw = compose_ctx.paginas.pop(0)
             final_page = _finalizar_para_emissao(finished_raw, emitted_count)
             emitted_count += 1
@@ -1582,6 +2086,11 @@ def _iter_renderizar_paginas_core_impl(
 
         if not ok:
             break
+
+    if _is_cancelled(cancel_event):
+        if info_out is not None:
+            info_out["cancelled"] = True
+        return
 
     ausentes_sorted = sorted(ausentes)
     if _ausentes_out is not None:
@@ -1595,6 +2104,10 @@ def _iter_renderizar_paginas_core_impl(
         _box_meta_out["max_x_px"] = float(compose_ctx.box_max_x_ink)
 
     while compose_ctx.paginas:
+        if _is_cancelled(cancel_event):
+            if info_out is not None:
+                info_out["cancelled"] = True
+            return
         finished_raw = compose_ctx.paginas.pop(0)
         final_page = _finalizar_para_emissao(finished_raw, emitted_count)
         emitted_count += 1
@@ -1630,6 +2143,8 @@ def renderizar_texto(
     page_fit_mode: str = "contain",
     export_quality: str = "lossless",
     salvar_pngs: bool = True,
+    *,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Renderiza arquivo .txt UTF-8 (ou segmentos coloridos) em streaming para PDF e PNGs opcionais."""
     quality_cfg = normalizar_qualidade_exportacao(export_quality=export_quality)
@@ -1678,9 +2193,16 @@ def renderizar_texto(
         page_height_mm=page_height_mm,
         page_orientation=page_orientation,
         page_fit_mode=page_fit_mode,
+        cancel_event=cancel_event,
     )
+    cancelled = False
     try:
         for page_idx, pagina_img in enumerate(page_iter):
+            if _is_cancelled(cancel_event):
+                cancelled = True
+                with contextlib.suppress(Exception):
+                    pagina_img.close()
+                break
             rgb_img: Image.Image | None = None
             pdf_img: Image.Image | None = None
             try:
@@ -1741,6 +2263,18 @@ def renderizar_texto(
                     pagina_img.close()
     finally:
         page_iter.close()
+
+    if cancelled or render_info.get("cancelled") or _is_cancelled(cancel_event):
+        for p_out in png_outs:
+            with contextlib.suppress(OSError):
+                p_out.unlink()
+        return {
+            "pdf": None,
+            "pngs": [],
+            "num_paginas": 0,
+            "caracteres_ausentes": [],
+            "cancelled": True,
+        }
 
     if num_pages > 0:
         _salvar_pdf_pypdf_atomico(out_pdf_writer, pdf_out)

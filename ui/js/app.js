@@ -121,11 +121,15 @@ async function initApp() {
   let isSavingProject = false;
   let previewRequestId = 0;
   let previewTimer = null;
+  let continuousPageCache = new Map();
+  let continuousCacheKey = "";
 
   function invalidateContinuousPreview() {
     clearTimeout(previewTimer);
     previewTimer = null;
     previewRequestId += 1;
+    continuousPageCache.clear();
+    continuousCacheKey = "";
     preview.setLoading(false);
   }
 
@@ -510,6 +514,15 @@ async function initApp() {
     shouldIgnorePan: (e) => pdfRegions.shouldIgnorePan(e),
   });
 
+  function attachContinuousPreviewNav() {
+    preview.setExternalNavHandler((pageIdx) => {
+      if (state.writeMode !== "continuous") return;
+      requestContinuousPage(pageIdx, { forceFit: true, resetCache: false });
+    });
+  }
+
+  attachContinuousPreviewNav();
+
   const pdfRegions = createPdfRegionsEditor({
     elements: {
       loadDocBtn: document.getElementById("btn-load-pdf-doc"),
@@ -664,7 +677,7 @@ async function initApp() {
       }
     } else {
       pdfRegions.deactivate();
-      preview.setExternalNavHandler(null);
+      attachContinuousPreviewNav();
       if (!skipRender) {
         if (editor.getPlainText().trim()) {
           runPreview();
@@ -1131,7 +1144,10 @@ async function initApp() {
     }
   }
 
-  async function runPreview() {
+  async function requestContinuousPage(
+    targetPageIndex = 0,
+    { forceFit = true, resetCache = false } = {}
+  ) {
     if (state.writeMode !== "continuous") return;
     const text = editor.getPlainText();
     if (!text.trim()) {
@@ -1140,18 +1156,61 @@ async function initApp() {
       return;
     }
 
+    const safeTargetIdx = Math.max(0, Number.parseInt(targetPageIndex, 10) || 0);
+    const basePayload = { ...buildProjectState(), max_paginas: PREVIEW_MAX_PAGES };
+    const nextCacheKey = JSON.stringify(basePayload);
+    if (resetCache || nextCacheKey !== continuousCacheKey) {
+      continuousPageCache.clear();
+      continuousCacheKey = nextCacheKey;
+    }
+
+    if (!resetCache && continuousPageCache.has(safeTargetIdx)) {
+      const cached = continuousPageCache.get(safeTargetIdx);
+      preview.setSingleImage(cached.image, {
+        pageIndex: safeTargetIdx,
+        totalPages: cached.totalPages,
+        elapsedMs: cached.elapsedMs,
+        missing: cached.ausentes,
+        forceFit,
+      });
+      return;
+    }
+
     const requestId = ++previewRequestId;
     preview.setLoading(true);
     try {
-      const payload = { ...buildProjectState(), max_paginas: PREVIEW_MAX_PAGES };
+      const payload = { ...basePayload, page_index: safeTargetIdx };
       const res = await api.render_preview(payload);
       if (requestId !== previewRequestId || state.writeMode !== "continuous") return;
+      if (res?.cancelled) return;
       if (!res?.ok) {
         showToast(res?.error || t("common.error"), "error");
         return;
       }
-      preview.setResult(res);
-      if (res.truncated) {
+      const imgSrc =
+        res.image || (Array.isArray(res.pages) && res.pages.length > 0 ? res.pages[0] : null);
+      const effIdx = Number.isInteger(res.page_index) ? res.page_index : safeTargetIdx;
+      const totalPages = Math.max(
+        0,
+        Number(res.total_pages ?? res.num_pages ?? (imgSrc ? 1 : 0))
+      );
+      const ausentes = Array.isArray(res.ausentes) ? res.ausentes : [];
+      if (imgSrc) {
+        continuousPageCache.set(effIdx, {
+          image: imgSrc,
+          totalPages,
+          elapsedMs: typeof res.elapsed_ms === "number" ? res.elapsed_ms : null,
+          ausentes,
+        });
+      }
+      preview.setSingleImage(imgSrc, {
+        pageIndex: effIdx,
+        totalPages,
+        elapsedMs: typeof res.elapsed_ms === "number" ? res.elapsed_ms : null,
+        missing: ausentes,
+        forceFit,
+      });
+      if (res.truncated && resetCache) {
         showToast(
           t("preview.truncatedToast", { max: res.max_pages || PREVIEW_MAX_PAGES }),
           "info"
@@ -1165,6 +1224,11 @@ async function initApp() {
         preview.setLoading(false);
       }
     }
+  }
+
+  async function runPreview() {
+    if (state.writeMode !== "continuous") return;
+    await requestContinuousPage(0, { forceFit: true, resetCache: true });
   }
 
   async function applyLoadedProject(

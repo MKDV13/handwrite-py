@@ -6,6 +6,7 @@ import contextlib
 import io
 import math
 import threading
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,106 @@ DOCUMENT_EXPORT_DPI = 300
 DOCUMENT_MAX_RASTER_DIM = 12000
 
 _PDFIUM_LOCK = threading.RLock()
+
+
+class _ImageLRUCache:
+    """Cache LRU thread-safe com limite de entradas e bytes estimados."""
+
+    def __init__(self, max_entries: int, max_bytes: int) -> None:
+        self._max_entries = max(1, int(max_entries))
+        self._max_bytes = max(1, int(max_bytes))
+        self._lock = threading.RLock()
+        self._entries: OrderedDict[Any, tuple[int, Any]] = OrderedDict()
+        self._total_bytes = 0
+
+    def get(self, key: Any, clone_fn: Callable[[Any], Any]) -> Any | None:
+        with self._lock:
+            item = self._entries.get(key)
+            if item is None:
+                return None
+            self._entries.move_to_end(key)
+            return clone_fn(item[1])
+
+    def put(
+        self,
+        key: Any,
+        value: Any,
+        byte_size: int,
+        close_fn: Callable[[Any], None],
+    ) -> None:
+        size = max(1, int(byte_size))
+        if size > max(1, self._max_bytes // 2):
+            close_fn(value)
+            return
+        with self._lock:
+            old = self._entries.pop(key, None)
+            if old is not None:
+                self._total_bytes -= old[0]
+                close_fn(old[1])
+            self._entries[key] = (size, value)
+            self._entries.move_to_end(key)
+            self._total_bytes += size
+            while (
+                len(self._entries) > self._max_entries
+                or self._total_bytes > self._max_bytes
+            ):
+                _, (evicted_size, evicted_val) = self._entries.popitem(last=False)
+                self._total_bytes -= evicted_size
+                close_fn(evicted_val)
+
+    def clear(self, close_fn: Callable[[Any], None]) -> None:
+        with self._lock:
+            while self._entries:
+                _, (_, val) = self._entries.popitem(last=False)
+                close_fn(val)
+            self._total_bytes = 0
+
+
+def _pil_image_bytes(img: Image.Image) -> int:
+    return max(1, int(img.width) * int(img.height) * max(1, len(img.getbands())))
+
+
+def _close_image_quietly(img: Any) -> None:
+    if img is None:
+        return
+    with contextlib.suppress(Exception):
+        img.close()
+
+
+def _close_custom_bg_entry(entry: Any) -> None:
+    if isinstance(entry, tuple) and entry:
+        _close_image_quietly(entry[0])
+
+
+def _file_cache_sig(path: Path | None) -> tuple[str, int, int] | None:
+    if path is None:
+        return None
+    try:
+        resolved = path.resolve()
+        st = resolved.stat()
+        return (str(resolved), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return None
+
+
+def _adjustment_cache_key(
+    adj_norm: dict[str, Any] | None,
+) -> tuple[tuple[str, Any], ...] | None:
+    if adj_norm is None:
+        return None
+    return tuple((k, adj_norm[k]) for k in sorted(adj_norm.keys()))
+
+
+_A4_PAGE_CACHE = _ImageLRUCache(max_entries=8, max_bytes=160 * 1024 * 1024)
+_CUSTOM_BG_CACHE = _ImageLRUCache(max_entries=6, max_bytes=180 * 1024 * 1024)
+_PDF_PAGE_CACHE = _ImageLRUCache(max_entries=16, max_bytes=180 * 1024 * 1024)
+
+
+def limpar_caches_papel() -> None:
+    """Limpa caches LRU em memoria de folhas pautadas, fundos e paginas PDF."""
+    _A4_PAGE_CACHE.clear(_close_image_quietly)
+    _CUSTOM_BG_CACHE.clear(_close_custom_bg_entry)
+    _PDF_PAGE_CACHE.clear(_close_custom_bg_entry)
 
 
 @contextlib.contextmanager
@@ -396,15 +497,35 @@ def _criar_pagina_a4(
     margin_left_px: float | None = None,
     margin_bottom_px: float | None = None,
 ) -> Image.Image:
-    """Cria pagina em branco ou com pauta alinhada as linhas de base."""
+    """Cria pagina em branco ou com pauta alinhada as linhas de base (com cache LRU)."""
+    cache_key = (
+        bool(pauta),
+        round(float(first_baseline_y), 4),
+        round(float(line_height_px), 4),
+        int(page_w),
+        int(page_h),
+        round(float(margin_left_px), 4) if margin_left_px is not None else None,
+        round(float(margin_bottom_px), 4) if margin_bottom_px is not None else None,
+    )
+    cached = _A4_PAGE_CACHE.get(cache_key, lambda im: im.copy())
+    if cached is not None:
+        return cached
+
     bg = (253, 253, 251, 255) if pauta else (255, 255, 255, 255)
     canvas_img = Image.new("RGBA", (page_w, page_h), bg)
     if not pauta:
+        _A4_PAGE_CACHE.put(
+            cache_key,
+            canvas_img.copy(),
+            _pil_image_bytes(canvas_img),
+            _close_image_quietly,
+        )
         return canvas_img
 
     draw = ImageDraw.Draw(canvas_img)
     sx = page_w / float(PAGE_W_PX)
     sy = page_h / float(PAGE_H_PX)
+    line_w = max(1, int(round(2.0 * min(sx, sy))))
     if margin_left_px is not None:
         x_start = max(12, int(round(float(margin_left_px) * 0.4)))
         x_end = max(x_start + 1, page_w - x_start)
@@ -421,13 +542,19 @@ def _criar_pagina_a4(
     y = first_baseline_y
     while y <= page_h - margin_bottom:
         yi = int(round(y))
-        draw.line([(x_start, yi), (x_end, yi)], fill=(203, 217, 230, 255), width=2)
+        draw.line([(x_start, yi), (x_end, yi)], fill=(203, 217, 230, 255), width=line_w)
         y += line_height_px
 
     draw.line(
         [(margin_x, 0), (margin_x, page_h)],
         fill=(232, 180, 184, 255),
-        width=2,
+        width=line_w,
+    )
+    _A4_PAGE_CACHE.put(
+        cache_key,
+        canvas_img.copy(),
+        _pil_image_bytes(canvas_img),
+        _close_image_quietly,
     )
     return canvas_img
 
@@ -439,10 +566,30 @@ def _carregar_fundo_personalizado(
     line_height_fallback: float | None = None,
     *,
     fit_mode: str | None = None,
+    dpi: int = DOCUMENT_EXPORT_DPI,
 ) -> tuple[Image.Image, list[float], float, float]:
     """Carrega PDF/imagem de folha pautada e detecta linhas e margens uteis."""
     is_pdf, caminho_path, _, safe_name = _validar_documento_origem(caminho)
     assert caminho_path is not None
+
+    sig = _file_cache_sig(caminho_path)
+    cache_key = (
+        sig,
+        int(can_w),
+        int(can_h),
+        int(dpi),
+        round(float(line_height_fallback), 4)
+        if line_height_fallback is not None
+        else None,
+        fit_mode,
+    )
+    if sig is not None:
+        cached = _CUSTOM_BG_CACHE.get(
+            cache_key,
+            lambda entry: (entry[0].copy(), list(entry[1]), entry[2], entry[3]),
+        )
+        if cached is not None:
+            return cached
 
     if is_pdf:
         if fit_mode is not None:
@@ -455,7 +602,7 @@ def _carregar_fundo_personalizado(
             fundo_rgb, _, _ = rasterizar_pagina_documento(
                 caminho_path,
                 page_index=0,
-                dpi=DOCUMENT_EXPORT_DPI,
+                dpi=int(dpi),
             )
             if fundo_rgb.size != (can_w, can_h):
                 orig_w, orig_h = fundo_rgb.size
@@ -608,6 +755,13 @@ def _carregar_fundo_personalizado(
         if x_dir - x_esq < max(200.0, eff_w * 0.35):
             x_esq = float(MARGIN_LEFT_PX) * sx
             x_dir = float(eff_w) - float(MARGIN_RIGHT_PX) * sx
+        if sig is not None:
+            _CUSTOM_BG_CACHE.put(
+                cache_key,
+                (fundo_rgb.copy(), tuple(baselines_y), float(x_esq), float(x_dir)),
+                _pil_image_bytes(fundo_rgb),
+                _close_custom_bg_entry,
+            )
         return fundo_rgb, baselines_y, x_esq, x_dir
 
     lh_fb = (
@@ -625,6 +779,13 @@ def _carregar_fundo_personalizado(
         baselines_fb.append(min(float(eff_h) * 0.5, float(MARGIN_TOP_PX) * sy + lh_fb * 0.72))
     x_esq_fb = float(MARGIN_LEFT_PX) * sx
     x_dir_fb = float(eff_w) - float(MARGIN_RIGHT_PX) * sx
+    if sig is not None:
+        _CUSTOM_BG_CACHE.put(
+            cache_key,
+            (fundo_rgb.copy(), tuple(baselines_fb), float(x_esq_fb), float(x_dir_fb)),
+            _pil_image_bytes(fundo_rgb),
+            _close_custom_bg_entry,
+        )
     return fundo_rgb, baselines_fb, x_esq_fb, x_dir_fb
 
 
@@ -849,8 +1010,10 @@ def _rasterizar_pagina_pdf_doc(
     page_index: int,
     target_dpi: int,
     safe_name: str,
+    *,
+    cache_source: tuple[str, int, int] | None = None,
 ) -> tuple[Image.Image, float, float]:
-    """Rasteriza uma pagina de um documento PDFium ja aberto em RGB."""
+    """Rasteriza uma pagina de um documento PDFium ja aberto em RGB (com cache LRU)."""
     page_count = len(doc)
     if page_count == 0:
         raise ValueError(f"O arquivo PDF '{safe_name}' nao possui paginas.")
@@ -862,6 +1025,18 @@ def _rasterizar_pagina_pdf_doc(
         raise IndexError(
             f"Pagina {page_index} fora do intervalo (total: {page_count})."
         )
+    cache_key = (
+        ("pdf_dpi", *cache_source, int(page_index), int(target_dpi), None)
+        if cache_source is not None
+        else None
+    )
+    if cache_key is not None:
+        cached = _PDF_PAGE_CACHE.get(
+            cache_key,
+            lambda entry: (entry[0].copy(), entry[1], entry[2]),
+        )
+        if cached is not None:
+            return cached
     page = doc[page_index]
     try:
         w_pt, h_pt = _pdfium_page_size(page)
@@ -873,6 +1048,13 @@ def _rasterizar_pagina_pdf_doc(
         ):
             img.close()
             raise ValueError("Pagina PDF excede os limites maximos de rasterizacao.")
+        if cache_key is not None:
+            _PDF_PAGE_CACHE.put(
+                cache_key,
+                (img.copy(), w_pt, h_pt),
+                _pil_image_bytes(img),
+                _close_custom_bg_entry,
+            )
         return img, w_pt, h_pt
     finally:
         page.close()
@@ -1094,6 +1276,7 @@ class DocumentoAberto:
         h_300: int = 1,
         w_pt: float = 1.0,
         h_pt: float = 1.0,
+        source_sig: tuple[str, int, int] | None = None,
     ) -> None:
         self.info = info
         self.is_pdf = is_pdf
@@ -1104,6 +1287,7 @@ class DocumentoAberto:
         self._h_300 = h_300
         self._w_pt = w_pt
         self._h_pt = h_pt
+        self._source_sig = source_sig
 
     def rasterizar(
         self,
@@ -1120,12 +1304,17 @@ class DocumentoAberto:
 
             adj_norm = normalizar_ajuste_pagina(adjustment)
             has_adj = ajuste_ativo(adj_norm)
+        adj_key = _adjustment_cache_key(adj_norm) if (has_adj and adj_norm is not None) else None
 
         if self.is_pdf:
             assert self.pdf_doc is not None
             if not has_adj or adj_norm is None:
                 return _rasterizar_pagina_pdf_doc(
-                    self.pdf_doc, p_idx, dpi_eff, self._safe_name
+                    self.pdf_doc,
+                    p_idx,
+                    dpi_eff,
+                    self._safe_name,
+                    cache_source=self._source_sig,
                 )
             from handwrite.artbook import (
                 aplicar_ajustes_imagem_pagina,
@@ -1137,6 +1326,18 @@ class DocumentoAberto:
                 raise IndexError(
                     f"Pagina {p_idx} fora do intervalo (total: {n_pages})."
                 )
+            cache_key = (
+                ("pdf_dpi", *self._source_sig, p_idx, dpi_eff, adj_key)
+                if self._source_sig is not None
+                else None
+            )
+            if cache_key is not None:
+                cached = _PDF_PAGE_CACHE.get(
+                    cache_key,
+                    lambda entry: (entry[0].copy(), entry[1], entry[2]),
+                )
+                if cached is not None:
+                    return cached
             page = self.pdf_doc[p_idx]
             try:
                 page_w, page_h = _pdfium_page_size(page)
@@ -1173,6 +1374,13 @@ class DocumentoAberto:
                 cleaned = aplicar_ajustes_imagem_pagina(
                     img, adj_norm, aplicar_geometria=False
                 )
+                if cache_key is not None:
+                    _PDF_PAGE_CACHE.put(
+                        cache_key,
+                        (cleaned.copy(), vis_w_pt, vis_h_pt),
+                        _pil_image_bytes(cleaned),
+                        _close_custom_bg_entry,
+                    )
                 return cleaned, vis_w_pt, vis_h_pt
             finally:
                 img.close()
@@ -1180,6 +1388,18 @@ class DocumentoAberto:
         if p_idx != 0:
             raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")
         assert self.base_img is not None
+        img_cache_key = (
+            ("img_dpi", *self._source_sig, p_idx, dpi_eff, adj_key)
+            if self._source_sig is not None
+            else None
+        )
+        if img_cache_key is not None:
+            cached = _PDF_PAGE_CACHE.get(
+                img_cache_key,
+                lambda entry: (entry[0].copy(), entry[1], entry[2]),
+            )
+            if cached is not None:
+                return cached
         if has_adj and adj_norm is not None:
             from handwrite.artbook import aplicar_ajustes_imagem_pagina
 
@@ -1205,8 +1425,16 @@ class DocumentoAberto:
                     (target_w, target_h), resample=Image.Resampling.LANCZOS
                 )
                 adj_img.close()
-                return out_img, w_pt, h_pt
-            return adj_img, w_pt, h_pt
+            else:
+                out_img = adj_img
+            if img_cache_key is not None:
+                _PDF_PAGE_CACHE.put(
+                    img_cache_key,
+                    (out_img.copy(), w_pt, h_pt),
+                    _pil_image_bytes(out_img),
+                    _close_custom_bg_entry,
+                )
+            return out_img, w_pt, h_pt
 
         if dpi_eff == DOCUMENT_EXPORT_DPI:
             target_w, target_h = self._w_300, self._h_300
@@ -1223,6 +1451,13 @@ class DocumentoAberto:
         else:
             out_img = self.base_img.copy()
             out_img.load()
+        if img_cache_key is not None:
+            _PDF_PAGE_CACHE.put(
+                img_cache_key,
+                (out_img.copy(), self._w_pt, self._h_pt),
+                _pil_image_bytes(out_img),
+                _close_custom_bg_entry,
+            )
         return out_img, self._w_pt, self._h_pt
 
     def rasterizar_ajustado(
@@ -1244,6 +1479,12 @@ class DocumentoAberto:
 
             adj_norm = normalizar_ajuste_pagina(adjustment)
             has_adj = ajuste_ativo(adj_norm)
+        tw, th = _limitar_alvo_raster(target_w_px, target_h_px)
+        eff_fit = str(
+            (adj_norm["fit_mode"] if (has_adj and adj_norm is not None) else None)
+            or fit_mode
+        )
+        adj_key = _adjustment_cache_key(adj_norm) if (has_adj and adj_norm is not None) else None
 
         if self.is_pdf:
             assert self.pdf_doc is not None
@@ -1252,10 +1493,34 @@ class DocumentoAberto:
                 raise IndexError(
                     f"Pagina {p_idx} fora do intervalo (total: {n_pages})."
                 )
-            if not has_adj or adj_norm is None:
-                return _rasterizar_pagina_pdf_exata(
-                    self.pdf_doc[p_idx], target_w_px, target_h_px, fit_mode=fit_mode
+            fit_cache_key = (
+                ("pdf_fit", *self._source_sig, p_idx, tw, th, eff_fit, adj_key)
+                if self._source_sig is not None
+                else None
+            )
+            if fit_cache_key is not None:
+                cached = _PDF_PAGE_CACHE.get(
+                    fit_cache_key,
+                    lambda entry: entry[0].copy(),
                 )
+                if cached is not None:
+                    return cached
+            if not has_adj or adj_norm is None:
+                page = self.pdf_doc[p_idx]
+                try:
+                    out_pdf = _rasterizar_pagina_pdf_exata(
+                        page, target_w_px, target_h_px, fit_mode=fit_mode
+                    )
+                finally:
+                    page.close()
+                if fit_cache_key is not None:
+                    _PDF_PAGE_CACHE.put(
+                        fit_cache_key,
+                        (out_pdf.copy(),),
+                        _pil_image_bytes(out_pdf),
+                        _close_custom_bg_entry,
+                    )
+                return out_pdf
             from handwrite.artbook import aplicar_ajustes_imagem_pagina
 
             rot = int(adj_norm["rotation_deg"]) % 360
@@ -1265,7 +1530,6 @@ class DocumentoAberto:
                 float(adj_norm["crop_right"]),
                 float(adj_norm["crop_bottom"]),
             )
-            eff_fit = str(adj_norm["fit_mode"] or fit_mode)
             page = self.pdf_doc[p_idx]
             try:
                 img = _rasterizar_pagina_pdf_exata(
@@ -1279,28 +1543,62 @@ class DocumentoAberto:
             finally:
                 page.close()
             try:
-                return aplicar_ajustes_imagem_pagina(
+                out_pdf_adj = aplicar_ajustes_imagem_pagina(
                     img, adj_norm, aplicar_geometria=False
                 )
+                if fit_cache_key is not None:
+                    _PDF_PAGE_CACHE.put(
+                        fit_cache_key,
+                        (out_pdf_adj.copy(),),
+                        _pil_image_bytes(out_pdf_adj),
+                        _close_custom_bg_entry,
+                    )
+                return out_pdf_adj
             finally:
                 img.close()
 
         if p_idx != 0:
             raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")
         assert self.base_img is not None
-        tw, th = _limitar_alvo_raster(target_w_px, target_h_px)
+        img_fit_key = (
+            ("img_fit", *self._source_sig, p_idx, tw, th, eff_fit, adj_key)
+            if self._source_sig is not None
+            else None
+        )
+        if img_fit_key is not None:
+            cached = _PDF_PAGE_CACHE.get(
+                img_fit_key,
+                lambda entry: entry[0].copy(),
+            )
+            if cached is not None:
+                return cached
         if has_adj and adj_norm is not None:
             from handwrite.artbook import aplicar_ajustes_imagem_pagina
 
-            eff_fit = str(adj_norm["fit_mode"] or fit_mode)
             adj_img = aplicar_ajustes_imagem_pagina(
                 self.base_img, adj_norm, aplicar_geometria=True
             )
             try:
-                return ajustar_imagem_para_pagina(adj_img, tw, th, fit_mode=eff_fit)
+                out_img_adj = ajustar_imagem_para_pagina(adj_img, tw, th, fit_mode=eff_fit)
             finally:
                 adj_img.close()
-        return ajustar_imagem_para_pagina(self.base_img, tw, th, fit_mode=fit_mode)
+            if img_fit_key is not None:
+                _PDF_PAGE_CACHE.put(
+                    img_fit_key,
+                    (out_img_adj.copy(),),
+                    _pil_image_bytes(out_img_adj),
+                    _close_custom_bg_entry,
+                )
+            return out_img_adj
+        out_img = ajustar_imagem_para_pagina(self.base_img, tw, th, fit_mode=fit_mode)
+        if img_fit_key is not None:
+            _PDF_PAGE_CACHE.put(
+                img_fit_key,
+                (out_img.copy(),),
+                _pil_image_bytes(out_img),
+                _close_custom_bg_entry,
+            )
+        return out_img
 
     def amostrar_cor_borda(self, page_index: int) -> tuple[int, int, int]:
         if not self.is_pdf:
@@ -1332,6 +1630,7 @@ def abrir_documento_completo(
         origem, filename=filename, max_bytes=max_bytes
     )
 
+    source_sig = _file_cache_sig(caminho)
     if is_pdf:
         with pdfium_lock():
             doc = _abrir_pdfium_doc(
@@ -1344,6 +1643,7 @@ def abrir_documento_completo(
                     is_pdf=True,
                     safe_name=safe_name,
                     pdf_doc=doc,
+                    source_sig=source_sig,
                 )
             finally:
                 doc.close()
@@ -1388,6 +1688,7 @@ def abrir_documento_completo(
             h_300=h_300,
             w_pt=w_pt,
             h_pt=h_pt,
+            source_sig=source_sig,
         )
     finally:
         base_img.close()
@@ -1475,6 +1776,7 @@ def rasterizar_pagina_documento(
     is_pdf, caminho, raw_bytes, safe_name = _validar_documento_origem(
         origem, filename=filename, max_bytes=max_bytes
     )
+    source_sig = _file_cache_sig(caminho)
 
     if is_pdf:
         with pdfium_lock():
@@ -1482,12 +1784,31 @@ def rasterizar_pagina_documento(
                 str(caminho) if caminho is not None else (raw_bytes or b""), safe_name
             )
             try:
-                return _rasterizar_pagina_pdf_doc(doc, p_idx, target_dpi, safe_name)
+                return _rasterizar_pagina_pdf_doc(
+                    doc,
+                    p_idx,
+                    target_dpi,
+                    safe_name,
+                    cache_source=source_sig,
+                )
             finally:
                 doc.close()
 
     if p_idx != 0:
         raise IndexError(f"Imagem unica nao possui pagina {p_idx}.")
+
+    img_cache_key = (
+        ("img_dpi", *source_sig, p_idx, target_dpi, None)
+        if source_sig is not None
+        else None
+    )
+    if img_cache_key is not None:
+        cached = _PDF_PAGE_CACHE.get(
+            img_cache_key,
+            lambda entry: (entry[0].copy(), entry[1], entry[2]),
+        )
+        if cached is not None:
+            return cached
 
     src_img: Path | bytes = caminho if caminho is not None else (raw_bytes or b"")
     img, dpi_meta = _abrir_imagem_rgb_plana_com_dpi(src_img)
@@ -1508,6 +1829,13 @@ def rasterizar_pagina_documento(
         resized = img.resize((target_w, target_h), resample=Image.Resampling.LANCZOS)
         img.close()
         img = resized
+    if img_cache_key is not None:
+        _PDF_PAGE_CACHE.put(
+            img_cache_key,
+            (img.copy(), float(w_pt), float(h_pt)),
+            _pil_image_bytes(img),
+            _close_custom_bg_entry,
+        )
     return img, float(w_pt), float(h_pt)
 
 

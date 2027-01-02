@@ -153,7 +153,14 @@ export function createPreview({
   }
 
   function setResult(result) {
-    pages = Array.isArray(result?.pages) ? result.pages : [];
+    if (result?.cancelled) return;
+    if (Array.isArray(result?.pages)) {
+      pages = result.pages;
+    } else if (result?.image) {
+      pages = [result.image];
+    } else {
+      pages = [];
+    }
     currentIndex = 0;
     lastElapsedMs =
       typeof result?.elapsed_ms === "number" ? result.elapsed_ms : null;

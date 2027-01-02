@@ -1036,6 +1036,7 @@ export function createPdfRegionsEditor({
     if (!overlayEl) return;
 
     overlayEl.addEventListener("pointerdown", (e) => {
+      if (preview?.isSpacePanActive?.()) return;
       if (e.button !== 0 || !isModeActive?.() || !docInfo || !showBoxes) return;
       e.preventDefault();
       e.stopPropagation();
@@ -2952,14 +2953,19 @@ export function createPdfRegionsEditor({
   return {
     hasDocument: () => Boolean(docInfo),
     isShowingBoxes: () => Boolean(showBoxes && docInfo),
-    shouldIgnorePan: (e) =>
-      Boolean(
+    shouldIgnorePan: (e) => {
+      if (e?.button === 1 || preview?.isSpacePanActive?.()) return false;
+      return Boolean(
         isModeActive?.() &&
           docInfo &&
           showBoxes &&
           overlayEl &&
           overlayEl.contains(e.target)
-      ),
+      );
+    },
+    syncOverlayLayout: () => {
+      syncOverlayVisibility();
+    },
     activate: () => {
       syncAllUi();
       if (docInfo) {

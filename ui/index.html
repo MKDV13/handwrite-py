@@ -160,6 +160,25 @@
               <button id="btn-mode-continuous" class="segmented-btn is-active" type="button" data-write-mode="continuous" data-i18n="write.modeContinuous">Documento Contínuo</button>
               <button id="btn-mode-pdf-regions" class="segmented-btn" type="button" data-write-mode="pdf_regions" data-i18n="write.modePdfRegions">Preencher PDF (Regiões)</button>
             </div>
+
+            <button
+              id="btn-toggle-inspector"
+              class="btn btn-sm inspector-toggle-btn is-active"
+              type="button"
+              aria-controls="write-controls-panel"
+              aria-expanded="true"
+              aria-pressed="true"
+              title="Recolher inspetor Estilo &amp; Papel"
+              aria-label="Recolher inspetor Estilo &amp; Papel"
+              data-i18n-title="workspace.toggleInspectorHideTitle"
+              data-i18n-aria-label="workspace.toggleInspectorHideTitle"
+            >
+              <svg class="topbar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                <line x1="15" y1="4" x2="15" y2="20" />
+              </svg>
+              <span data-i18n="workspace.inspectorBtn">Inspetor</span>
+            </button>
           </div>
 
           <div id="write-grid" class="write-grid">
@@ -180,34 +199,74 @@
                 </div>
               </div>
 
-              <div class="editor-toolbars">
-                <div class="toolbar-row">
-                  <span class="toolbar-label" data-i18n="write.inkLabel">Caneta:</span>
-                  <button class="color-btn is-active" type="button" data-color="#141414">
-                    <span class="swatch-dot" style="background: #141414;"></span>
-                    <span data-i18n="write.colorBlack">Preta</span>
-                  </button>
-                  <button class="color-btn" type="button" data-color="#1D4ED8">
-                    <span class="swatch-dot" style="background: #1D4ED8;"></span>
-                    <span data-i18n="write.colorBlue">Azul</span>
-                  </button>
-                  <button class="color-btn" type="button" data-color="#B91C1C">
-                    <span class="swatch-dot" style="background: #B91C1C;"></span>
-                    <span data-i18n="write.colorRed">Vermelha</span>
-                  </button>
+              <div class="editor-toolbars pen-tray" role="toolbar" aria-label="Ferramentas de escrita" data-i18n-aria-label="write.penTrayAria">
+                <div class="toolbar-row pen-tray-row">
+                  <div class="pen-tray-group pen-ink-group">
+                    <span class="sr-only" data-i18n="write.inkLabel">Caneta:</span>
+                    <button
+                      class="color-btn is-active"
+                      type="button"
+                      data-color="#141414"
+                      title="Preta"
+                      aria-label="Preta"
+                      data-i18n-title="write.colorBlack"
+                      data-i18n-aria-label="write.colorBlack"
+                    >
+                      <span class="swatch-dot" style="background: #141414;"></span>
+                      <span class="sr-only" data-i18n="write.colorBlack">Preta</span>
+                    </button>
+                    <button
+                      class="color-btn"
+                      type="button"
+                      data-color="#1D4ED8"
+                      title="Azul"
+                      aria-label="Azul"
+                      data-i18n-title="write.colorBlue"
+                      data-i18n-aria-label="write.colorBlue"
+                    >
+                      <span class="swatch-dot" style="background: #1D4ED8;"></span>
+                      <span class="sr-only" data-i18n="write.colorBlue">Azul</span>
+                    </button>
+                    <button
+                      class="color-btn"
+                      type="button"
+                      data-color="#B91C1C"
+                      title="Vermelha"
+                      aria-label="Vermelha"
+                      data-i18n-title="write.colorRed"
+                      data-i18n-aria-label="write.colorRed"
+                    >
+                      <span class="swatch-dot" style="background: #B91C1C;"></span>
+                      <span class="sr-only" data-i18n="write.colorRed">Vermelha</span>
+                    </button>
 
-                  <div class="hex-group">
-                    <span id="hex-swatch" class="hex-preview"></span>
-                    <input id="input-hex" class="input input-hex" type="text" value="#141414" maxlength="7" aria-label="Hex" />
-                    <button id="btn-apply-hex" class="btn btn-sm" type="button" data-i18n="write.applyColor">Aplicar</button>
+                    <div class="hex-group pen-hex-group">
+                      <span id="hex-swatch" class="hex-preview"></span>
+                      <input id="input-hex" class="input input-hex" type="text" value="#141414" maxlength="7" aria-label="Hex" />
+                      <button id="btn-apply-hex" class="btn btn-sm pen-hex-apply" type="button" data-i18n="write.applyColor">Aplicar</button>
+                    </div>
+
+                    <button
+                      id="btn-clear-colors"
+                      class="btn btn-sm btn-ghost pen-clear-btn"
+                      type="button"
+                      title="Limpar cores"
+                      aria-label="Limpar cores"
+                      data-i18n-title="write.clearColors"
+                      data-i18n-aria-label="write.clearColors"
+                    >
+                      <svg class="pen-tray-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                        <path d="M3 3v5h5" />
+                      </svg>
+                      <span class="sr-only" data-i18n="write.clearColors">Limpar cores</span>
+                    </button>
                   </div>
-
-                  <button id="btn-clear-colors" class="btn btn-sm btn-ghost" type="button" data-i18n="write.clearColors">Limpar cores</button>
 
                   <span class="toolbar-sep" aria-hidden="true"></span>
 
                   <label class="control-inline pen-instrument-control">
-                    <span class="toolbar-label" data-i18n="write.instrumentLabel">Instrumento:</span>
+                    <span class="sr-only" data-i18n="write.instrumentLabel">Instrumento:</span>
                     <select id="select-pen-instrument" class="select pen-instrument-select" aria-label="Instrumento de escrita" data-i18n-aria-label="write.instrumentAria">
                       <option value="ballpoint" data-i18n="write.instrumentBallpoint">Esferográfica</option>
                       <option value="pencil" data-i18n="write.instrumentPencil">Lápis Grafite</option>
@@ -216,55 +275,103 @@
                       <option value="marker" data-i18n="write.instrumentMarker">Marcador</option>
                     </select>
                   </label>
-                </div>
 
-                <div class="toolbar-row">
-                  <span class="toolbar-label" data-i18n="write.highlightLabel">Marca-texto:</span>
-                  <div class="hl-group" role="group">
-                    <button class="hl-chip" type="button" data-hl="amarelo" title="Amarelo" data-i18n-title="write.hlYellow" aria-label="Amarelo" data-i18n-aria-label="write.hlYellow">
-                      <span class="hl-dot" style="background: #FFF176;"></span>
-                    </button>
-                    <button class="hl-chip" type="button" data-hl="verde" title="Verde" data-i18n-title="write.hlGreen" aria-label="Verde" data-i18n-aria-label="write.hlGreen">
-                      <span class="hl-dot" style="background: #B9F6CA;"></span>
-                    </button>
-                    <button class="hl-chip" type="button" data-hl="rosa" title="Rosa" data-i18n-title="write.hlPink" aria-label="Rosa" data-i18n-aria-label="write.hlPink">
-                      <span class="hl-dot" style="background: #F8BBD0;"></span>
-                    </button>
-                    <button class="hl-chip" type="button" data-hl="azul" title="Azul" data-i18n-title="write.hlBlue" aria-label="Azul" data-i18n-aria-label="write.hlBlue">
-                      <span class="hl-dot" style="background: #B3E5FC;"></span>
-                    </button>
+                  <span class="toolbar-sep" aria-hidden="true"></span>
+
+                  <div class="pen-tray-group pen-hl-group">
+                    <span class="sr-only" data-i18n="write.highlightLabel">Marca-texto:</span>
+                    <div class="hl-group" role="group">
+                      <button class="hl-chip" type="button" data-hl="amarelo" title="Amarelo" data-i18n-title="write.hlYellow" aria-label="Amarelo" data-i18n-aria-label="write.hlYellow">
+                        <span class="hl-dot" style="background: #FFF176;"></span>
+                      </button>
+                      <button class="hl-chip" type="button" data-hl="verde" title="Verde" data-i18n-title="write.hlGreen" aria-label="Verde" data-i18n-aria-label="write.hlGreen">
+                        <span class="hl-dot" style="background: #B9F6CA;"></span>
+                      </button>
+                      <button class="hl-chip" type="button" data-hl="rosa" title="Rosa" data-i18n-title="write.hlPink" aria-label="Rosa" data-i18n-aria-label="write.hlPink">
+                        <span class="hl-dot" style="background: #F8BBD0;"></span>
+                      </button>
+                      <button class="hl-chip" type="button" data-hl="azul" title="Azul" data-i18n-title="write.hlBlue" aria-label="Azul" data-i18n-aria-label="write.hlBlue">
+                        <span class="hl-dot" style="background: #B3E5FC;"></span>
+                      </button>
+                    </div>
                   </div>
 
                   <span class="toolbar-sep" aria-hidden="true"></span>
 
-                  <button id="btn-format-underline" class="format-chip" type="button" data-wrap="u" title="Sublinhado ondulado à mão ([u]...[/u])" data-i18n-title="write.formatUnderlineTitle">
-                    <span class="format-u-preview">U</span>
-                    <span data-i18n="write.formatUnderline">Sublinhar</span>
-                  </button>
-                  <button id="btn-format-strike" class="format-chip" type="button" data-wrap="s" title="Rasura manual discreta ([s]...[/s])" data-i18n-title="write.formatStrikeTitle">
-                    <span class="format-s-preview">S</span>
-                    <span data-i18n="write.formatStrike">Rasura</span>
-                  </button>
+                  <div class="pen-tray-group pen-format-group">
+                    <button
+                      id="btn-format-underline"
+                      class="format-chip pen-format-toggle"
+                      type="button"
+                      data-wrap="u"
+                      title="Sublinhado ondulado à mão ([u]...[/u])"
+                      aria-label="Sublinhar"
+                      data-i18n-title="write.formatUnderlineTitle"
+                      data-i18n-aria-label="write.formatUnderline"
+                    >
+                      <span class="format-u-preview">U</span>
+                      <span class="sr-only" data-i18n="write.formatUnderline">Sublinhar</span>
+                    </button>
+                    <button
+                      id="btn-format-strike"
+                      class="format-chip pen-format-toggle"
+                      type="button"
+                      data-wrap="s"
+                      title="Rasura manual discreta ([s]...[/s])"
+                      aria-label="Rasura"
+                      data-i18n-title="write.formatStrikeTitle"
+                      data-i18n-aria-label="write.formatStrike"
+                    >
+                      <span class="format-s-preview">S</span>
+                      <span class="sr-only" data-i18n="write.formatStrike">Rasura</span>
+                    </button>
+                    <button id="btn-insert-figure" class="format-chip format-chip-figure" type="button" title="Anexar imagem e inserir [img:ID|largura=75%]" data-i18n-title="write.insertFigureTitle" data-i18n="write.insertFigure">+ Figura</button>
+                  </div>
 
-                  <span class="toolbar-sep" aria-hidden="true"></span>
+                  <div class="latex-popover-wrap">
+                    <button
+                      id="btn-latex-popover"
+                      class="format-chip pen-latex-btn"
+                      type="button"
+                      aria-haspopup="true"
+                      aria-expanded="false"
+                      aria-controls="latex-tray-popover"
+                      title="Inserir fórmulas e estruturas LaTeX"
+                      aria-label="Inserir fórmulas e estruturas LaTeX"
+                      data-i18n-title="write.latexPopoverTitle"
+                      data-i18n-aria-label="write.latexPopoverTitle"
+                    >
+                      <span class="pen-latex-fx" aria-hidden="true">fx</span>
+                      <span data-i18n="write.latexPopoverBtn">LaTeX</span>
+                      <svg class="pen-latex-caret" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M3 4.5l3 3 3-3" />
+                      </svg>
+                    </button>
 
-                  <button id="btn-insert-figure" class="format-chip format-chip-figure" type="button" title="Anexar imagem e inserir [img:ID|largura=75%]" data-i18n-title="write.insertFigureTitle" data-i18n="write.insertFigure">+ Figura</button>
-                </div>
-
-                <div class="toolbar-row">
-                  <span class="toolbar-label">LaTeX:</span>
-                  <button class="latex-chip" type="button" data-latex="frac" data-i18n="write.latexFrac">Fração</button>
-                  <button class="latex-chip" type="button" data-latex="int" data-i18n="write.latexInt">Integral</button>
-                  <button class="latex-chip" type="button" data-latex="sqrt" data-i18n="write.latexSqrt">Raiz</button>
-                  <button class="latex-chip" type="button" data-latex="vec" data-i18n="write.latexVec">Vetor</button>
-                  <button class="latex-chip" type="button" data-latex="block" data-i18n="write.latexBlock">Bloco $$</button>
-                  <select id="select-latex-snippet" class="select latex-snippet-select" aria-label="Inserir estrutura LaTeX" data-i18n-aria-label="write.latexSnippetsAria">
-                    <option value="" data-i18n="write.latexSnippets">+ Estruturas...</option>
-                    <option value="matrix" data-i18n="write.latexMatrix">Matriz 2×2 (pmatrix)</option>
-                    <option value="cases" data-i18n="write.latexCases">Sistema (cases)</option>
-                    <option value="aligned" data-i18n="write.latexAligned">Passos alinhados (aligned)</option>
-                    <option value="boxed" data-i18n="write.latexBoxed">Caixa de resposta (\boxed)</option>
-                  </select>
+                    <div
+                      id="latex-tray-popover"
+                      class="latex-tray-popover is-hidden"
+                      role="dialog"
+                      aria-label="Ferramentas LaTeX"
+                      data-i18n-aria-label="write.latexPopoverAria"
+                    >
+                      <span class="latex-popover-title" data-i18n="write.latexPopoverHeading">Fórmulas &amp; Estruturas LaTeX</span>
+                      <div class="latex-popover-chips">
+                        <button class="latex-chip" type="button" data-latex="frac" data-i18n="write.latexFrac">Fração</button>
+                        <button class="latex-chip" type="button" data-latex="int" data-i18n="write.latexInt">Integral</button>
+                        <button class="latex-chip" type="button" data-latex="sqrt" data-i18n="write.latexSqrt">Raiz</button>
+                        <button class="latex-chip" type="button" data-latex="vec" data-i18n="write.latexVec">Vetor</button>
+                        <button class="latex-chip" type="button" data-latex="block" data-i18n="write.latexBlock">Bloco $$</button>
+                      </div>
+                      <select id="select-latex-snippet" class="select latex-snippet-select" aria-label="Inserir estrutura LaTeX" data-i18n-aria-label="write.latexSnippetsAria">
+                        <option value="" data-i18n="write.latexSnippets">+ Estruturas...</option>
+                        <option value="matrix" data-i18n="write.latexMatrix">Matriz 2×2 (pmatrix)</option>
+                        <option value="cases" data-i18n="write.latexCases">Sistema (cases)</option>
+                        <option value="aligned" data-i18n="write.latexAligned">Passos alinhados (aligned)</option>
+                        <option value="boxed" data-i18n="write.latexBoxed">Caixa de resposta (\boxed)</option>
+                      </select>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -562,6 +669,24 @@
               </div>
             </div>
 
+            <!-- Splitter: Editor <-> Inspector -->
+            <div
+              id="splitter-editor-inspector"
+              class="workspace-splitter"
+              role="separator"
+              aria-orientation="vertical"
+              aria-valuemin="260"
+              aria-valuemax="900"
+              aria-valuenow="410"
+              aria-label="Redimensionar Editor e Inspetor"
+              data-i18n-aria-label="workspace.splitterEditorInspectorAria"
+              title="Arraste ou use ←/→ para redimensionar · Duplo clique para restaurar"
+              data-i18n-title="workspace.splitterHint"
+              tabindex="0"
+            >
+              <span class="workspace-splitter-line" aria-hidden="true"></span>
+            </div>
+
             <!-- Column 2: Controls -->
             <div id="write-controls-panel" class="panel">
               <div class="panel-header">
@@ -803,54 +928,74 @@
               </div>
             </div>
 
-            <!-- Resizable Split Divider -->
+            <!-- Splitter: Inspector <-> Preview -->
             <div
-              id="split-resizer"
-              class="split-resizer"
+              id="splitter-inspector-preview"
+              class="workspace-splitter"
               role="separator"
               aria-orientation="vertical"
-              aria-valuemin="28"
-              aria-valuemax="72"
-              aria-valuenow="50"
-              aria-label="Redimensionar painéis do editor e da prévia"
-              data-i18n-aria-label="write.resizerAria"
-              title="Arraste para redimensionar · Duplo clique para restaurar (50%)"
-              data-i18n-title="write.resizerHint"
+              aria-valuemin="216"
+              aria-valuemax="420"
+              aria-valuenow="268"
+              aria-label="Redimensionar Inspetor e Prévia"
+              data-i18n-aria-label="workspace.splitterInspectorPreviewAria"
+              title="Arraste ou use ←/→ para redimensionar · Duplo clique para restaurar"
+              data-i18n-title="workspace.splitterHint"
               tabindex="0"
             >
-              <span class="split-resizer-grip" aria-hidden="true"></span>
+              <span id="split-resizer" class="workspace-splitter-line split-resizer-grip" aria-hidden="true"></span>
             </div>
 
             <!-- Column 3: Multipage Preview -->
-            <div id="write-preview-panel" class="panel">
-              <div class="preview-toolbar">
-                <div class="preview-nav">
-                  <button id="btn-prev-page" class="btn btn-sm" type="button" title="Anterior" data-i18n-title="preview.prevPage" disabled>&lt;</button>
-                  <span id="preview-page-label" class="page-counter">Pág 0 / 0</span>
-                  <button id="btn-next-page" class="btn btn-sm" type="button" title="Próxima" data-i18n-title="preview.nextPage" disabled>&gt;</button>
+            <div id="write-preview-panel" class="panel preview-panel">
+              <div class="preview-stage-shell">
+                <div id="preview-viewport" class="preview-viewport" tabindex="-1">
+                  <div id="preview-stage" class="preview-stage is-hidden">
+                    <img id="preview-img" class="preview-img" alt="Prévia da página" data-i18n-alt="preview.imgAlt" draggable="false" />
+                    <div id="regions-overlay" class="regions-overlay is-hidden" aria-label="Caixas de resposta" data-i18n-aria-label="regions.overlayAria"></div>
+                  </div>
+                  <div id="preview-empty" class="preview-empty" data-i18n="preview.empty">
+                    Digite um texto no editor e clique em "Atualizar prévia" para visualizar sua caligrafia.
+                  </div>
+                  <div id="preview-loading" class="preview-loading is-hidden">
+                    <span class="spinner" aria-hidden="true"></span>
+                    <span data-i18n="preview.rendering">Renderizando...</span>
+                  </div>
                 </div>
 
-                <div class="preview-zoom">
-                  <button id="btn-toggle-regions-overlay" class="btn btn-sm is-hidden" type="button" data-i18n="regions.toggleBoxesHide">Ocultar caixas</button>
-                  <button id="btn-zoom-out" class="btn btn-sm" type="button">-</button>
-                  <span id="preview-zoom-label" class="zoom-readout">100%</span>
-                  <button id="btn-zoom-in" class="btn btn-sm" type="button">+</button>
-                  <button id="btn-zoom-fit" class="btn btn-sm" type="button" data-i18n="preview.fit">Ajustar à tela</button>
-                  <button id="btn-refresh-preview" class="btn btn-sm btn-primary" type="button" data-i18n="preview.refresh">Atualizar prévia</button>
-                </div>
-              </div>
+                <div class="preview-toolbar preview-hud-pill" role="toolbar" aria-label="Controles da prévia" data-i18n-aria-label="preview.hudAria">
+                  <div class="preview-nav">
+                    <button id="btn-prev-page" class="btn btn-sm preview-hud-btn" type="button" title="Anterior" data-i18n-title="preview.prevPage" disabled>&lt;</button>
+                    <span id="preview-page-label" class="page-counter">Pág 0 / 0</span>
+                    <button id="btn-next-page" class="btn btn-sm preview-hud-btn" type="button" title="Próxima" data-i18n-title="preview.nextPage" disabled>&gt;</button>
+                  </div>
 
-              <div id="preview-viewport" class="preview-viewport">
-                <div id="preview-stage" class="preview-stage is-hidden">
-                  <img id="preview-img" class="preview-img" alt="Prévia da página" data-i18n-alt="preview.imgAlt" draggable="false" />
-                  <div id="regions-overlay" class="regions-overlay is-hidden" aria-label="Caixas de resposta" data-i18n-aria-label="regions.overlayAria"></div>
-                </div>
-                <div id="preview-empty" class="preview-empty" data-i18n="preview.empty">
-                  Digite um texto no editor e clique em "Atualizar prévia" para visualizar sua caligrafia.
-                </div>
-                <div id="preview-loading" class="preview-loading is-hidden">
-                  <span class="spinner" aria-hidden="true"></span>
-                  <span data-i18n="preview.rendering">Renderizando...</span>
+                  <span class="toolbar-sep preview-hud-sep" aria-hidden="true"></span>
+
+                  <div class="preview-zoom">
+                    <button id="btn-toggle-regions-overlay" class="btn btn-sm preview-hud-btn is-hidden" type="button" data-i18n="regions.toggleBoxesHide">Ocultar caixas</button>
+                    <button
+                      id="btn-zoom-out"
+                      class="btn btn-sm preview-hud-btn"
+                      type="button"
+                      title="Diminuir zoom (Ctrl + Scroll)"
+                      aria-label="Diminuir zoom (Ctrl + Scroll)"
+                      data-i18n-title="preview.zoomOutTitle"
+                      data-i18n-aria-label="preview.zoomOutTitle"
+                    >-</button>
+                    <span id="preview-zoom-label" class="zoom-readout">100%</span>
+                    <button
+                      id="btn-zoom-in"
+                      class="btn btn-sm preview-hud-btn"
+                      type="button"
+                      title="Aumentar zoom (Ctrl + Scroll)"
+                      aria-label="Aumentar zoom (Ctrl + Scroll)"
+                      data-i18n-title="preview.zoomInTitle"
+                      data-i18n-aria-label="preview.zoomInTitle"
+                    >+</button>
+                    <button id="btn-zoom-fit" class="btn btn-sm preview-hud-btn" type="button" data-i18n="preview.fit">Ajustar à tela</button>
+                    <button id="btn-refresh-preview" class="btn btn-sm btn-primary preview-hud-refresh" type="button" data-i18n="preview.refresh">Atualizar prévia</button>
+                  </div>
                 </div>
               </div>
 
@@ -858,6 +1003,7 @@
 
               <div class="preview-footer">
                 <span id="preview-status-time">—</span>
+                <span id="preview-pan-hint" class="preview-pan-hint" data-i18n="preview.panHintContinuous">Ctrl+Scroll zoom · Arraste ou Espaço+arraste para mover</span>
                 <span id="preview-missing-badge" class="badge-warning is-hidden"></span>
               </div>
             </div>

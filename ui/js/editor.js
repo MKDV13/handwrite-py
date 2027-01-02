@@ -643,6 +643,8 @@ export function createEditor({
   formatWrapButtons = [],
   latexButtons,
   latexSnippetSelect = null,
+  latexPopoverBtn = null,
+  latexPopoverEl = null,
   cleanAiBtn,
   statsEl,
   onCleanAi,
@@ -657,6 +659,7 @@ export function createEditor({
   let compositionState = null;
   let inputDebounceTimer = null;
   let plainPasteUntil = 0;
+  let latexPopoverOpen = false;
 
   const undoStack = [];
   const redoStack = [];
@@ -1277,9 +1280,84 @@ export function createEditor({
     clearColors();
   });
 
+  function positionLatexPopover() {
+    if (!latexPopoverBtn || !latexPopoverEl || !latexPopoverOpen) return;
+    const btnRect = latexPopoverBtn.getBoundingClientRect();
+    const popW = latexPopoverEl.offsetWidth || 254;
+    const popH = latexPopoverEl.offsetHeight || 140;
+    const margin = 12;
+    let left = btnRect.left;
+    if (left + popW > window.innerWidth - margin) {
+      left = btnRect.right - popW;
+    }
+    left = Math.max(margin, Math.min(window.innerWidth - popW - margin, left));
+    let top = btnRect.bottom + 6;
+    if (top + popH > window.innerHeight - margin) {
+      top = Math.max(margin, btnRect.top - popH - 6);
+    }
+    latexPopoverEl.style.left = `${Math.round(left)}px`;
+    latexPopoverEl.style.top = `${Math.round(top)}px`;
+  }
+
+  function setLatexPopoverOpen(open, { restoreFocus = false } = {}) {
+    if (!latexPopoverEl || !latexPopoverBtn) return;
+    const next = Boolean(open);
+    if (
+      latexPopoverOpen === next &&
+      latexPopoverEl.classList.contains("is-hidden") === !next
+    ) {
+      return;
+    }
+    latexPopoverOpen = next;
+    latexPopoverEl.classList.toggle("is-hidden", !next);
+    latexPopoverBtn.setAttribute("aria-expanded", String(next));
+    latexPopoverBtn.classList.toggle("is-active", next);
+    if (next) {
+      positionLatexPopover();
+    } else if (restoreFocus) {
+      latexPopoverBtn.focus();
+    }
+  }
+
+  latexPopoverBtn?.addEventListener("pointerdown", () => {
+    if (isActive()) {
+      readSelection();
+    }
+  });
+
+  latexPopoverBtn?.addEventListener("click", () => {
+    setLatexPopoverOpen(!latexPopoverOpen);
+  });
+
+  document.addEventListener("pointerdown", (e) => {
+    if (!latexPopoverOpen) return;
+    const target = e.target;
+    if (
+      latexPopoverEl?.contains(target) ||
+      latexPopoverBtn?.contains(target)
+    ) {
+      return;
+    }
+    setLatexPopoverOpen(false);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (latexPopoverOpen && e.key === "Escape") {
+      e.preventDefault();
+      setLatexPopoverOpen(false, { restoreFocus: true });
+    }
+  });
+
+  window.addEventListener("resize", () => {
+    if (latexPopoverOpen) {
+      positionLatexPopover();
+    }
+  });
+
   latexButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
       if (!isActive()) return;
+      setLatexPopoverOpen(false);
       insertLatex(btn.dataset.latex);
     });
   });
@@ -1289,6 +1367,7 @@ export function createEditor({
     const kind = String(latexSnippetSelect.value || "").trim();
     latexSnippetSelect.value = "";
     if (kind) {
+      setLatexPopoverOpen(false);
       insertLatex(kind);
     }
   });
@@ -1330,6 +1409,7 @@ export function createEditor({
     replaceSegments,
     wrapSelection,
     insertBlockSnippet,
+    closeLatexPopover: () => setLatexPopoverOpen(false),
     refreshLabels: () => updateStats(),
     focus: () => surfaceEl.focus(),
   };

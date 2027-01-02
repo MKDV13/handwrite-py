@@ -35,6 +35,18 @@ const PREVIEW_MAX_PAGES = 10;
 
 const STORAGE_SIDEBAR_COLLAPSED_KEY = "handwrite_sidebar_collapsed";
 const STORAGE_ACCORDIONS_KEY = "handwrite_inspector_accordions";
+const STORAGE_WORKSPACE_SPLIT_WIDTHS_KEY = "handwrite_workspace_split_widths";
+const STORAGE_INSPECTOR_COLLAPSED_KEY = "handwrite_inspector_collapsed";
+
+const WORKSPACE_DEFAULT_INSPECTOR_W = 268;
+const WORKSPACE_MIN_EDITOR_W = 260;
+const WORKSPACE_MAX_EDITOR_W = 900;
+const WORKSPACE_MIN_INSPECTOR_W = 216;
+const WORKSPACE_MAX_INSPECTOR_W = 420;
+const WORKSPACE_MIN_PREVIEW_W = 280;
+const WORKSPACE_SPLITTER_W = 8;
+const WORKSPACE_SPLITTER_STEP_PX = 24;
+
 const DEFAULT_ACCORDION_STATES = {
   paper: true,
   calligraphy: true,
@@ -52,6 +64,77 @@ function readSidebarCollapsed() {
 function writeSidebarCollapsed(collapsed) {
   try {
     localStorage.setItem(STORAGE_SIDEBAR_COLLAPSED_KEY, collapsed ? "1" : "0");
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function readInspectorCollapsed() {
+  try {
+    return localStorage.getItem(STORAGE_INSPECTOR_COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeInspectorCollapsed(collapsed) {
+  try {
+    localStorage.setItem(STORAGE_INSPECTOR_COLLAPSED_KEY, collapsed ? "1" : "0");
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function readWorkspaceSplitWidths() {
+  try {
+    const raw = localStorage.getItem(STORAGE_WORKSPACE_SPLIT_WIDTHS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    const editorW = Number(parsed.editorW);
+    const inspectorW = Number(parsed.inspectorW);
+    if (!Number.isFinite(editorW) || !Number.isFinite(inspectorW)) {
+      return null;
+    }
+    return {
+      editorW: Math.round(
+        Math.min(WORKSPACE_MAX_EDITOR_W, Math.max(WORKSPACE_MIN_EDITOR_W, editorW))
+      ),
+      inspectorW: Math.round(
+        Math.min(
+          WORKSPACE_MAX_INSPECTOR_W,
+          Math.max(WORKSPACE_MIN_INSPECTOR_W, inspectorW)
+        )
+      ),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeWorkspaceSplitWidths(widths) {
+  if (!widths || typeof widths !== "object") return;
+  const editorW = Number(widths.editorW);
+  const inspectorW = Number(widths.inspectorW);
+  if (!Number.isFinite(editorW) || !Number.isFinite(inspectorW)) return;
+  const safe = {
+    editorW: Math.round(
+      Math.min(WORKSPACE_MAX_EDITOR_W, Math.max(WORKSPACE_MIN_EDITOR_W, editorW))
+    ),
+    inspectorW: Math.round(
+      Math.min(
+        WORKSPACE_MAX_INSPECTOR_W,
+        Math.max(WORKSPACE_MIN_INSPECTOR_W, inspectorW)
+      )
+    ),
+  };
+  try {
+    localStorage.setItem(
+      STORAGE_WORKSPACE_SPLIT_WIDTHS_KEY,
+      JSON.stringify(safe)
+    );
   } catch {
     // Ignore storage errors
   }
@@ -93,6 +176,21 @@ function hydrateHudShellLayout() {
   const shellEl = document.getElementById("app-shell");
   if (shellEl) {
     shellEl.classList.toggle("sidebar-collapsed", readSidebarCollapsed());
+  }
+  const writeGridEl = document.getElementById("write-grid");
+  if (writeGridEl) {
+    writeGridEl.classList.toggle(
+      "inspector-collapsed",
+      readInspectorCollapsed()
+    );
+    const savedWidths = readWorkspaceSplitWidths();
+    if (savedWidths) {
+      writeGridEl.style.setProperty("--col-editor-w", `${savedWidths.editorW}px`);
+      writeGridEl.style.setProperty(
+        "--col-inspector-w",
+        `${savedWidths.inspectorW}px`
+      );
+    }
   }
   const accordionStates = readAccordionStates();
   document
@@ -301,8 +399,18 @@ async function initApp() {
 
   const writeGrid = document.getElementById("write-grid");
   const writeEditorPanel = document.getElementById("write-editor-panel");
+  const writeControlsPanel = document.getElementById("write-controls-panel");
   const writePreviewPanel = document.getElementById("write-preview-panel");
-  const splitResizer = document.getElementById("split-resizer");
+  const splitterEditorInspector = document.getElementById(
+    "splitter-editor-inspector"
+  );
+  const splitterInspectorPreview = document.getElementById(
+    "splitter-inspector-preview"
+  );
+  const btnToggleInspector = document.getElementById("btn-toggle-inspector");
+  const previewPanHintEl = document.getElementById("preview-pan-hint");
+  const btnLatexPopover = document.getElementById("btn-latex-popover");
+  const latexTrayPopover = document.getElementById("latex-tray-popover");
   const btnModeContinuous = document.getElementById("btn-mode-continuous");
   const btnModePdfRegions = document.getElementById("btn-mode-pdf-regions");
   const editorSurfaceEl = document.getElementById("editor-surface");
@@ -421,6 +529,10 @@ async function initApp() {
     if (selectFinishMode) {
       selectFinishMode.value = state.finishMode;
     }
+    writePreviewPanel?.classList.toggle(
+      "is-desk-photo",
+      state.finishMode === "desk_photo"
+    );
     syncExportQualityUI();
   }
 
@@ -559,9 +671,39 @@ async function initApp() {
   }
 
   let sidebarCollapsed = readSidebarCollapsed();
+  let inspectorCollapsed = readInspectorCollapsed();
+  let workspaceWidths = readWorkspaceSplitWidths();
   let quickPrefsOpen = false;
   let sidebarResizeTimer = null;
   const accordionStates = readAccordionStates();
+
+  function syncInspectorToggleUI() {
+    if (writeGrid) {
+      writeGrid.classList.toggle("inspector-collapsed", inspectorCollapsed);
+    }
+    if (!btnToggleInspector) return;
+    const titleKey = inspectorCollapsed
+      ? "workspace.toggleInspectorShowTitle"
+      : "workspace.toggleInspectorHideTitle";
+    const titleText = t(titleKey);
+    btnToggleInspector.setAttribute("aria-expanded", String(!inspectorCollapsed));
+    btnToggleInspector.setAttribute("aria-pressed", String(!inspectorCollapsed));
+    btnToggleInspector.classList.toggle("is-active", !inspectorCollapsed);
+    btnToggleInspector.setAttribute("data-i18n-title", titleKey);
+    btnToggleInspector.setAttribute("data-i18n-aria-label", titleKey);
+    btnToggleInspector.title = titleText;
+    btnToggleInspector.setAttribute("aria-label", titleText);
+  }
+
+  function updatePreviewPanHint() {
+    if (!previewPanHintEl) return;
+    const key =
+      state.writeMode === "pdf_regions"
+        ? "preview.panHintRegions"
+        : "preview.panHintContinuous";
+    previewPanHintEl.setAttribute("data-i18n", key);
+    previewPanHintEl.textContent = t(key);
+  }
 
   function syncSidebarUI() {
     if (appShell) {
@@ -616,6 +758,8 @@ async function initApp() {
     updateCustomPaperLabel();
     updateProjectBadge();
     syncSidebarUI();
+    syncInspectorToggleUI();
+    updatePreviewPanHint();
     editor.refreshLabels();
     preview.refreshLabels();
     inspector.setProfiles(state.profiles, state.activeProfile);
@@ -656,6 +800,8 @@ async function initApp() {
       }
     },
     shouldIgnorePan: (e) => pdfRegions.shouldIgnorePan(e),
+    isRegionsMode: () => state.writeMode === "pdf_regions",
+    isAnyModalOpen,
   });
 
   function attachContinuousPreviewNav() {
@@ -814,6 +960,9 @@ async function initApp() {
 
     updateDropOverlayHint();
     syncPageSizeUI();
+    updatePreviewPanHint();
+    editor.closeLatexPopover();
+    preview.syncInteractionMode?.();
 
     if (isRegions) {
       preview.setExternalNavHandler((pageIdx) => pdfRegions.goToPage(pageIdx));
@@ -846,6 +995,8 @@ async function initApp() {
     formatWrapButtons: Array.from(document.querySelectorAll(".format-chip[data-wrap]")),
     latexButtons: Array.from(document.querySelectorAll(".latex-chip[data-latex]")),
     latexSnippetSelect: document.getElementById("select-latex-snippet"),
+    latexPopoverBtn: btnLatexPopover,
+    latexPopoverEl: latexTrayPopover,
     cleanAiBtn: document.getElementById("btn-clean-ai"),
     statsEl: document.getElementById("editor-stats"),
     onInvalidHex: () => showToast(t("toast.invalidHex"), "warning"),
@@ -1679,22 +1830,250 @@ async function initApp() {
     handleExportCbz,
   } = projectIo;
 
+  function computeDefaultWorkspaceWidths(containerW = null) {
+    const measuredW =
+      containerW && containerW > 0
+        ? containerW
+        : writeGrid?.clientWidth || window.innerWidth - 224;
+    const inspectorW = Math.min(
+      WORKSPACE_MAX_INSPECTOR_W,
+      Math.max(
+        WORKSPACE_MIN_INSPECTOR_W,
+        measuredW < 920 ? 236 : WORKSPACE_DEFAULT_INSPECTOR_W
+      )
+    );
+    const splittersW = inspectorCollapsed
+      ? WORKSPACE_SPLITTER_W
+      : WORKSPACE_SPLITTER_W * 2;
+    const flexAvail = Math.max(
+      WORKSPACE_MIN_EDITOR_W + WORKSPACE_MIN_PREVIEW_W,
+      measuredW - (inspectorCollapsed ? 0 : inspectorW) - splittersW
+    );
+    const ratio = clampSplitRatio(state.editorSplitRatio);
+    const editorW = Math.round(
+      Math.min(
+        WORKSPACE_MAX_EDITOR_W,
+        Math.max(WORKSPACE_MIN_EDITOR_W, flexAvail * ratio)
+      )
+    );
+    return { editorW, inspectorW };
+  }
+
+  function clampWorkspaceWidths(
+    rawWidths,
+    containerW,
+    collapsed,
+    priority = "editor"
+  ) {
+    const base = rawWidths || computeDefaultWorkspaceWidths(containerW);
+    let editorW = Number(base.editorW);
+    let inspectorW = Number(base.inspectorW);
+    if (!Number.isFinite(editorW)) editorW = 410;
+    if (!Number.isFinite(inspectorW)) inspectorW = WORKSPACE_DEFAULT_INSPECTOR_W;
+
+    editorW = Math.min(
+      WORKSPACE_MAX_EDITOR_W,
+      Math.max(WORKSPACE_MIN_EDITOR_W, editorW)
+    );
+    inspectorW = Math.min(
+      WORKSPACE_MAX_INSPECTOR_W,
+      Math.max(WORKSPACE_MIN_INSPECTOR_W, inspectorW)
+    );
+
+    const safeContainerW = containerW && containerW > 0 ? containerW : 0;
+    if (safeContainerW > 0) {
+      if (collapsed) {
+        const maxEd = Math.max(
+          WORKSPACE_MIN_EDITOR_W,
+          Math.min(
+            WORKSPACE_MAX_EDITOR_W,
+            safeContainerW - WORKSPACE_SPLITTER_W - WORKSPACE_MIN_PREVIEW_W
+          )
+        );
+        editorW = Math.min(editorW, maxEd);
+      } else {
+        const availNoSplitters = Math.max(
+          WORKSPACE_MIN_EDITOR_W +
+            WORKSPACE_MIN_INSPECTOR_W +
+            WORKSPACE_MIN_PREVIEW_W,
+          safeContainerW - WORKSPACE_SPLITTER_W * 2
+        );
+        const maxEdForInsp = Math.max(
+          WORKSPACE_MIN_EDITOR_W,
+          Math.min(
+            WORKSPACE_MAX_EDITOR_W,
+            availNoSplitters - inspectorW - WORKSPACE_MIN_PREVIEW_W
+          )
+        );
+        const maxInspForEd = Math.max(
+          WORKSPACE_MIN_INSPECTOR_W,
+          Math.min(
+            WORKSPACE_MAX_INSPECTOR_W,
+            availNoSplitters - editorW - WORKSPACE_MIN_PREVIEW_W
+          )
+        );
+        if (priority === "inspector") {
+          inspectorW = Math.min(inspectorW, maxInspForEd);
+          const remainingMaxEd = Math.max(
+            WORKSPACE_MIN_EDITOR_W,
+            Math.min(
+              WORKSPACE_MAX_EDITOR_W,
+              availNoSplitters - inspectorW - WORKSPACE_MIN_PREVIEW_W
+            )
+          );
+          editorW = Math.min(editorW, remainingMaxEd);
+        } else {
+          editorW = Math.min(editorW, maxEdForInsp);
+          const remainingMaxInsp = Math.max(
+            WORKSPACE_MIN_INSPECTOR_W,
+            Math.min(
+              WORKSPACE_MAX_INSPECTOR_W,
+              availNoSplitters - editorW - WORKSPACE_MIN_PREVIEW_W
+            )
+          );
+          inspectorW = Math.min(inspectorW, remainingMaxInsp);
+        }
+      }
+    }
+
+    return {
+      editorW: Math.round(editorW),
+      inspectorW: Math.round(inspectorW),
+    };
+  }
+
+  function syncSplitterAria(widths, containerW) {
+    const safeContainerW = containerW && containerW > 0 ? containerW : 1100;
+    const splittersW = inspectorCollapsed
+      ? WORKSPACE_SPLITTER_W
+      : WORKSPACE_SPLITTER_W * 2;
+    const edMax = Math.max(
+      WORKSPACE_MIN_EDITOR_W,
+      Math.min(
+        WORKSPACE_MAX_EDITOR_W,
+        safeContainerW -
+          splittersW -
+          WORKSPACE_MIN_PREVIEW_W -
+          (inspectorCollapsed ? 0 : widths.inspectorW)
+      )
+    );
+    const inspMax = Math.max(
+      WORKSPACE_MIN_INSPECTOR_W,
+      Math.min(
+        WORKSPACE_MAX_INSPECTOR_W,
+        safeContainerW - splittersW - WORKSPACE_MIN_PREVIEW_W - widths.editorW
+      )
+    );
+    if (splitterEditorInspector) {
+      splitterEditorInspector.setAttribute(
+        "aria-valuemin",
+        String(WORKSPACE_MIN_EDITOR_W)
+      );
+      splitterEditorInspector.setAttribute(
+        "aria-valuemax",
+        String(Math.round(edMax))
+      );
+      splitterEditorInspector.setAttribute(
+        "aria-valuenow",
+        String(widths.editorW)
+      );
+    }
+    if (splitterInspectorPreview) {
+      splitterInspectorPreview.setAttribute(
+        "aria-valuemin",
+        String(WORKSPACE_MIN_INSPECTOR_W)
+      );
+      splitterInspectorPreview.setAttribute(
+        "aria-valuemax",
+        String(Math.round(inspMax))
+      );
+      splitterInspectorPreview.setAttribute(
+        "aria-valuenow",
+        String(widths.inspectorW)
+      );
+    }
+  }
+
+  function applyWorkspaceWidths(
+    nextWidths,
+    { persist = false, priority = "editor", fitPreview = false } = {}
+  ) {
+    const containerW = writeGrid?.clientWidth || 0;
+    const clamped = clampWorkspaceWidths(
+      nextWidths,
+      containerW,
+      inspectorCollapsed,
+      priority
+    );
+    workspaceWidths = clamped;
+    if (writeGrid) {
+      writeGrid.style.setProperty("--col-editor-w", `${clamped.editorW}px`);
+      writeGrid.style.setProperty(
+        "--col-inspector-w",
+        `${clamped.inspectorW}px`
+      );
+    }
+    syncSplitterAria(clamped, containerW);
+
+    if (persist) {
+      writeWorkspaceSplitWidths(clamped);
+      const splittersW = inspectorCollapsed
+        ? WORKSPACE_SPLITTER_W
+        : WORKSPACE_SPLITTER_W * 2;
+      const flexTotal =
+        containerW > 0
+          ? containerW -
+            (inspectorCollapsed ? 0 : clamped.inspectorW) -
+            splittersW
+          : 0;
+      if (flexTotal > 0) {
+        const ratio = clampSplitRatio(clamped.editorW / flexTotal);
+        state.editorSplitRatio = ratio;
+        localStorage.setItem(STORAGE_SPLIT_RATIO_KEY, String(ratio));
+        if (typeof api.set_editor_split_ratio === "function") {
+          api.set_editor_split_ratio(ratio).catch(() => {});
+        }
+      }
+    }
+
+    if (fitPreview) {
+      requestAnimationFrame(() => {
+        preview.fitToViewport();
+        if (state.writeMode === "pdf_regions") {
+          pdfRegions.syncOverlayLayout?.();
+        }
+      });
+    }
+  }
+
+  function resetWorkspaceWidths(persist = true) {
+    state.editorSplitRatio = SPLIT_RATIO_DEFAULT;
+    const defaults = computeDefaultWorkspaceWidths(writeGrid?.clientWidth || 0);
+    applyWorkspaceWidths(defaults, { persist, priority: "editor", fitPreview: true });
+    if (persist) {
+      try {
+        localStorage.setItem(
+          STORAGE_SPLIT_RATIO_KEY,
+          String(SPLIT_RATIO_DEFAULT)
+        );
+      } catch {
+        // Ignore storage errors
+      }
+      if (typeof api.set_editor_split_ratio === "function") {
+        api.set_editor_split_ratio(SPLIT_RATIO_DEFAULT).catch(() => {});
+      }
+    }
+  }
+
   function applySplitRatio(ratio, persist = false) {
     const clamped = clampSplitRatio(ratio);
     state.editorSplitRatio = clamped;
-    if (writeGrid) {
-      writeGrid.style.setProperty("--editor-fr", `${(clamped * 100).toFixed(3)}fr`);
-      writeGrid.style.setProperty(
-        "--preview-fr",
-        `${((1 - clamped) * 100).toFixed(3)}fr`
-      );
-    }
-    if (splitResizer) {
-      splitResizer.setAttribute(
-        "aria-valuenow",
-        String(Math.round(clamped * 100))
-      );
-    }
+    const defaults = computeDefaultWorkspaceWidths(writeGrid?.clientWidth || 0);
+    applyWorkspaceWidths(defaults, {
+      persist: false,
+      priority: "editor",
+      fitPreview: false,
+    });
     if (persist) {
       localStorage.setItem(STORAGE_SPLIT_RATIO_KEY, String(clamped));
       if (typeof api.set_editor_split_ratio === "function") {
@@ -1703,8 +2082,20 @@ async function initApp() {
     }
   }
 
-  if (splitResizer && writeGrid && writeEditorPanel && writePreviewPanel) {
+  if (writeGrid && writeEditorPanel && writePreviewPanel) {
     let splitDrag = null;
+    let splitFitRaf = null;
+
+    const scheduleSplitFit = () => {
+      if (splitFitRaf !== null) return;
+      splitFitRaf = requestAnimationFrame(() => {
+        splitFitRaf = null;
+        preview.fitToViewport();
+        if (state.writeMode === "pdf_regions") {
+          pdfRegions.syncOverlayLayout?.();
+        }
+      });
+    };
 
     const finishSplitDrag = (pointerId = null) => {
       if (!splitDrag) return;
@@ -1715,92 +2106,142 @@ async function initApp() {
       ) {
         return;
       }
-      const activePointerId = splitDrag.pointerId;
+      const { splitterEl, pointerId: activePointerId, kind } = splitDrag;
       try {
-        if (splitResizer.hasPointerCapture?.(activePointerId)) {
-          splitResizer.releasePointerCapture(activePointerId);
+        if (splitterEl.hasPointerCapture?.(activePointerId)) {
+          splitterEl.releasePointerCapture(activePointerId);
         }
       } catch {
         // Ignore release errors
       }
       splitDrag = null;
-      splitResizer.classList.remove("is-dragging");
+      splitterEl.classList.remove("is-dragging");
       document.body.classList.remove("is-col-resizing");
-      applySplitRatio(state.editorSplitRatio, true);
-      requestAnimationFrame(() => preview.fitToViewport());
+      if (splitFitRaf !== null) {
+        cancelAnimationFrame(splitFitRaf);
+        splitFitRaf = null;
+      }
+      applyWorkspaceWidths(workspaceWidths, {
+        persist: true,
+        priority: kind === "inspector-preview" ? "inspector" : "editor",
+        fitPreview: true,
+      });
     };
 
-    splitResizer.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      const editorRect = writeEditorPanel.getBoundingClientRect();
-      const previewRect = writePreviewPanel.getBoundingClientRect();
-      const totalFlexW = editorRect.width + previewRect.width;
-      if (totalFlexW <= 0) return;
-      e.preventDefault();
-      splitDrag = {
-        pointerId: e.pointerId,
-        startX: e.clientX,
-        startEditorW: editorRect.width,
-        totalFlexW,
-      };
-      try {
-        splitResizer.setPointerCapture?.(e.pointerId);
-      } catch {
-        // Ignore capture errors
-      }
-      splitResizer.classList.add("is-dragging");
-      document.body.classList.add("is-col-resizing");
-    });
+    const bindWorkspaceSplitter = (splitterEl, kind) => {
+      if (!splitterEl) return;
 
-    splitResizer.addEventListener("pointermove", (e) => {
-      if (!splitDrag || e.pointerId !== splitDrag.pointerId) return;
-      const minByPx =
-        Math.min(SPLIT_MIN_EDITOR_PX, splitDrag.totalFlexW * 0.45) /
-        splitDrag.totalFlexW;
-      const maxByPx =
-        1 -
-        Math.min(SPLIT_MIN_PREVIEW_PX, splitDrag.totalFlexW * 0.45) /
-          splitDrag.totalFlexW;
-      const effMin = Math.max(SPLIT_RATIO_MIN, minByPx);
-      const effMax = Math.min(SPLIT_RATIO_MAX, maxByPx);
-      const rawRatio =
-        (splitDrag.startEditorW + (e.clientX - splitDrag.startX)) /
-        splitDrag.totalFlexW;
-      const nextRatio =
-        effMin <= effMax
-          ? Math.min(effMax, Math.max(effMin, rawRatio))
-          : SPLIT_RATIO_DEFAULT;
-      applySplitRatio(nextRatio, false);
-    });
+      splitterEl.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        if (kind === "inspector-preview" && inspectorCollapsed) return;
+        const containerW = writeGrid.clientWidth || 0;
+        if (containerW <= 0) return;
+        e.preventDefault();
+        const edRect = writeEditorPanel.getBoundingClientRect();
+        const inspRect = writeControlsPanel
+          ? writeControlsPanel.getBoundingClientRect()
+          : { width: workspaceWidths?.inspectorW || WORKSPACE_DEFAULT_INSPECTOR_W };
+        splitDrag = {
+          kind,
+          splitterEl,
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startEditorW: edRect.width,
+          startInspectorW: inspRect.width,
+          containerW,
+        };
+        try {
+          splitterEl.setPointerCapture?.(e.pointerId);
+        } catch {
+          // Ignore capture errors
+        }
+        splitterEl.classList.add("is-dragging");
+        document.body.classList.add("is-col-resizing");
+      });
 
-    splitResizer.addEventListener("pointerup", (e) => finishSplitDrag(e.pointerId));
-    splitResizer.addEventListener("pointercancel", (e) =>
-      finishSplitDrag(e.pointerId)
-    );
-    splitResizer.addEventListener("lostpointercapture", (e) =>
-      finishSplitDrag(e.pointerId)
-    );
+      splitterEl.addEventListener("pointermove", (e) => {
+        if (
+          !splitDrag ||
+          splitDrag.splitterEl !== splitterEl ||
+          e.pointerId !== splitDrag.pointerId
+        ) {
+          return;
+        }
+        const dx = e.clientX - splitDrag.startX;
+        if (splitDrag.kind === "editor-inspector") {
+          applyWorkspaceWidths(
+            {
+              editorW: splitDrag.startEditorW + dx,
+              inspectorW: splitDrag.startInspectorW,
+            },
+            { persist: false, priority: "editor", fitPreview: false }
+          );
+        } else {
+          applyWorkspaceWidths(
+            {
+              editorW: splitDrag.startEditorW,
+              inspectorW: splitDrag.startInspectorW + dx,
+            },
+            { persist: false, priority: "inspector", fitPreview: false }
+          );
+        }
+        scheduleSplitFit();
+      });
+
+      splitterEl.addEventListener("pointerup", (e) =>
+        finishSplitDrag(e.pointerId)
+      );
+      splitterEl.addEventListener("pointercancel", (e) =>
+        finishSplitDrag(e.pointerId)
+      );
+      splitterEl.addEventListener("lostpointercapture", (e) =>
+        finishSplitDrag(e.pointerId)
+      );
+
+      splitterEl.addEventListener("dblclick", (e) => {
+        e.preventDefault();
+        resetWorkspaceWidths(true);
+      });
+
+      splitterEl.addEventListener("keydown", (e) => {
+        if (e.key === "Home" || e.key === "0") {
+          e.preventDefault();
+          resetWorkspaceWidths(true);
+          return;
+        }
+        let delta = 0;
+        if (e.key === "ArrowLeft") delta = -WORKSPACE_SPLITTER_STEP_PX;
+        else if (e.key === "ArrowRight") delta = WORKSPACE_SPLITTER_STEP_PX;
+        if (delta === 0) return;
+        e.preventDefault();
+        const cur =
+          workspaceWidths ||
+          computeDefaultWorkspaceWidths(writeGrid.clientWidth || 0);
+        if (kind === "editor-inspector") {
+          applyWorkspaceWidths(
+            { editorW: cur.editorW + delta, inspectorW: cur.inspectorW },
+            { persist: true, priority: "editor", fitPreview: true }
+          );
+        } else {
+          applyWorkspaceWidths(
+            { editorW: cur.editorW, inspectorW: cur.inspectorW + delta },
+            { persist: true, priority: "inspector", fitPreview: true }
+          );
+        }
+      });
+    };
+
+    bindWorkspaceSplitter(splitterEditorInspector, "editor-inspector");
+    bindWorkspaceSplitter(splitterInspectorPreview, "inspector-preview");
     window.addEventListener("blur", () => finishSplitDrag());
-
-    splitResizer.addEventListener("dblclick", (e) => {
-      e.preventDefault();
-      applySplitRatio(SPLIT_RATIO_DEFAULT, true);
-      requestAnimationFrame(() => preview.fitToViewport());
-    });
-
-    splitResizer.addEventListener("keydown", (e) => {
-      let next = null;
-      if (e.key === "ArrowLeft") {
-        next = state.editorSplitRatio - 0.03;
-      } else if (e.key === "ArrowRight") {
-        next = state.editorSplitRatio + 0.03;
-      } else if (e.key === "Home") {
-        next = SPLIT_RATIO_DEFAULT;
+    window.addEventListener("resize", () => {
+      if (state.activeView === "write" && workspaceWidths) {
+        applyWorkspaceWidths(workspaceWidths, {
+          persist: false,
+          priority: "editor",
+          fitPreview: false,
+        });
       }
-      if (next === null) return;
-      e.preventDefault();
-      applySplitRatio(next, true);
-      requestAnimationFrame(() => preview.fitToViewport());
     });
   }
 
@@ -1842,6 +2283,7 @@ async function initApp() {
     if (quickPrefsOpen) {
       setQuickPrefsOpen(false);
     }
+    editor.closeLatexPopover();
     state.activeView = name;
     updateDropOverlayHint();
     navButtons.forEach((btn) => {
@@ -1881,6 +2323,17 @@ async function initApp() {
         }
       }, 180);
     }
+  });
+
+  btnToggleInspector?.addEventListener("click", () => {
+    inspectorCollapsed = !inspectorCollapsed;
+    writeInspectorCollapsed(inspectorCollapsed);
+    syncInspectorToggleUI();
+    applyWorkspaceWidths(workspaceWidths, {
+      persist: false,
+      priority: "editor",
+      fitPreview: true,
+    });
   });
 
   btnQuickPrefs?.addEventListener("click", () => {
@@ -2016,6 +2469,7 @@ async function initApp() {
       (e) => {
         if (state.writeMode !== "pdf_regions") return;
         e.stopImmediatePropagation();
+        editor.closeLatexPopover();
         pdfRegions.insertLatex(btn.dataset.latex);
       },
       true
@@ -2029,6 +2483,7 @@ async function initApp() {
       const selEl = e.currentTarget;
       const kind = String(selEl.value || "").trim();
       selEl.value = "";
+      editor.closeLatexPopover();
       if (kind) pdfRegions.insertLatex(kind);
     },
     true
@@ -2427,7 +2882,17 @@ async function initApp() {
     initRes.editor_split_ratio !== null
       ? initRes.editor_split_ratio
       : localStorage.getItem(STORAGE_SPLIT_RATIO_KEY);
-  applySplitRatio(savedSplitRatio, false);
+  state.editorSplitRatio = clampSplitRatio(savedSplitRatio);
+  const savedWorkspaceWidths = readWorkspaceSplitWidths();
+  if (savedWorkspaceWidths) {
+    applyWorkspaceWidths(savedWorkspaceWidths, {
+      persist: false,
+      priority: "editor",
+      fitPreview: false,
+    });
+  } else {
+    applySplitRatio(savedSplitRatio, false);
+  }
 
   const backendSeed =
     initRes.seed !== undefined && initRes.seed !== null
@@ -2450,6 +2915,8 @@ async function initApp() {
   );
   applyLanguage(savedLang, false);
   syncSidebarUI();
+  syncInspectorToggleUI();
+  updatePreviewPanHint();
   updateProjectBadge();
   updateVersionUI();
 

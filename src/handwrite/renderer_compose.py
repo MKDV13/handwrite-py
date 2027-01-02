@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -36,18 +37,31 @@ _U16_255 = np.uint16(255)
 _U16_127 = np.uint16(127)
 _U32_255 = np.uint32(255)
 _U32_127 = np.uint32(127)
-_COLOR_U16_CACHE: dict[tuple[int, int, int], np.ndarray] = {}
+_COLOR_INFO_U16_CACHE: dict[
+    tuple[int, int, int], tuple[np.ndarray, np.ndarray, float, np.ndarray]
+] = {}
 
 
-def _get_color_u16(rgb: tuple[int, int, int]) -> np.ndarray:
-    arr = _COLOR_U16_CACHE.get(rgb)
-    if arr is None:
-        if len(_COLOR_U16_CACHE) > 256:
-            _COLOR_U16_CACHE.clear()
-        arr = np.array(rgb, dtype=np.uint16)
-        arr.flags.writeable = False
-        _COLOR_U16_CACHE[rgb] = arr
-    return arr
+def _get_color_info_u16(
+    rgb: tuple[int, int, int],
+) -> tuple[np.ndarray, np.ndarray, float, np.ndarray]:
+    info = _COLOR_INFO_U16_CACHE.get(rgb)
+    if info is None:
+        if len(_COLOR_INFO_U16_CACHE) > 256:
+            _COLOR_INFO_U16_CACHE.clear()
+        col = np.array(rgb, dtype=np.uint16)
+        inv = np.array((255 - rgb[0], 255 - rgb[1], 255 - rgb[2]), dtype=np.uint16)
+        lum = 0.2126 * float(rgb[0]) + 0.7152 * float(rgb[1]) + 0.0722 * float(rgb[2])
+        a_vals = np.arange(256, dtype=np.uint16)[:, None]
+        trans_lut = (
+            _U16_255 - ((inv[None, :] * a_vals + _U16_127) // _U16_255)
+        ).astype(np.uint8)
+        col.flags.writeable = False
+        inv.flags.writeable = False
+        trans_lut.flags.writeable = False
+        info = (col, inv, lum, trans_lut)
+        _COLOR_INFO_U16_CACHE[rgb] = info
+    return info
 
 
 class _PageBuffer:
@@ -76,6 +90,7 @@ def _compor_glifo_em_buffer(
     dest_y: int,
     *,
     blend_transparent: bool = False,
+    blend_mode: str = "auto",
 ) -> None:
     """Compoe glifo alfa uint8 ou patch PIL RGBA diretamente na ROI do buffer."""
     pw, ph = pagina.width, pagina.height
@@ -118,21 +133,70 @@ def _compor_glifo_em_buffer(
     dst_roi = pagina.rgba[y0:y1, x0:x1]
 
     if not blend_transparent:
-        a16 = src_a[:, :, None].astype(np.uint16)
-        inv_a16 = _U16_255 - a16
-        dst_rgb16 = dst_roi[:, :, :3].astype(np.uint16)
         if is_alpha_op:
             assert src_rgb_tuple is not None
-            color_arr = _get_color_u16(src_rgb_tuple)
-            out = (color_arr * a16 + dst_rgb16 * inv_a16 + _U16_127) // _U16_255
+            color_arr, inv_color_arr, ink_lum, trans_lut = _get_color_info_u16(
+                src_rgb_tuple
+            )
+            if blend_mode == "source_over":
+                use_source_over = True
+            elif blend_mode == "multiply":
+                use_source_over = False
+            else:
+                use_source_over = ink_lum >= 215.0 or (
+                    ink_lum > 140.0 and float(dst_roi[:, :, :3].mean()) < 128.0
+                )
+            if use_source_over:
+                a16 = src_a[:, :, None].astype(np.uint16)
+                inv_a16 = _U16_255 - a16
+                dst_rgb16 = dst_roi[:, :, :3].astype(np.uint16)
+                out = (color_arr * a16 + dst_rgb16 * inv_a16 + _U16_127) // _U16_255
+                dst_roi[:, :, :3] = out.astype(np.uint8)
+            elif (y1 - y0) < 32767 and (x1 - x0) < 32767:
+                dst_rgb = dst_roi[:, :, :3]
+                dst_rgb[:] = cv2.multiply(dst_rgb, trans_lut[src_a], scale=1.0 / 255.0)
+            else:
+                a16 = src_a[:, :, None].astype(np.uint16)
+                dst_rgb16 = dst_roi[:, :, :3].astype(np.uint16)
+                abs_src = (inv_color_arr * a16 + _U16_127) // _U16_255
+                trans = _U16_255 - abs_src
+                out = (dst_rgb16 * trans + _U16_127) // _U16_255
+                dst_roi[:, :, :3] = out.astype(np.uint8)
         else:
             assert src_rgb is not None
-            out = (
-                src_rgb.astype(np.uint16) * a16
-                + dst_rgb16 * inv_a16
-                + _U16_127
-            ) // _U16_255
-        dst_roi[:, :, :3] = out.astype(np.uint8)
+            if blend_mode == "source_over":
+                use_source_over = True
+            elif blend_mode == "multiply":
+                use_source_over = False
+            else:
+                nz = src_a > 0
+                if not np.any(nz):
+                    return
+                px_nz = src_rgb[nz]
+                ink_lum = (
+                    0.2126 * float(px_nz[:, 0].mean())
+                    + 0.7152 * float(px_nz[:, 1].mean())
+                    + 0.0722 * float(px_nz[:, 2].mean())
+                )
+                use_source_over = ink_lum >= 215.0 or (
+                    ink_lum > 140.0 and float(dst_roi[:, :, :3].mean()) < 128.0
+                )
+            a16 = src_a[:, :, None].astype(np.uint16)
+            dst_rgb16 = dst_roi[:, :, :3].astype(np.uint16)
+            if use_source_over:
+                inv_a16 = _U16_255 - a16
+                out = (
+                    src_rgb.astype(np.uint16) * a16
+                    + dst_rgb16 * inv_a16
+                    + _U16_127
+                ) // _U16_255
+            else:
+                abs_src = (
+                    (_U16_255 - src_rgb.astype(np.uint16)) * a16 + _U16_127
+                ) // _U16_255
+                trans = _U16_255 - abs_src
+                out = (dst_rgb16 * trans + _U16_127) // _U16_255
+            dst_roi[:, :, :3] = out.astype(np.uint8)
         return
 
     dst_a = dst_roi[:, :, 3]
@@ -300,6 +364,8 @@ class RenderPageContext:
     custom_page_margins: bool = False
     use_numpy_page_buffer: bool = False
     _page_template_rgba: np.ndarray | None = None
+    stroke_width_px: float | None = None
+    char_optical_metrics: Any | None = None
 
 
 def _desenhar_ops(
@@ -401,8 +467,12 @@ def _iniciar_nova_pagina(ctx: RenderPageContext) -> bool:
     ctx.baseline_y = ctx.start_baseline_y
     ctx.linha_idx = ctx.start_linha_idx
     ctx.margem_drift = (
-        ctx.rng.uniform(-3.0, 3.0) * ctx.dpi_scale if ctx.ritmo_humano else 0.0
+        ctx.rng.uniform(-8.0, 10.0) * ctx.dpi_scale
+        if (ctx.ritmo_humano and not ctx.box_mode)
+        else 0.0
     )
+    if hasattr(ctx.item_ctx, "ar1_dy"):
+        ctx.item_ctx.ar1_dy = 0.0
     return True
 
 
@@ -416,17 +486,23 @@ def _registrar_extents_linha(
     wave_amp_ext: float = 0.0,
     wave_phase_ext: float = 0.0,
     wave_freq_ext: float = 0.0,
+    line_slope_ext: float = 0.0,
     deco_extents: list[DecoExtent] | None = None,
 ) -> None:
     if not ctx.box_mode or not is_non_empty:
         return
 
+    center_x_ext = ctx.margin_left_x + ctx.usable_w * 0.5
+
     def onda_em(x_val: float) -> float:
-        if wave_amp_ext <= 0.0:
-            return 0.0
-        return wave_amp_ext * math.sin(
-            (x_val - ctx.margin_left_x) * wave_freq_ext + wave_phase_ext
-        )
+        off = 0.0
+        if wave_amp_ext > 0.0:
+            off += wave_amp_ext * math.sin(
+                (x_val - ctx.margin_left_x) * wave_freq_ext + wave_phase_ext
+            )
+        if line_slope_ext != 0.0:
+            off += line_slope_ext * (x_val - center_x_ext)
+        return off
 
     min_x_line: float | None = None
     min_y_line: float | None = None
@@ -484,7 +560,7 @@ def _preparar_linha_com_estilos(
     escala_linha: float,
     *,
     forcar_centralizar: bool = False,
-) -> tuple[LineMeta, float, float, float, float, float, float]:
+) -> tuple[LineMeta, float, float, float, float, float, float, float]:
     prepared, ctx.margem_drift = ctx._preparar_linha_com_estilos_core(
         linha_itens,
         eh_bloco,
@@ -498,10 +574,19 @@ def _preparar_linha_com_estilos(
         ritmo_humano=ctx.ritmo_humano,
         rng=ctx.rng,
         margem_drift=ctx.margem_drift,
+        cache=ctx.cache,
+        base_tracking=ctx.base_tracking,
+        cell_height_px=ctx.cell_height_px,
+        escala_base=ctx.escala,
+        box_mode=ctx.box_mode,
+        char_metrics=ctx.char_optical_metrics,
+        item_ctx=ctx.item_ctx,
         _preparar_item=lambda *args, **kwargs: ctx._preparar_item(
             ctx.item_ctx, *args, **kwargs
         ),
     )
+    if len(prepared) == 7:
+        return (*prepared, 0.0)
     return prepared
 
 
@@ -516,13 +601,19 @@ def _compor_linha_preparada(
     escala_linha: float,
     *,
     eh_bloco: bool = False,
+    line_slope: float = 0.0,
 ) -> list[DecoExtent]:
+    center_x = ctx.margin_left_x + ctx.usable_w * 0.5
+
     def onda_em(x_val: float) -> float:
-        if wave_amp <= 0.0:
-            return 0.0
-        return wave_amp * math.sin(
-            (x_val - ctx.margin_left_x) * wave_freq + wave_phase
-        )
+        off = 0.0
+        if wave_amp > 0.0:
+            off += wave_amp * math.sin(
+                (x_val - ctx.margin_left_x) * wave_freq + wave_phase
+            )
+        if line_slope != 0.0:
+            off += line_slope * (x_val - center_x)
+        return off
 
     rel_baseline_eq = (
         (0.27 * ctx.line_height_px * (escala_linha / ctx.escala)) if eh_bloco else 0.0
@@ -581,16 +672,28 @@ def _compor_linha_preparada(
     ul_offset_y = rel_baseline_eq + max(
         5.0 * ctx.dpi_scale, ctx.cell_height_px * 0.09 * escala_linha
     )
+    sw_deco_kwargs = (
+        {"stroke_width_px": ctx.stroke_width_px}
+        if ctx.stroke_width_px is not None
+        else {}
+    )
+    ul_clearance = 3.0 * ctx.dpi_scale
+    if ctx.stroke_width_px is not None:
+        est_ul = 0.82 * max(
+            1.3, 0.88 * max(1.8, min(12.0, float(ctx.stroke_width_px))) * escala_linha
+        )
+        ul_clearance = max(ul_clearance, est_ul * 0.65 + 2.5 * ctx.dpi_scale)
     for u_rgb, ux0, ux1, _, u_max_y in ul_runs:
         if ux1 <= ux0:
             continue
-        u_y = max(ul_offset_y, u_max_y + 3.0 * ctx.dpi_scale)
+        u_y = max(ul_offset_y, u_max_y + ul_clearance)
         u_patch, u_ox, u_oy = ctx._criar_patch_sublinhado(
             ux1 - ux0,
             u_rgb,
             escala_linha,
             ctx.rng,
             ritmo_humano=ctx.ritmo_humano,
+            **sw_deco_kwargs,
         )
         onda_mid = onda_em((ux0 + ux1) * 0.5)
         dest_ux = int(round(ux0 + u_ox))
@@ -680,6 +783,7 @@ def _compor_linha_preparada(
             escala_linha,
             ctx.rng,
             ritmo_humano=ctx.ritmo_humano,
+            **sw_deco_kwargs,
         )
         onda_mid = onda_em((sx0 + sx1) * 0.5)
         dest_sx = int(round(sx0 + s_ox))
@@ -712,6 +816,7 @@ def _desenhar_linha_com_estilos(
         _,
         _,
         _,
+        line_slope,
     ) = _preparar_linha_com_estilos(
         ctx, linha, eh_bloco, escala_linha, forcar_centralizar=forcar_centralizar
     )
@@ -725,6 +830,7 @@ def _desenhar_linha_com_estilos(
         ref_origin_y,
         escala_linha,
         eh_bloco=eh_bloco,
+        line_slope=line_slope,
     )
 
 
@@ -755,33 +861,24 @@ def _compor_bloco_imagem(ctx: RenderPageContext, img_block: ImageBlock) -> bool:
             cap_tokens = ctx._tokenizar_styled_chars(
                 cap_styled, bloco=False, latex=ctx.latex
             )
-            if ctx.box_mode:
-                cap_scale_rel = cap_escala / ctx.escala
-                cap_lines = ctx._quebrar_paragrafo_tokens(
-                    cap_tokens,
-                    ctx.usable_w,
-                    ctx.cache,
-                    cap_escala,
-                    ctx.space_w * cap_scale_rel,
-                    ctx.fallback_w * cap_scale_rel,
-                    ctx.base_tracking * cap_scale_rel,
-                    img_block.caption_rgb,
-                )
-            else:
-                cap_lines = [cap_tokens]
+            cap_scale_rel = cap_escala / ctx.escala
+            cap_lines = ctx._quebrar_paragrafo_tokens(
+                cap_tokens,
+                ctx.usable_w,
+                ctx.cache,
+                cap_escala,
+                ctx.space_w * cap_scale_rel,
+                ctx.fallback_w * cap_scale_rel,
+                ctx.base_tracking * cap_scale_rel,
+                img_block.caption_rgb,
+            )
 
         pad_after = max(6.0 * ctx.dpi_scale, ctx.line_height_px * 0.25)
         page_bottom_limit = (
             ctx.can_h - ctx.margin_bottom_px + ctx.line_height_px * 0.15
         )
         caption_reserve = (
-            (
-                (len(cap_lines) * ctx.line_height_px + pad_after)
-                if ctx.box_mode
-                else (ctx.line_height_px * 1.15)
-            )
-            if cap_lines
-            else 0.0
+            (len(cap_lines) * ctx.line_height_px + pad_after) if cap_lines else 0.0
         )
 
         if ctx.baselines_custom is not None:
@@ -909,6 +1006,7 @@ def _compor_bloco_imagem(ctx: RenderPageContext, img_block: ImageBlock) -> bool:
                     cap_min_y,
                     cap_max_y,
                     _,
+                    cap_slope,
                 ) = _preparar_linha_com_estilos(
                     ctx, cap_line, False, cap_escala, forcar_centralizar=True
                 )
@@ -939,6 +1037,7 @@ def _compor_bloco_imagem(ctx: RenderPageContext, img_block: ImageBlock) -> bool:
                     cap_base_y,
                     cap_escala,
                     eh_bloco=False,
+                    line_slope=cap_slope,
                 )
                 _registrar_extents_linha(
                     ctx,
@@ -949,6 +1048,7 @@ def _compor_bloco_imagem(ctx: RenderPageContext, img_block: ImageBlock) -> bool:
                     wave_amp_ext=cap_wave_amp,
                     wave_phase_ext=cap_wave_phase,
                     wave_freq_ext=cap_wave_freq,
+                    line_slope_ext=cap_slope,
                     deco_extents=cap_decos,
                 )
                 if ctx.baselines_custom is not None:
@@ -956,28 +1056,39 @@ def _compor_bloco_imagem(ctx: RenderPageContext, img_block: ImageBlock) -> bool:
                 else:
                     ctx.baseline_y += ctx.line_height_px
         else:
-            cap_tokens = cap_lines[0]
-            if ctx.baselines_custom is not None:
-                if ctx.linha_idx < len(ctx.baselines_custom):
-                    cap_base_y = ctx.baselines_custom[ctx.linha_idx]
-                    ctx.linha_idx += 1
+            for cap_i, cap_line in enumerate(cap_lines):
+                if ctx.baselines_custom is not None:
+                    if ctx.linha_idx >= len(ctx.baselines_custom):
+                        if cap_i == 0:
+                            cap_base_y = min(
+                                ctx.can_h - ctx.margin_bottom_px,
+                                fig_bottom + ctx.line_height_px * 0.82,
+                            )
+                        else:
+                            if not _iniciar_nova_pagina(ctx):
+                                return False
+                            cap_base_y = ctx.baselines_custom[
+                                min(ctx.linha_idx, len(ctx.baselines_custom) - 1)
+                            ]
+                            ctx.linha_idx += 1
+                    else:
+                        cap_base_y = ctx.baselines_custom[ctx.linha_idx]
+                        ctx.linha_idx += 1
                 else:
-                    cap_base_y = min(
-                        ctx.can_h - ctx.margin_bottom_px,
-                        fig_bottom + ctx.line_height_px * 0.82,
-                    )
-            else:
-                cap_base_y = ctx.baseline_y
-                ctx.baseline_y += ctx.line_height_px
-            _desenhar_linha_com_estilos(
-                ctx,
-                ctx.paginas[-1],
-                cap_tokens,
-                False,
-                cap_base_y,
-                cap_escala,
-                forcar_centralizar=True,
-            )
+                    if cap_i > 0 and ctx.baseline_y > (ctx.can_h - ctx.margin_bottom_px):
+                        if not _iniciar_nova_pagina(ctx):
+                            return False
+                    cap_base_y = ctx.baseline_y
+                    ctx.baseline_y += ctx.line_height_px
+                _desenhar_linha_com_estilos(
+                    ctx,
+                    ctx.paginas[-1],
+                    cap_line,
+                    False,
+                    cap_base_y,
+                    cap_escala,
+                    forcar_centralizar=True,
+                )
     return True
 
 
@@ -1053,6 +1164,7 @@ def _compor_linha_normal(
             line_min_y,
             line_max_y,
             _,
+            line_slope,
         ) = _preparar_linha_com_estilos(ctx, linha, eh_bloco, ctx.escala)
         has_content = any(
             not ctx._item_is_blank_space(token)
@@ -1077,6 +1189,7 @@ def _compor_linha_normal(
             ref_origin_y,
             ctx.escala,
             eh_bloco=eh_bloco,
+            line_slope=line_slope,
         )
         _registrar_extents_linha(
             ctx,
@@ -1087,6 +1200,7 @@ def _compor_linha_normal(
             wave_amp_ext=wave_amp,
             wave_phase_ext=wave_phase,
             wave_freq_ext=wave_freq,
+            line_slope_ext=line_slope,
             deco_extents=decos,
         )
     else:
@@ -1165,6 +1279,7 @@ def _compor_bloco_latex_nivel3(
         line_min_y,
         line_max_y,
         _,
+        line_slope,
     ) = _preparar_linha_com_estilos(ctx, linha, eh_bloco, ctx.escala)
     ref_origin_y, _, at_top = _calc_ref_y_l3(
         ctx, ctx.linha_idx, ctx.baseline_y, eh_bloco, line_min_y
@@ -1191,6 +1306,7 @@ def _compor_bloco_latex_nivel3(
         ref_origin_y,
         ctx.escala,
         eh_bloco=eh_bloco,
+        line_slope=line_slope,
     )
     if ctx.box_mode:
         has_content = any(
@@ -1206,6 +1322,7 @@ def _compor_bloco_latex_nivel3(
             wave_amp_ext=wave_amp,
             wave_phase_ext=wave_phase,
             wave_freq_ext=wave_freq,
+            line_slope_ext=line_slope,
             deco_extents=decos,
         )
 
@@ -1231,8 +1348,12 @@ def compose_render_lines(
     ctx.paginas = [_nova_pagina(ctx)]
     ctx.recursos["paginas"] = ctx.paginas
     ctx.margem_drift = (
-        ctx.rng.uniform(-3.0, 3.0) * ctx.dpi_scale if ctx.ritmo_humano else 0.0
+        ctx.rng.uniform(-8.0, 10.0) * ctx.dpi_scale
+        if (ctx.ritmo_humano and not ctx.box_mode)
+        else 0.0
     )
+    if hasattr(ctx.item_ctx, "ar1_dy"):
+        ctx.item_ctx.ar1_dy = 0.0
     for tipo_linha, conteudo_linha in linhas_render:
         if tipo_linha == "image":
             if not _compor_bloco_imagem(ctx, conteudo_linha):

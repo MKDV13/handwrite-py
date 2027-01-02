@@ -174,12 +174,14 @@ def _criar_patch_sublinhado(
     rng: random.Random,
     *,
     ritmo_humano: bool = True,
+    stroke_width_px: float | None = None,
 ) -> tuple[Image.Image, float, float]:
     """Cria patch RGBA de sublinhado ondulado desenhado a mao na cor ativa."""
     span = max(8, int(math.ceil(largura_util)))
     pad_x = 3
     largura = span + 2 * pad_x
-    espessura = max(2.2, 0.82 * _espessura_traco(escala))
+    min_w = 1.2 if stroke_width_px is not None else 2.2
+    espessura = max(min_w, 0.82 * _espessura_traco(escala, stroke_width_px=stroke_width_px))
     amp = min(2.4, max(1.1, 2.2 * escala))
     altura_patch = max(14, int(math.ceil((amp + espessura) * 3.0)))
     cy = altura_patch / 2.0
@@ -236,11 +238,13 @@ def _criar_patch_rasura(
     rng: random.Random,
     *,
     ritmo_humano: bool = True,
+    stroke_width_px: float | None = None,
 ) -> tuple[Image.Image, float, float]:
     """Cria patch RGBA de rasura horizontal discreta na altura media da palavra."""
     pad_x = max(4, int(round(8.0 * escala)))
     span = max(8, int(math.ceil(largura_util)) + 2 * pad_x)
-    espessura = max(2.4, 0.90 * _espessura_traco(escala))
+    min_w = 1.3 if stroke_width_px is not None else 2.4
+    espessura = max(min_w, 0.90 * _espessura_traco(escala, stroke_width_px=stroke_width_px))
     altura_patch = max(16, int(math.ceil(espessura * 5.0)))
     cy = altura_patch / 2.0
 
@@ -317,11 +321,13 @@ def _criar_patch_delimitador_alto(
     *,
     ritmo_humano: bool = True,
     pressao: float = 1.0,
+    stroke_width_px: float | None = None,
 ) -> tuple[Image.Image, float, float, float]:
     """Desenha delimitador alto a mao: '(', ')', '[', ']', '|', '{', '}'."""
     h_eff = max(36.0 * escala, float(altura))
     half_h = h_eff * 0.5
-    espessura = max(2.6, 0.96 * _espessura_traco(escala))
+    min_w = 1.4 if stroke_width_px is not None else 2.6
+    espessura = max(min_w, 0.96 * _espessura_traco(escala, stroke_width_px=stroke_width_px))
     n_pts = max(20, min(64, int(round(h_eff / 4.5))))
     tilt = rng.uniform(-1.6, 1.6) * escala if ritmo_humano else 0.0
     strokes: list[tuple[np.ndarray, np.ndarray]] = []
@@ -444,44 +450,80 @@ def _criar_patch_caixa_boxed(
     *,
     ritmo_humano: bool = True,
     pressao: float = 1.0,
+    stroke_width_px: float | None = None,
 ) -> tuple[Image.Image, float, float, float, float, float, float]:
     """Desenha contorno retangular organico a mao para \\boxed{...}."""
-    pad_x = max(10.0, 18.0 * escala)
-    pad_y = max(7.0, 12.0 * escala)
+    pad_x = max(11.0, 19.0 * escala)
+    pad_y = max(8.0, 13.0 * escala)
     box_w = max(18.0, float(largura_conteudo) + 2.0 * pad_x)
     box_h = max(18.0, float(altura_conteudo) + 2.0 * pad_y)
-    espessura = max(2.6, 0.92 * _espessura_traco(escala))
+    min_w = 1.4 if stroke_width_px is not None else 2.6
+    espessura = max(min_w, 0.92 * _espessura_traco(escala, stroke_width_px=stroke_width_px))
 
-    def _jitter() -> float:
-        return rng.uniform(-1.1, 1.1) * escala if ritmo_humano else 0.0
+    max_j_x = min(2.2 * escala, pad_x * 0.28)
+    max_j_y = min(2.2 * escala, pad_y * 0.28)
 
-    over = rng.uniform(0.6, 1.8) * escala if ritmo_humano else 0.0
+    def _jx() -> float:
+        return rng.uniform(-max_j_x, max_j_x) if ritmo_humano else 0.0
 
-    c_tl = (_jitter(), _jitter())
-    c_tr = (box_w + _jitter(), _jitter())
-    c_br = (box_w + _jitter(), box_h + _jitter())
-    c_bl = (_jitter(), box_h + _jitter())
+    def _jy() -> float:
+        return rng.uniform(-max_j_y, max_j_y) if ritmo_humano else 0.0
 
-    def _lado(
-        p0: tuple[float, float], p1: tuple[float, float], extend: float
+    c_tl = (_jx(), _jy())
+    c_tr = (box_w + _jx(), _jy())
+    c_br = (box_w + _jx(), box_h + _jy())
+    c_bl = (_jx(), box_h + _jy())
+
+    r_c = min(pad_x * 0.58, pad_y * 0.58, box_w * 0.14, box_h * 0.18, max(3.5, 6.5 * escala))
+    if ritmo_humano:
+        r_tr = r_c * rng.uniform(0.75, 1.25)
+        r_bl = r_c * rng.uniform(0.75, 1.25)
+        over1 = rng.uniform(1.0, 2.6) * escala
+        over2 = rng.uniform(1.0, 2.6) * escala
+        bow_h = rng.uniform(-1.6, 1.6) * escala
+        bow_v = rng.uniform(-1.6, 1.6) * escala
+    else:
+        r_tr = r_c
+        r_bl = r_c
+        over1 = 0.0
+        over2 = 0.0
+        bow_h = 0.0
+        bow_v = 0.0
+
+    def _arco_suave(
+        p0: tuple[float, float],
+        p1: tuple[float, float],
+        bow_x: float,
+        bow_y: float,
+        pts: int = 16,
     ) -> tuple[np.ndarray, np.ndarray]:
-        dist = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
-        ux = (p1[0] - p0[0]) / max(1e-5, dist)
-        uy = (p1[1] - p0[1]) / max(1e-5, dist)
-        sx0, sy0 = p0[0] - ux * extend, p0[1] - uy * extend
-        sx1, sy1 = p1[0] + ux * extend, p1[1] + uy * extend
-        pts = max(14, min(48, int(round(dist / 8.0))))
-        return (
-            np.linspace(sx0, sx1, pts, dtype=np.float32),
-            np.linspace(sy0, sy1, pts, dtype=np.float32),
-        )
+        c1 = (p0[0] + (p1[0] - p0[0]) * 0.33 + bow_x, p0[1] + (p1[1] - p0[1]) * 0.33 + bow_y)
+        c2 = (p0[0] + (p1[0] - p0[0]) * 0.67 + bow_x, p0[1] + (p1[1] - p0[1]) * 0.67 + bow_y)
+        return _bezier_cubica(p0, c1, c2, p1, passos=pts)
 
-    strokes = [
-        _lado(c_tl, c_tr, over),
-        _lado(c_tr, c_br, over),
-        _lado(c_br, c_bl, over),
-        _lado(c_bl, c_tl, over),
-    ]
+    # Traco 1: topo (esq -> dir) + canto sup-dir arredondado + lado direito (cima -> baixo)
+    p_t0 = (c_tl[0] - over1, c_tl[1])
+    p_t1 = (c_tr[0] - r_tr, c_tr[1])
+    p_r0 = (c_tr[0], c_tr[1] + r_tr)
+    p_r1 = (c_br[0], c_br[1] + over2)
+    tx1, ty1 = _arco_suave(p_t0, p_t1, 0.0, bow_h, pts=max(12, min(36, int(round(box_w / 10.0)))))
+    cx1, cy1 = _bezier_cubica(p_t1, (c_tr[0], c_tr[1]), (c_tr[0], c_tr[1]), p_r0, passos=8)
+    rx1, ry1 = _arco_suave(p_r0, p_r1, bow_v, 0.0, pts=max(10, min(28, int(round(box_h / 10.0)))))
+    s1_x = np.concatenate([tx1, cx1[1:], rx1[1:]])
+    s1_y = np.concatenate([ty1, cy1[1:], ry1[1:]])
+
+    # Traco 2: lado esquerdo (cima -> baixo) + canto inf-esq arredondado + base (esq -> dir)
+    p_l0 = (c_tl[0], c_tl[1] - over2)
+    p_l1 = (c_bl[0], c_bl[1] - r_bl)
+    p_b0 = (c_bl[0] + r_bl, c_bl[1])
+    p_b1 = (c_br[0] + over1, c_br[1])
+    lx2, ly2 = _arco_suave(p_l0, p_l1, -bow_v * 0.8, 0.0, pts=max(10, min(28, int(round(box_h / 10.0)))))
+    cx2, cy2 = _bezier_cubica(p_l1, (c_bl[0], c_bl[1]), (c_bl[0], c_bl[1]), p_b0, passos=8)
+    bx2, by2 = _arco_suave(p_b0, p_b1, 0.0, -bow_h * 0.8, pts=max(12, min(36, int(round(box_w / 10.0)))))
+    s2_x = np.concatenate([lx2, cx2[1:], bx2[1:]])
+    s2_y = np.concatenate([ly2, cy2[1:], by2[1:]])
+
+    strokes = [(s1_x, s1_y), (s2_x, s2_y)]
     patch, ox, oy = _renderizar_tracos_organicos(
         strokes,
         espessura,
@@ -551,8 +593,19 @@ def _criar_patch_reticencias(
     return Image.fromarray(rgba, mode="RGBA"), float(ox), float(oy), adv_w
 
 
-def _espessura_traco(escala: float) -> float:
-    """Espessura base de traco de caneta esferografica proporcional a escala."""
+def _espessura_traco(
+    escala: float,
+    stroke_width_px: float | None = None,
+) -> float:
+    """Espessura base de traco calibrada pelo perfil (fallback proporcional a escala)."""
+    if stroke_width_px is not None:
+        try:
+            sw = float(stroke_width_px)
+        except (TypeError, ValueError):
+            sw = 0.0
+        if math.isfinite(sw) and sw > 0.0:
+            sw_clamped = max(1.8, min(12.0, sw))
+            return max(1.3, 0.88 * sw_clamped * escala)
     return max(2.6, 4.8 * escala)
 
 
@@ -562,12 +615,14 @@ def _criar_patch_barra_fracao(
     escala: float,
     rng: random.Random,
     pressao: float = 1.0,
+    *,
+    stroke_width_px: float | None = None,
 ) -> tuple[Image.Image, float, float]:
     """Cria patch RGBA vetorizado da barra de fracao relativo a (x0, eixo_y)."""
     span = max(8, int(math.ceil(largura_util)))
     pad_x = 2
     largura = span + 2 * pad_x
-    espessura = _espessura_traco(escala)
+    espessura = _espessura_traco(escala, stroke_width_px=stroke_width_px)
     altura_patch = max(14, int(math.ceil(espessura * 4.5)))
     cy = altura_patch / 2.0
 
@@ -621,10 +676,12 @@ def _criar_patch_vinculum_e_gancho(
     escala: float,
     rng: random.Random,
     pressao: float = 1.0,
+    *,
+    stroke_width_px: float | None = None,
 ) -> tuple[Image.Image, float, float]:
     """Cria patch RGBA vetorizado de barra superior da raiz + ganchinho final."""
     span = max(8, int(math.ceil(comprimento)))
-    espessura = _espessura_traco(escala)
+    espessura = _espessura_traco(escala, stroke_width_px=stroke_width_px)
     hook_len = max(6.0, espessura * 2.5, altura_expr * rng.uniform(0.22, 0.28))
     dx_hook = rng.uniform(-0.06, 0.12) * hook_len
 
@@ -717,9 +774,11 @@ def _criar_patch_radical_fallback(
     rgb: tuple[int, int, int],
     escala: float,
     pressao: float = 1.0,
+    *,
+    stroke_width_px: float | None = None,
 ) -> tuple[Image.Image, float, float]:
     """Desenha radical sintetico seguro quando o glifo '√' nao existe em glifos/."""
-    espessura = _espessura_traco(escala)
+    espessura = _espessura_traco(escala, stroke_width_px=stroke_width_px)
     w = max(14, int(largura))
     h = max(20, int(altura))
     alpha = np.zeros((h, w), dtype=np.uint8)

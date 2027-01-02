@@ -26,12 +26,14 @@ from handwrite.renderer import (
     _ESCALA_FRACAO,
     _ESCALA_OPERADOR_ALTO,
     _LATEX_LEVEL3_ENVS,
+    _calcular_kerning_contorno,
     _eh_escapado_stream,
     _encontrar_fechamento_delimitador,
     _encontrar_fechamento_dolar_simples,
     _encontrar_fim_ambiente,
     _ler_colchetes_opcional,
     _ler_comando_ambiente,
+    _obter_contorno_glifo,
     apply_style_to_render_item,
     np,
     parse_hex_color,
@@ -93,6 +95,8 @@ def _tokenizar_styled_chars(
 def _contem_latex_nivel3(itens: list[RenderItem] | tuple[RenderItem, ...]) -> bool:
     """Retorna True se a sequencia contiver qualquer token LaTeX Nivel 3."""
     for tok in itens:
+        if type(tok) is RenderToken:
+            continue
         if isinstance(tok, (MatrixToken, CasesToken, AlignedToken, BoxedToken)):
             return True
         if isinstance(tok, SqrtToken) and _contem_latex_nivel3(tok.conteudo):
@@ -1031,6 +1035,71 @@ def _expandir_fallbacks_pontuacao(
     return expandidos
 
 
+def _token_elegivel_kerning(tok: RenderItem) -> bool:
+    return (
+        type(tok) is RenderToken
+        and tok.modo == "normal"
+        and not tok.alinhar_centro
+        and tok.escala_mult == 1.0
+        and tok.char not in (" ", "\t")
+    )
+
+
+def _estimar_kerning_par_tokens(
+    tok_prev: RenderItem,
+    tok_curr: RenderItem,
+    cache: dict[str, list[tuple[dict[str, Any], Image.Image]]],
+    escala: float,
+    base_tracking: float,
+    *,
+    cell_height_px: float = 195.0,
+    char_metrics: Any | None = None,
+    kern_cache: dict[tuple[str, str], float] | None = None,
+) -> float:
+    """Estima kerning optico entre dois tokens de texto consecutivos."""
+    if not (_token_elegivel_kerning(tok_prev) and _token_elegivel_kerning(tok_curr)):
+        return 0.0
+    assert isinstance(tok_prev, RenderToken) and isinstance(tok_curr, RenderToken)
+    ch_a = _resolver_char_token(tok_prev, cache)
+    ch_b = _resolver_char_token(tok_curr, cache)
+    key = (ch_a, ch_b)
+    if kern_cache is not None:
+        hit = kern_cache.get(key)
+        if hit is not None:
+            return hit
+    if ch_a not in cache or ch_b not in cache:
+        if kern_cache is not None:
+            kern_cache[key] = 0.0
+        return 0.0
+    if char_metrics is not None and ch_a in char_metrics and ch_b in char_metrics:
+        w_a, _, r_a, al_a = char_metrics[ch_a]
+        w_b, l_b, _, al_b = char_metrics[ch_b]
+    else:
+        it_a, im_a = cache[ch_a][0]
+        it_b, im_b = cache[ch_b][0]
+        w_a = float(it_a["largura"])
+        w_b = float(it_b["largura"])
+        al_a = str(it_a.get("alinhamento", "base"))
+        al_b = str(it_b.get("alinhamento", "base"))
+        _, r_a = _obter_contorno_glifo(it_a, im_a, cell_height_px)
+        l_b, _ = _obter_contorno_glifo(it_b, im_b, cell_height_px)
+    if al_a == "centro" or al_b == "centro":
+        if kern_cache is not None:
+            kern_cache[key] = 0.0
+        return 0.0
+    kern = _calcular_kerning_contorno(
+        r_a,
+        l_b,
+        w_a * escala,
+        w_b * escala,
+        cell_height_px * escala,
+        base_tracking,
+    )
+    if kern_cache is not None:
+        kern_cache[key] = kern
+    return kern
+
+
 def _estimar_largura_token(
     token: RenderItem,
     cache: dict[str, list[tuple[dict[str, Any], Image.Image]]],
@@ -1038,21 +1107,49 @@ def _estimar_largura_token(
     space_w: float,
     fallback_w: float,
     base_tracking: float,
+    *,
+    char_metrics: Any | None = None,
 ) -> float:
     """Estima avanco horizontal medio de um RenderItem para quebra de linha."""
+    if type(token) is RenderToken:
+        is_script = token.modo in ("sup", "sub")
+        mult = token.escala_mult * (0.60 if is_script else 1.0)
+        escala_tok = escala * mult
+        tracking_tok = base_tracking * (0.65 if is_script else token.escala_mult)
+        if token.char == "\t":
+            return space_w * 4.5 * mult
+        if token.char == " ":
+            return space_w * mult
+        if token.char in _CHARS_RETICENCIAS_SINTETICAS and token.char not in cache:
+            return max(18.0 * escala_tok, fallback_w * 0.9 * mult) + tracking_tok
+        ch_eff = _resolver_char_token(token, cache)
+        if ch_eff in cache:
+            if char_metrics is not None and ch_eff in char_metrics:
+                return char_metrics[ch_eff][0] * escala_tok + tracking_tok
+            larguras = [item["largura"] for item, _ in cache[ch_eff]]
+            return statistics.median(larguras) * escala_tok + tracking_tok
+        return fallback_w * mult + tracking_tok
+
     if isinstance(token, TallOpToken):
         op_escala = escala * _ESCALA_OPERADOR_ALTO
         if token.char in cache:
-            larguras = [item["largura"] for item, _ in cache[token.char]]
-            op_w = statistics.median(larguras) * op_escala
+            if char_metrics is not None and token.char in char_metrics:
+                op_w = char_metrics[token.char][0] * op_escala
+            else:
+                larguras = [item["largura"] for item, _ in cache[token.char]]
+                op_w = statistics.median(larguras) * op_escala
         else:
             op_w = fallback_w * _ESCALA_OPERADOR_ALTO
         sub_w = sum(
-            _estimar_largura_token(t, cache, escala, space_w, fallback_w, base_tracking)
+            _estimar_largura_token(
+                t, cache, escala, space_w, fallback_w, base_tracking, char_metrics=char_metrics
+            )
             for t in token.sub
         )
         sup_w = sum(
-            _estimar_largura_token(t, cache, escala, space_w, fallback_w, base_tracking)
+            _estimar_largura_token(
+                t, cache, escala, space_w, fallback_w, base_tracking, char_metrics=char_metrics
+            )
             for t in token.sup
         )
         return op_w + max(sub_w, sup_w) + base_tracking
@@ -1064,13 +1161,13 @@ def _estimar_largura_token(
         tracking_frac = base_tracking * _ESCALA_FRACAO
         num_w = sum(
             _estimar_largura_token(
-                t, cache, escala_frac, space_frac, fallback_frac, tracking_frac
+                t, cache, escala_frac, space_frac, fallback_frac, tracking_frac, char_metrics=char_metrics
             )
             for t in token.numerador
         )
         den_w = sum(
             _estimar_largura_token(
-                t, cache, escala_frac, space_frac, fallback_frac, tracking_frac
+                t, cache, escala_frac, space_frac, fallback_frac, tracking_frac, char_metrics=char_metrics
             )
             for t in token.denominador
         )
@@ -1085,12 +1182,17 @@ def _estimar_largura_token(
         fallback_s = fallback_w * mult
         tracking_s = base_tracking * (0.65 if is_script else 1.0)
         if "√" in cache:
-            larguras = [item["largura"] for item, _ in cache["√"]]
-            rad_w = statistics.median(larguras) * escala_s
+            if char_metrics is not None and "√" in char_metrics:
+                rad_w = char_metrics["√"][0] * escala_s
+            else:
+                larguras = [item["largura"] for item, _ in cache["√"]]
+                rad_w = statistics.median(larguras) * escala_s
         else:
             rad_w = fallback_s
         inner_w = sum(
-            _estimar_largura_token(t, cache, escala_s, space_s, fallback_s, tracking_s)
+            _estimar_largura_token(
+                t, cache, escala_s, space_s, fallback_s, tracking_s, char_metrics=char_metrics
+            )
             for t in token.conteudo
         )
         idx_extra_w = 0.0
@@ -1104,6 +1206,7 @@ def _estimar_largura_token(
                     space_s * 0.55,
                     fallback_s * 0.55,
                     tracking_s * 0.55,
+                    char_metrics=char_metrics,
                 )
                 for t in token.indice
             )
@@ -1128,7 +1231,7 @@ def _estimar_largura_token(
             for c_idx, cell in enumerate(row):
                 cw = sum(
                     _estimar_largura_token(
-                        t, cache, escala_cell, space_c, fallback_c, tracking_c
+                        t, cache, escala_cell, space_c, fallback_c, tracking_c, char_metrics=char_metrics
                     )
                     for t in cell
                 )
@@ -1151,7 +1254,7 @@ def _estimar_largura_token(
             for c_idx, cell in enumerate(row):
                 cw = sum(
                     _estimar_largura_token(
-                        t, cache, escala_cell, space_c, fallback_c, tracking_c
+                        t, cache, escala_cell, space_c, fallback_c, tracking_c, char_metrics=char_metrics
                     )
                     for t in cell
                 )
@@ -1168,7 +1271,7 @@ def _estimar_largura_token(
             for c_idx, cell in enumerate(row):
                 cw = sum(
                     _estimar_largura_token(
-                        t, cache, escala, space_w, fallback_w, base_tracking
+                        t, cache, escala, space_w, fallback_w, base_tracking, char_metrics=char_metrics
                     )
                     for t in cell
                 )
@@ -1183,10 +1286,12 @@ def _estimar_largura_token(
 
     if isinstance(token, BoxedToken):
         inner_w = sum(
-            _estimar_largura_token(t, cache, escala, space_w, fallback_w, base_tracking)
+            _estimar_largura_token(
+                t, cache, escala, space_w, fallback_w, base_tracking, char_metrics=char_metrics
+            )
             for t in token.conteudo
         )
-        pad_x = max(10.0, 18.0 * escala)
+        pad_x = max(11.0, 19.0 * escala)
         return inner_w + 2.0 * pad_x + base_tracking
 
     is_script = token.modo in ("sup", "sub")
@@ -1201,6 +1306,8 @@ def _estimar_largura_token(
         return max(18.0 * escala_tok, fallback_w * 0.9 * mult) + tracking_tok
     ch_eff = _resolver_char_token(token, cache)
     if ch_eff in cache:
+        if char_metrics is not None and ch_eff in char_metrics:
+            return char_metrics[ch_eff][0] * escala_tok + tracking_tok
         larguras = [item["largura"] for item, _ in cache[ch_eff]]
         return statistics.median(larguras) * escala_tok + tracking_tok
     fallback_tok = fallback_w * mult
@@ -1220,6 +1327,11 @@ def _quebrar_paragrafo_tokens(
     tab_w: float | None = None,
     line_width_fn: Any | None = None,
     line_index_offset: int = 0,
+    *,
+    cell_height_px: float = 195.0,
+    char_metrics: Any | None = None,
+    eh_bloco: bool = False,
+    kern_cache: dict[tuple[str, str], float] | None = None,
 ) -> list[list[RenderItem]]:
     """Quebra um paragrafo de RenderItems em linhas preservando cor, modo e blocos."""
     paragrafo = _expandir_fallbacks_pontuacao(paragrafo, cache)
@@ -1247,7 +1359,7 @@ def _quebrar_paragrafo_tokens(
     separadores: list[RenderToken] = []
     atual: list[RenderItem] = []
     for tok in paragrafo:
-        if isinstance(tok, RenderToken) and tok.char == " " and tok.modo == "normal":
+        if type(tok) is RenderToken and tok.char == " " and tok.modo == "normal":
             palavras.append(atual)
             separadores.append(tok)
             atual = []
@@ -1255,18 +1367,39 @@ def _quebrar_paragrafo_tokens(
             atual.append(tok)
     palavras.append(atual)
 
+    if kern_cache is None:
+        kern_cache = {}
     linhas: list[list[RenderItem]] = []
     linha_atual: list[RenderItem] = []
     largura_atual = 0.0
 
     for idx, palavra in enumerate(palavras):
         limite = _largura_linha(len(linhas)) - (recuo_w if not linhas else 0.0)
-        largura_palavra = sum(
-            _estimar_largura_token(
-                tok, cache, escala, space_w, fallback_w, base_tracking
+        largura_palavra = 0.0
+        prev_tok_p: RenderItem | None = None
+        for tok in palavra:
+            largura_palavra += _estimar_largura_token(
+                tok,
+                cache,
+                escala,
+                space_w,
+                fallback_w,
+                base_tracking,
+                char_metrics=char_metrics,
             )
-            for tok in palavra
-        )
+            if not eh_bloco and prev_tok_p is not None:
+                largura_palavra += _estimar_kerning_par_tokens(
+                    prev_tok_p,
+                    tok,
+                    cache,
+                    escala,
+                    base_tracking,
+                    cell_height_px=cell_height_px,
+                    char_metrics=char_metrics,
+                    kern_cache=kern_cache,
+                )
+            prev_tok_p = tok
+        largura_palavra = max(0.0, largura_palavra)
         prefixo_espaco = space_w if idx > 0 and linha_atual else 0.0
 
         if linha_atual and (largura_atual + prefixo_espaco + largura_palavra <= limite):
@@ -1292,16 +1425,36 @@ def _quebrar_paragrafo_tokens(
         else:
             for tok in palavra:
                 cw = _estimar_largura_token(
-                    tok, cache, escala, space_w, fallback_w, base_tracking
+                    tok,
+                    cache,
+                    escala,
+                    space_w,
+                    fallback_w,
+                    base_tracking,
+                    char_metrics=char_metrics,
+                )
+                kern_c = (
+                    _estimar_kerning_par_tokens(
+                        linha_atual[-1],
+                        tok,
+                        cache,
+                        escala,
+                        base_tracking,
+                        cell_height_px=cell_height_px,
+                        char_metrics=char_metrics,
+                        kern_cache=kern_cache,
+                    )
+                    if (not eh_bloco and linha_atual)
+                    else 0.0
                 )
                 limite_char = _largura_linha(len(linhas)) - (recuo_w if not linhas else 0.0)
-                if linha_atual and (largura_atual + cw > limite_char):
+                if linha_atual and (largura_atual + kern_c + cw > limite_char):
                     linhas.append(linha_atual)
                     linha_atual = [tok]
                     largura_atual = cw
                 else:
                     linha_atual.append(tok)
-                    largura_atual += cw
+                    largura_atual += kern_c + cw
 
     if linha_atual or not linhas:
         linhas.append(linha_atual)
@@ -1325,28 +1478,65 @@ def _preparar_linha_com_estilos_core(
     rng,
     margem_drift,
     _preparar_item,
+    cache=None,
+    base_tracking=0.0,
+    cell_height_px=195.0,
+    escala_base=None,
+    box_mode=False,
+    char_metrics=None,
+    item_ctx=None,
 ):
+    if item_ctx is not None and hasattr(item_ctx, "ar1_dy"):
+        item_ctx.ar1_dy = 0.0
+
+    tight_box = bool(
+        box_mode and (usable_w < 500.0 * dpi_scale or margin_left_x < 20.0 * dpi_scale)
+    )
     if ritmo_humano:
-        margem_drift = max(
-            -6.5 * dpi_scale,
-            min(
-                6.5 * dpi_scale,
-                0.65 * margem_drift + rng.uniform(-3.2, 3.2) * dpi_scale,
-            ),
-        )
+        if tight_box:
+            margem_drift = 0.0
+        elif box_mode:
+            max_neg = min(6.0 * dpi_scale, margin_left_x * 0.35)
+            max_pos = min(6.0 * dpi_scale, usable_w * 0.02)
+            step = 2.5 * dpi_scale
+            margem_drift = max(
+                -max_neg,
+                min(max_pos, 0.72 * margem_drift + rng.uniform(-step, step)),
+            )
+        else:
+            max_neg = min(18.0 * dpi_scale, margin_left_x * 0.45)
+            max_pos = min(24.0 * dpi_scale, usable_w * 0.04)
+            step = 9.5 * dpi_scale
+            margem_drift = max(
+                -max_neg,
+                min(max_pos, 0.72 * margem_drift + rng.uniform(-step, step)),
+            )
         cursor_x_local = margin_left_x + margem_drift
-        wave_amp_local = rng.uniform(1.5, 2.5) * dpi_scale
+        wave_amp_local = rng.uniform(1.1, 2.0) * dpi_scale
         wave_phase_local = rng.uniform(0.0, math.tau)
         wave_freq_local = rng.uniform(1.0, 2.0) * math.tau / max(400.0, usable_w)
+        max_drop = (2.0 if box_mode else 4.5) * dpi_scale
+        slope_lim = min(0.0038, max_drop / max(100.0, usable_w * 0.5))
+        line_slope_local = rng.uniform(-slope_lim, slope_lim)
         pressao_local = [rng.uniform(0.88, 1.0)]
     else:
+        margem_drift = 0.0
         cursor_x_local = margin_left_x
         wave_amp_local = 0.0
         wave_phase_local = 0.0
         wave_freq_local = 0.0
+        line_slope_local = 0.0
         pressao_local = [1.0]
 
+    base_track_linha = (
+        base_tracking * (escala_linha / escala_base)
+        if (escala_base is not None and escala_base > 0.0)
+        else base_tracking
+    )
+
     prev_alto_local = False
+    prev_tok_local: RenderItem | None = None
+    prev_ops_local: list[tuple[Any, float, float]] = []
     preparados_local: list[
         tuple[RenderItem, list[tuple[Image.Image, float, float]], float]
     ] = []
@@ -1358,8 +1548,81 @@ def _preparar_linha_com_estilos_core(
             pressao_local,
             prev_alto=prev_alto_local,
         )
+        if (
+            not eh_bloco_flag
+            and prev_tok_local is not None
+            and _token_elegivel_kerning(prev_tok_local)
+            and _token_elegivel_kerning(item_tok)
+            and prev_ops_local
+            and i_ops
+        ):
+            p0 = prev_ops_local[0][0]
+            c0 = i_ops[0][0]
+            r_prev = getattr(p0, "contour_right", None)
+            l_curr = getattr(c0, "contour_left", None)
+            if (r_prev is None or l_curr is None) and cache is not None:
+                assert isinstance(prev_tok_local, RenderToken) and isinstance(
+                    item_tok, RenderToken
+                )
+                ch_a = _resolver_char_token(prev_tok_local, cache)
+                ch_b = _resolver_char_token(item_tok, cache)
+                if char_metrics is not None and ch_a in char_metrics and ch_b in char_metrics:
+                    if char_metrics[ch_a][3] != "centro" and char_metrics[ch_b][3] != "centro":
+                        r_prev = char_metrics[ch_a][2]
+                        l_curr = char_metrics[ch_b][1]
+                elif ch_a in cache and ch_b in cache:
+                    it_a, im_a = cache[ch_a][0]
+                    it_b, im_b = cache[ch_b][0]
+                    if it_a.get("alinhamento") != "centro" and it_b.get("alinhamento") != "centro":
+                        _, r_prev = _obter_contorno_glifo(it_a, im_a, cell_height_px)
+                        l_curr, _ = _obter_contorno_glifo(it_b, im_b, cell_height_px)
+            if r_prev is not None and l_curr is not None:
+                w_prev = float(getattr(p0, "scaled_w", 0.0) or p0.width)
+                w_curr = float(getattr(c0, "scaled_w", 0.0) or c0.width)
+                c_kern_cache = (
+                    getattr(item_ctx, "_compose_kern_cache", None)
+                    if item_ctx is not None
+                    else None
+                )
+                if c_kern_cache is not None:
+                    ckey = (
+                        id(r_prev),
+                        id(l_curr),
+                        int(round(w_prev * 2.0)),
+                        int(round(w_curr * 2.0)),
+                        int(round(escala_linha * 1000.0)),
+                    )
+                    kern_hit = c_kern_cache.get(ckey)
+                    if kern_hit is not None:
+                        kern = kern_hit
+                    else:
+                        if len(c_kern_cache) > 4096:
+                            c_kern_cache.clear()
+                        kern = _calcular_kerning_contorno(
+                            r_prev,
+                            l_curr,
+                            w_prev,
+                            w_curr,
+                            cell_height_px * escala_linha,
+                            base_track_linha,
+                        )
+                        c_kern_cache[ckey] = kern
+                else:
+                    kern = _calcular_kerning_contorno(
+                        r_prev,
+                        l_curr,
+                        w_prev,
+                        w_curr,
+                        cell_height_px * escala_linha,
+                        base_track_linha,
+                    )
+                if kern < 0.0:
+                    old_tok, old_ops, old_adv = preparados_local[-1]
+                    preparados_local[-1] = (old_tok, old_ops, max(1.0, old_adv + kern))
         preparados_local.append((item_tok, i_ops, adv))
         prev_alto_local = eh_alto
+        prev_tok_local = item_tok
+        prev_ops_local = i_ops
 
     eff_align = (
         "center"
@@ -1398,6 +1661,11 @@ def _preparar_linha_com_estilos_core(
                 min(x_ini, margin_left_x + usable_w - largura_eq),
             )
             cursor_x_local = x_ini - ink_min
+    elif margem_drift > 0.0:
+        total_adv = sum(adv for _, _, adv in preparados_local)
+        if total_adv + margem_drift > usable_w:
+            drift_eff = min(margem_drift, max(0.0, usable_w - total_adv))
+            cursor_x_local = margin_left_x + drift_eff
 
     linha_meta: list[
         tuple[RenderItem, float, float, list[tuple[Image.Image, float, float]]]
@@ -1423,4 +1691,5 @@ def _preparar_linha_com_estilos_core(
         line_min_y if line_min_y is not None else 0.0,
         line_max_y if line_max_y is not None else 0.0,
         cursor_x_local,
+        line_slope_local,
     ), margem_drift

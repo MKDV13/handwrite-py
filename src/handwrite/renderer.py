@@ -18,6 +18,7 @@ import zlib
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import cv2  # noqa: F401
@@ -117,8 +118,16 @@ from handwrite.scanner import (
 )
 from handwrite.renderer_items import (
     RenderItemContext,
+    _CONTOUR_BINS,
     _GlyphAlphaOp,
+    _aplicar_porosidade_alpha_u8,
+    _calcular_kerning_contorno,  # noqa: F401
+    _calcular_stroke_width_perfil,
+    _computar_perfil_contorno_glifo,
+    _gerar_grade_elastica_3x3,
+    _gerar_tile_porosidade,
     _obter_alpha_u8,
+    _obter_contorno_glifo,  # noqa: F401
     _preparar_item,
     _warp_glifo_alpha_u8,
 )
@@ -186,6 +195,20 @@ def _normalizar_micro_variacao(valor: float) -> float:
     return max(0.0, min(1.0, num))
 
 
+_POROSITY_TILE_FALLBACK: np.ndarray | None = None
+_POROSITY_TILE_LOCK = threading.Lock()
+
+
+def _obter_tile_porosidade_fallback() -> np.ndarray:
+    """Inicializa sob demanda tile deterministico para chamadas standalone."""
+    global _POROSITY_TILE_FALLBACK
+    if _POROSITY_TILE_FALLBACK is None:
+        with _POROSITY_TILE_LOCK:
+            if _POROSITY_TILE_FALLBACK is None:
+                _POROSITY_TILE_FALLBACK = _gerar_tile_porosidade(random.Random(202703))
+    return _POROSITY_TILE_FALLBACK
+
+
 def _aplicar_micro_variacao_glifo(
     alpha_orig: Image.Image | np.ndarray,
     escala_tok: float,
@@ -198,8 +221,13 @@ def _aplicar_micro_variacao_glifo(
     alinhar_centro: bool = False,
     base_angle: float = 0.0,
     return_array: bool = False,
+    porosity_tile: np.ndarray | None = None,
+    porosity_mult_cache: dict[int, np.ndarray] | None = None,
+    elastic_grid: np.ndarray | None = None,
+    elastic_max_disp: tuple[float, float] | None = None,
+    m_inv_buf: np.ndarray | None = None,
 ) -> tuple[Any, int, int, float, float]:
-    """Aplica micro-escala, pressao, shear horizontal e micro-rotacao em passada unica."""
+    """Aplica micro-escala, pressao, shear, rotacao, deformacao elastica 3x3 e porosidade."""
     alpha_u8 = _obter_alpha_u8(alpha_orig)
     scale_x_mult = 1.0 + rng.uniform(-_MICRO_SCALE_MAX, _MICRO_SCALE_MAX) * intensidade
     scale_y_mult = 1.0 + rng.uniform(-_MICRO_SCALE_MAX, _MICRO_SCALE_MAX) * intensidade
@@ -217,6 +245,11 @@ def _aplicar_micro_variacao_glifo(
     angle = base_angle + micro_angle
     shear = rng.uniform(-_MICRO_SHEAR_MAX, _MICRO_SHEAR_MAX) * intensidade
 
+    if elastic_grid is None and intensidade > 0.0 and alpha_u8.ndim == 2:
+        elastic_grid = _gerar_grade_elastica_3x3(
+            int(alpha_u8.shape[1]), int(alpha_u8.shape[0]), intensidade, rng
+        )
+
     alpha_warped_u8, scaled_w, scaled_h, shift_x, shift_y = _warp_glifo_alpha_u8(
         alpha_u8,
         escala_tok * scale_x_mult,
@@ -226,13 +259,30 @@ def _aplicar_micro_variacao_glifo(
         shear,
         lut_u8,
         alinhar_centro=alinhar_centro,
+        elastic_grid=elastic_grid,
+        elastic_max_disp=elastic_max_disp,
+        m_inv_buf=m_inv_buf,
     )
+    if intensidade > 0.0:
+        tile = (
+            porosity_tile
+            if porosity_tile is not None
+            else _obter_tile_porosidade_fallback()
+        )
+        alpha_warped_u8 = _aplicar_porosidade_alpha_u8(
+            alpha_warped_u8,
+            intensidade,
+            rng,
+            tile,
+            mult_cache=porosity_mult_cache,
+        )
     if return_array:
         return alpha_warped_u8, scaled_w, scaled_h, shift_x, shift_y
     return Image.fromarray(alpha_warped_u8, mode="L"), scaled_w, scaled_h, shift_x, shift_y
 
 
 _aplicar_micro_variacao_glifo._supports_u8_array = True  # type: ignore[attr-defined]
+_aplicar_micro_variacao_glifo._supports_porosity_tile = True  # type: ignore[attr-defined]
 
 
 def parse_hex_color(cor_hex: str) -> tuple[int, int, int]:
@@ -322,6 +372,10 @@ def _clonar_bundle_glifos(
             for ch, variacoes in meta["glifos"].items()
             if isinstance(variacoes, list)
         }
+    if "stroke_width_px" in meta:
+        meta_copy["stroke_width_px"] = meta["stroke_width_px"]
+    if "_char_optical_metrics" in meta:
+        meta_copy["_char_optical_metrics"] = meta["_char_optical_metrics"]
     cache_copy: dict[str, list[tuple[dict[str, Any], Image.Image]]] = {}
     for ch, lista in cache.items():
         clonados: list[tuple[dict[str, Any], Image.Image]] = []
@@ -330,9 +384,39 @@ def _clonar_bundle_glifos(
             cached_u8 = getattr(alpha, "_handwrite_alpha_u8", None)
             if cached_u8 is not None:
                 alpha_copy._handwrite_alpha_u8 = cached_u8  # type: ignore[attr-defined]
+            c_left = getattr(alpha, "_handwrite_contour_left", None)
+            c_right = getattr(alpha, "_handwrite_contour_right", None)
+            c_cell_h = getattr(alpha, "_handwrite_contour_cell_h", None)
+            if c_left is not None and c_right is not None:
+                alpha_copy._handwrite_contour_left = c_left  # type: ignore[attr-defined]
+                alpha_copy._handwrite_contour_right = c_right  # type: ignore[attr-defined]
+                alpha_copy._handwrite_contour_cell_h = c_cell_h  # type: ignore[attr-defined]
             clonados.append((dict(item), alpha_copy))
         cache_copy[ch] = clonados
     return meta_copy, cache_copy
+
+
+def _combinar_perfis_contorno_char(
+    lefts: list[np.ndarray],
+    rights: list[np.ndarray],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Combina contornos K=16 das variacoes de um caractere em um par read-only."""
+    l_stack = np.stack(lefts, axis=0)
+    r_stack = np.stack(rights, axis=0)
+    rep_l = np.full(_CONTOUR_BINS, np.inf, dtype=np.float32)
+    rep_r = np.full(_CONTOUR_BINS, np.inf, dtype=np.float32)
+    for b in range(_CONTOUR_BINS):
+        lv = l_stack[:, b]
+        lf = lv[np.isfinite(lv)]
+        if lf.size:
+            rep_l[b] = float(np.mean(lf))
+        rv = r_stack[:, b]
+        rf = rv[np.isfinite(rv)]
+        if rf.size:
+            rep_r[b] = float(np.mean(rf))
+    rep_l.flags.writeable = False
+    rep_r.flags.writeable = False
+    return rep_l, rep_r
 
 
 def limpar_cache_glifos(perfil_dir: str | Path | None = None) -> None:
@@ -349,10 +433,12 @@ def limpar_cache_glifos(perfil_dir: str | Path | None = None) -> None:
             _fechar_cache_glifos(entry[2])
 
 
-def _carregar_glifos(
+def _carregar_glifos_bundle(
     glifos_dir: Path,
+    *,
+    clone: bool = True,
 ) -> tuple[dict[str, Any], dict[str, list[tuple[dict[str, Any], Image.Image]]]]:
-    """Carrega metadados.json e canais alfa dos glifos com cache LRU invalidado por mtime."""
+    """Carrega metadados.json, canais alfa e metricas opticas cacheadas (LRU)."""
     glifos_root = glifos_dir.resolve()
     meta_path = glifos_root / "metadados.json"
     if not meta_path.is_file():
@@ -365,14 +451,20 @@ def _carregar_glifos(
         cached_entry = _GLYPH_CACHE.get(glifos_root)
         if cached_entry is not None and cached_entry[0] == sig:
             _GLYPH_CACHE.move_to_end(glifos_root)
-            return _clonar_bundle_glifos(cached_entry[1], cached_entry[2])
+            if clone:
+                return _clonar_bundle_glifos(cached_entry[1], cached_entry[2])
+            return cached_entry[1], cached_entry[2]
 
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     if not isinstance(meta, dict):
         raise ValueError("metadados.json invalido")
+    cell_h_meta = float(meta.get("cell_height_px", 195.0))
     cache: dict[str, list[tuple[dict[str, Any], Image.Image]]] = {}
+    char_metrics: dict[str, tuple[float, np.ndarray, np.ndarray, str]] = {}
     for ch, variacoes in meta.get("glifos", {}).items():
         lista: list[tuple[dict[str, Any], Image.Image]] = []
+        lefts_ch: list[np.ndarray] = []
+        rights_ch: list[np.ndarray] = []
         for item in variacoes:
             arquivo = item.get("arquivo")
             if not isinstance(arquivo, str) or not arquivo.strip():
@@ -393,6 +485,15 @@ def _carregar_glifos(
                 alpha_u8 = np.array(alpha, dtype=np.uint8, copy=True)
                 alpha_u8.flags.writeable = False
                 alpha._handwrite_alpha_u8 = alpha_u8  # type: ignore[attr-defined]
+                bo_val = float(item.get("baseline_offset", 0.78 * alpha_u8.shape[0]))
+                c_left, c_right = _computar_perfil_contorno_glifo(
+                    alpha_u8, bo_val, cell_h_meta
+                )
+                alpha._handwrite_contour_left = c_left  # type: ignore[attr-defined]
+                alpha._handwrite_contour_right = c_right  # type: ignore[attr-defined]
+                alpha._handwrite_contour_cell_h = cell_h_meta  # type: ignore[attr-defined]
+                lefts_ch.append(c_left)
+                rights_ch.append(c_right)
             except (OSError, Image.DecompressionBombError) as exc:
                 logger.warning(
                     "Ignorando variacao PNG corrompida em %s: %s", img_path, exc
@@ -401,6 +502,15 @@ def _carregar_glifos(
             lista.append((item, alpha))
         if lista:
             cache[ch] = lista
+            med_w = float(statistics.median(item["largura"] for item, _ in lista))
+            rep_l, rep_r = _combinar_perfis_contorno_char(lefts_ch, rights_ch)
+            alinh = str(lista[0][0].get("alinhamento", "base"))
+            char_metrics[ch] = (med_w, rep_l, rep_r, alinh)
+
+    stroke_w = _calcular_stroke_width_perfil(cache)
+    if stroke_w is not None:
+        meta["stroke_width_px"] = stroke_w
+    meta["_char_optical_metrics"] = MappingProxyType(char_metrics)
 
     with _GLYPH_CACHE_LOCK:
         old_entry = _GLYPH_CACHE.pop(glifos_root, None)
@@ -411,7 +521,19 @@ def _carregar_glifos(
         while len(_GLYPH_CACHE) > _GLYPH_CACHE_MAX_PROFILES:
             _, (_, _, evicted_cache) = _GLYPH_CACHE.popitem(last=False)
             _fechar_cache_glifos(evicted_cache)
-        return _clonar_bundle_glifos(meta, cache)
+        if clone:
+            return _clonar_bundle_glifos(meta, cache)
+        return meta, cache
+
+
+def _carregar_glifos(
+    glifos_dir: Path,
+) -> tuple[dict[str, Any], dict[str, list[tuple[dict[str, Any], Image.Image]]]]:
+    """Carrega metadados.json e canais alfa dos glifos com cache LRU invalidado por mtime."""
+    return _carregar_glifos_bundle(glifos_dir, clone=True)
+
+
+_CARREGAR_GLIFOS_PADRAO = _carregar_glifos
 
 
 def _normalizar_mapa_figuras(
@@ -1098,11 +1220,14 @@ def _iter_renderizar_paginas_core(
         return
     micro_eff = micro_variacao_norm if ritmo_humano else 0.0
 
-    owns_cache = _preloaded_glyphs is None
+    owns_cache = False
     if _preloaded_glyphs is not None:
         meta, cache = _preloaded_glyphs
+    elif _carregar_glifos is _CARREGAR_GLIFOS_PADRAO:
+        meta, cache = _carregar_glifos_bundle(Path(glifos_dir), clone=False)
     else:
         meta, cache = _carregar_glifos(Path(glifos_dir))
+        owns_cache = True
 
     recursos: dict[str, Any] = {"paginas": [], "fundo": None}
     try:
@@ -1323,6 +1448,33 @@ def _paginar_linhas_continuas(
             except Exception:
                 pass
             has_caption = bool(img_block.caption or img_block.caption_styled)
+            num_cap_lines = 0
+            if has_caption:
+                if img_block.caption_styled:
+                    cap_styled = list(img_block.caption_styled)
+                else:
+                    assert img_block.caption is not None
+                    cap_stream = [(ch, img_block.caption_rgb) for ch in img_block.caption]
+                    cap_styled = parse_inline_spans(cap_stream, latex=compose_ctx.latex)
+                cap_tokens = _tokenizar_styled_chars(
+                    cap_styled, bloco=False, latex=compose_ctx.latex
+                )
+                cap_escala = max(0.10, compose_ctx.escala * 0.85)
+                cap_scale_rel = cap_escala / compose_ctx.escala
+                cap_lines = _quebrar_paragrafo_tokens(
+                    cap_tokens,
+                    compose_ctx.usable_w,
+                    compose_ctx.cache,
+                    cap_escala,
+                    compose_ctx.space_w * cap_scale_rel,
+                    compose_ctx.fallback_w * cap_scale_rel,
+                    compose_ctx.base_tracking * cap_scale_rel,
+                    img_block.caption_rgb,
+                    cell_height_px=compose_ctx.cell_height_px,
+                    char_metrics=compose_ctx.char_optical_metrics,
+                    eh_bloco=False,
+                )
+                num_cap_lines = max(1, len(cap_lines))
             pad_after = max(6.0 * compose_ctx.dpi_scale, compose_ctx.line_height_px * 0.25)
             page_bottom_limit = (
                 compose_ctx.can_h
@@ -1330,7 +1482,9 @@ def _paginar_linhas_continuas(
                 + compose_ctx.line_height_px * 0.15
             )
             caption_reserve = (
-                compose_ctx.line_height_px * 1.15 if has_caption else 0.0
+                (num_cap_lines * compose_ctx.line_height_px + pad_after)
+                if num_cap_lines > 0
+                else 0.0
             )
             if compose_ctx.baselines_custom is not None:
                 at_top = linha_idx <= compose_ctx.start_linha_idx
@@ -1370,13 +1524,15 @@ def _paginar_linhas_continuas(
                     < target_next_y
                 ):
                     linha_idx += 1
-                if has_caption and linha_idx < len(compose_ctx.baselines_custom):
-                    linha_idx += 1
+                if num_cap_lines > 0:
+                    linha_idx = min(
+                        len(compose_ctx.baselines_custom), linha_idx + num_cap_lines
+                    )
             else:
                 while baseline_y - compose_ctx.line_height_px * 0.55 < target_next_y:
                     baseline_y += compose_ctx.line_height_px
-                if has_caption:
-                    baseline_y += compose_ctx.line_height_px
+                if num_cap_lines > 0:
+                    baseline_y += num_cap_lines * compose_ctx.line_height_px
             continue
 
         eh_bloco = tipo_linha == "equation"
@@ -1422,6 +1578,7 @@ def _paginar_linhas_continuas(
             _wf,
             line_min_y,
             line_max_y,
+            _,
             _,
         ) = _preparar_linha_com_estilos(
             compose_ctx, conteudo_linha, eh_bloco, compose_ctx.escala
@@ -1528,6 +1685,8 @@ def _iter_renderizar_paginas_core_impl(
         int(v) for v in meta.get("canonical_size_px", [PAGE_W_PX, PAGE_H_PX])
     ]
     cell_height_px = float(meta.get("cell_height_px", 195.0))
+    profile_stroke_w = meta.get("stroke_width_px")
+    char_optical_metrics = meta.get("_char_optical_metrics")
     glyph_line_ref_px = max(24.0 * dpi_ratio, cell_height_px * 0.92 * escala_eff)
 
     fundo_base_img: Image.Image | None = None
@@ -1773,6 +1932,7 @@ def _iter_renderizar_paginas_core_impl(
 
     blocos_doc = _preparar_blocos_documento(texto, cor, segmentos, latex=latex)
     linhas_render: list[tuple[str, Any]] = []
+    shared_kern_cache: dict[tuple[str, str], float] = {}
     for kind_bloco, payload_bloco in blocos_doc:
         if kind_bloco == "image":
             linhas_render.append(("image", payload_bloco))
@@ -1817,6 +1977,10 @@ def _iter_renderizar_paginas_core_impl(
             tab_w=recuo_tab_px,
             line_width_fn=ellipse_line_width_fn,
             line_index_offset=len(linhas_render),
+            cell_height_px=cell_height_px,
+            char_metrics=char_optical_metrics,
+            eh_bloco=eh_bloco,
+            kern_cache=shared_kern_cache,
         ):
             linhas_render.append(("equation" if eh_bloco else "text", linha_quebrada))
 
@@ -1869,6 +2033,9 @@ def _iter_renderizar_paginas_core_impl(
         _resolver_char_token=_resolver_char_token,
         _contem_elemento_alto=_contem_elemento_alto,
         alpha_gain_lut_np=_ALPHA_GAIN_LUT_NP,
+        stroke_width_px=profile_stroke_w,
+        usable_w=usable_w,
+        char_optical_metrics=char_optical_metrics,
     )
 
     def _compor_glifo_dispatch(
@@ -1982,6 +2149,8 @@ def _iter_renderizar_paginas_core_impl(
         text_align=_box_align if box_mode else "left",
         custom_page_margins=custom_page_margins,
         use_numpy_page_buffer=True,
+        stroke_width_px=profile_stroke_w,
+        char_optical_metrics=char_optical_metrics,
     )
     def _finalizar_para_emissao(raw_page: Any, page_idx: int) -> Image.Image:
         if not (modo_escaneado and not box_mode):
@@ -2055,8 +2224,11 @@ def _iter_renderizar_paginas_core_impl(
         compose_ctx.paginas = [_nova_pagina(compose_ctx)]
         compose_ctx.recursos["paginas"] = compose_ctx.paginas
         compose_ctx.margem_drift = (
-            rng.uniform(-3.0, 3.0) * dpi_scale if ritmo_humano else 0.0
+            rng.uniform(-8.0, 10.0) * dpi_scale
+            if (ritmo_humano and not box_mode)
+            else 0.0
         )
+        item_ctx.ar1_dy = 0.0
 
         for tipo_linha, conteudo_linha in page_slices[eff_page_idx]:
             if _is_cancelled(cancel_event):
@@ -2102,8 +2274,9 @@ def _iter_renderizar_paginas_core_impl(
     compose_ctx.paginas = [_nova_pagina(compose_ctx)]
     compose_ctx.recursos["paginas"] = compose_ctx.paginas
     compose_ctx.margem_drift = (
-        rng.uniform(-3.0, 3.0) * dpi_scale if ritmo_humano else 0.0
+        rng.uniform(-8.0, 10.0) * dpi_scale if (ritmo_humano and not box_mode) else 0.0
     )
+    item_ctx.ar1_dy = 0.0
     emitted_count = 0
 
     for tipo_linha, conteudo_linha in linhas_render:

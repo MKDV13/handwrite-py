@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import random
 import warnings
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -25,17 +27,311 @@ from handwrite.latex import (
     TallOpToken,
 )
 
+_CONTOUR_BINS = 16
+_CONTOUR_Y_TOP_REL = -0.72
+_CONTOUR_Y_BOT_REL = 0.28
+_CONTOUR_ALPHA_THRESHOLD = 32
+_STROKE_SAMPLE_CHARS = "aeiounrstdclmpbghvfoAEIOUNRST0123456789"
+
+
+def _computar_perfil_contorno_glifo(
+    alpha_u8: np.ndarray,
+    baseline_offset: float,
+    cell_height_px: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Computa perfil de contorno lateral normalizado em K=16 bins verticais."""
+    left = np.full(_CONTOUR_BINS, np.inf, dtype=np.float32)
+    right = np.full(_CONTOUR_BINS, np.inf, dtype=np.float32)
+    if alpha_u8.ndim != 2:
+        left.flags.writeable = False
+        right.flags.writeable = False
+        return left, right
+    h, w = int(alpha_u8.shape[0]), int(alpha_u8.shape[1])
+    if h <= 0 or w <= 0:
+        left.flags.writeable = False
+        right.flags.writeable = False
+        return left, right
+    ch_h = max(16.0, float(cell_height_px))
+    y_rel = (np.arange(h, dtype=np.float32) - np.float32(baseline_offset)) / np.float32(ch_h)
+    bin_idx = np.clip(
+        np.floor((y_rel - np.float32(_CONTOUR_Y_TOP_REL)) * np.float32(_CONTOUR_BINS)).astype(np.int32),
+        0,
+        _CONTOUR_BINS - 1,
+    )
+    mask = alpha_u8 > _CONTOUR_ALPHA_THRESHOLD
+    row_has_ink = np.any(mask, axis=1)
+    if np.any(row_has_ink):
+        ink_rows = np.flatnonzero(row_has_ink)
+        sub = mask[ink_rows]
+        first_x = np.argmax(sub, axis=1)
+        last_x = (w - 1) - np.argmax(sub[:, ::-1], axis=1)
+        row_bins = bin_idx[ink_rows]
+        np.minimum.at(left, row_bins, first_x.astype(np.float32) / np.float32(ch_h))
+        np.minimum.at(right, row_bins, (w - 1 - last_x).astype(np.float32) / np.float32(ch_h))
+    left.flags.writeable = False
+    right.flags.writeable = False
+    return left, right
+
+
+def _obter_contorno_glifo(
+    item: dict[str, Any],
+    alpha_src: Image.Image | np.ndarray,
+    cell_height_px: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Recupera perfil de contorno K=16 cacheado ou calcula com fallback seguro."""
+    left = getattr(alpha_src, "_handwrite_contour_left", None)
+    right = getattr(alpha_src, "_handwrite_contour_right", None)
+    if (
+        isinstance(left, np.ndarray)
+        and isinstance(right, np.ndarray)
+        and left.shape == (_CONTOUR_BINS,)
+        and right.shape == (_CONTOUR_BINS,)
+    ):
+        return left, right
+    alpha_u8 = _obter_alpha_u8(alpha_src)
+    h = int(alpha_u8.shape[0]) if alpha_u8.ndim == 2 else 0
+    bo = float(item.get("baseline_offset", 0.78 * h))
+    return _computar_perfil_contorno_glifo(alpha_u8, bo, cell_height_px)
+
+
+_HOMOG_COORD_MAX = 256
+_HOMOG_COORD_GRID_F32: np.ndarray | None = None
+
+
+def _obter_homog_grid_f32() -> np.ndarray:
+    global _HOMOG_COORD_GRID_F32
+    if _HOMOG_COORD_GRID_F32 is None:
+        yy, xx = np.mgrid[0:_HOMOG_COORD_MAX, 0:_HOMOG_COORD_MAX].astype(np.float32)
+        grid = np.stack([xx, yy, np.ones_like(xx)], axis=2)
+        grid.flags.writeable = False
+        _HOMOG_COORD_GRID_F32 = grid
+    return _HOMOG_COORD_GRID_F32
+
+
+def _calcular_kerning_contorno(
+    right_a: np.ndarray,
+    left_b: np.ndarray,
+    width_a_px: float,
+    width_b_px: float,
+    cell_h_scaled: float,
+    base_tracking_px: float,
+) -> float:
+    """Calcula ajuste horizontal (<= 0) entre dois glifos pelos contornos K=16."""
+    if width_a_px <= 0.0 or width_b_px <= 0.0 or cell_h_scaled <= 0.0:
+        return 0.0
+    min_same_rel = float((right_a + left_b).min())
+    if not math.isfinite(min_same_rel):
+        return 0.0
+    min_same = min_same_rel * cell_h_scaled
+    min_adj1 = float((right_a[:-1] + left_b[1:]).min())
+    min_adj2 = float((right_a[1:] + left_b[:-1]).min())
+    min_adj_rel = min_adj1 if min_adj1 < min_adj2 else min_adj2
+    min_adj = min_adj_rel * cell_h_scaled
+    bin_h = cell_h_scaled / float(_CONTOUR_BINS)
+    min_w = width_a_px if width_a_px < width_b_px else width_b_px
+    target_same = 0.11 * min_w
+    if target_same < 0.5:
+        target_same = 0.5
+    eff_min = min(min_same, min_adj + 0.65 * bin_h) if math.isfinite(min_adj) else min_same
+    excess = eff_min - target_same
+    if excess <= 0.0:
+        return 0.0
+    max_pull = min(0.28 * min_w, 0.26 * width_a_px)
+    bt = float(base_tracking_px) if base_tracking_px > 0.0 else 0.0
+    safe_min_gap = 0.55 * bt
+    if safe_min_gap < 0.5:
+        safe_min_gap = 0.5
+    max_safe_pull = (min_same + bt) - safe_min_gap
+    if max_safe_pull <= 0.0:
+        return 0.0
+    pull = excess * 0.72
+    if pull > max_pull:
+        pull = max_pull
+    if pull > max_safe_pull:
+        pull = max_safe_pull
+    return -pull
+
+
+def _calcular_stroke_width_perfil(
+    cache: dict[str, list[tuple[dict[str, Any], Image.Image]]],
+) -> float | None:
+    """Estima espessura mediana de traco (px) via distanceTransform no perfil."""
+    chaves_pref = [ch for ch in _STROKE_SAMPLE_CHARS if ch in cache]
+    chaves_extra = [ch for ch in cache if ch not in _STROKE_SAMPLE_CHARS]
+    candidatos = (chaves_pref + chaves_extra)[:48]
+    amostras: list[float] = []
+    for ch in candidatos:
+        lista = cache.get(ch)
+        if not lista:
+            continue
+        item, alpha_img = lista[0]
+        if item.get("alinhamento") == "centro":
+            continue
+        alpha_u8 = _obter_alpha_u8(alpha_img)
+        if alpha_u8.ndim != 2:
+            continue
+        ink = (alpha_u8 > 64).astype(np.uint8)
+        if int(np.count_nonzero(ink)) < 8:
+            continue
+        dt = cv2.distanceTransform(ink, cv2.DIST_L2, 3)
+        vals = dt[ink > 0]
+        if vals.size:
+            amostras.append(2.0 * float(np.median(vals)))
+    if not amostras:
+        return None
+    return float(np.median(amostras))
+
+
+def _gerar_tile_porosidade(rng: random.Random, size: int = 128) -> np.ndarray:
+    """Gera tile deterministico de porosidade/fibra de tinta (uint8 read-only)."""
+    np_rng = np.random.default_rng(rng.randrange(0, 2**32))
+    coarse = np_rng.standard_normal(size=(32, 32)).astype(np.float32)
+    medium = np_rng.standard_normal(size=(64, 64)).astype(np.float32)
+    up_c = cv2.resize(coarse, (size, size), interpolation=cv2.INTER_LINEAR)
+    up_m = cv2.resize(medium, (size, size), interpolation=cv2.INTER_LINEAR)
+    combined = 0.60 * up_c + 0.40 * up_m
+    lo = float(np.percentile(combined, 25))
+    hi = float(np.percentile(combined, 98))
+    span = max(1e-5, hi - lo)
+    norm = np.clip((combined - lo) / span, 0.0, 1.0)
+    tile = np.clip(np.rint(norm * 255.0), 0, 255).astype(np.uint8)
+    tile.flags.writeable = False
+    return tile
+
+
+def _obter_tile_porosidade_mult(
+    tile_u8: np.ndarray,
+    depth_val: int,
+    mult_cache: dict[int, np.ndarray] | None = None,
+) -> np.ndarray:
+    if mult_cache is not None:
+        cached = mult_cache.get(depth_val)
+        if cached is not None:
+            return cached
+    mult = (
+        np.uint16(255) - ((tile_u8.astype(np.uint16) * np.uint16(depth_val)) >> np.uint16(8))
+    ).astype(np.uint8)
+    mult.flags.writeable = False
+    if mult_cache is not None:
+        mult_cache[depth_val] = mult
+    return mult
+
+
+def _aplicar_porosidade_alpha_u8(
+    alpha_u8: np.ndarray,
+    intensidade: float,
+    rng: random.Random,
+    tile_u8: np.ndarray,
+    *,
+    mult_cache: dict[int, np.ndarray] | None = None,
+) -> np.ndarray:
+    """Aplica micro-porosidade deterministica suave ao alfa de um glifo."""
+    if intensidade <= 0.0 or alpha_u8.size == 0 or alpha_u8.ndim != 2:
+        return alpha_u8
+    h, w = int(alpha_u8.shape[0]), int(alpha_u8.shape[1])
+    min_dim = h if h < w else w
+    if min_dim <= 6:
+        return alpha_u8
+    size_guard = (min_dim - 6.0) / 10.0
+    if size_guard > 1.0:
+        size_guard = 1.0
+    depth_val = min(40, int(round(36.0 * intensidade * size_guard)))
+    if depth_val <= 0:
+        return alpha_u8
+    mult_tile = _obter_tile_porosidade_mult(tile_u8, depth_val, mult_cache)
+    th, tw = int(mult_tile.shape[0]), int(mult_tile.shape[1])
+    if h <= th and w <= tw:
+        oy = rng.randrange(th - h + 1)
+        ox = rng.randrange(tw - w + 1)
+        mult_slice = mult_tile[oy : oy + h, ox : ox + w]
+    else:
+        oy = rng.randrange(th)
+        ox = rng.randrange(tw)
+        rows = (np.arange(h) + oy) % th
+        cols = (np.arange(w) + ox) % tw
+        mult_slice = mult_tile[np.ix_(rows, cols)]
+    return cv2.multiply(alpha_u8, mult_slice, scale=1.0 / 255.0)
+
+
+def _gerar_grade_elastica_3x3(
+    src_w: int,
+    src_h: int,
+    intensidade: float,
+    rng: random.Random,
+) -> np.ndarray:
+    """Gera grade de controle 3x3 (dx, dy) de media zero para deformacao elastica."""
+    amp_x = max(0.9, min(4.5, float(src_w) * 0.052)) * intensidade
+    amp_y = max(0.9, min(4.5, float(src_h) * 0.046)) * intensidade
+    u = rng.uniform
+    dxs = [u(-amp_x, amp_x) for _ in range(9)]
+    dys = [u(-amp_y, amp_y) for _ in range(9)]
+    mx = sum(dxs) / 9.0
+    my = sum(dys) / 9.0
+    grid = np.empty((3, 3, 2), dtype=np.float32)
+    idx = 0
+    for r in range(3):
+        for c in range(3):
+            grid[r, c, 0] = dxs[idx] - mx
+            grid[r, c, 1] = dys[idx] - my
+            idx += 1
+    return grid
+
+
+def _proxima_grade_elastica_ctx(
+    ctx: RenderItemContext,
+    src_w: int,
+    src_h: int,
+    intensidade: float,
+) -> tuple[np.ndarray, tuple[float, float]]:
+    """Retorna (grade 3x3, (max_dx, max_dy)) deterministica a partir de lote vetorizado."""
+    if ctx._elastic_np_rng is None:
+        ctx._elastic_np_rng = np.random.default_rng(ctx.rng.randrange(0, 2**32))
+    if (
+        ctx._elastic_batch is None
+        or ctx._elastic_batch_max is None
+        or ctx._elastic_batch_idx >= len(ctx._elastic_batch)
+    ):
+        batch = ctx._elastic_np_rng.uniform(-1.0, 1.0, size=(256, 3, 3, 2)).astype(
+            np.float32
+        )
+        batch -= batch.mean(axis=(1, 2), keepdims=True)
+        batch_max = np.abs(batch).max(axis=(1, 2))
+        ctx._elastic_batch = batch
+        ctx._elastic_batch_max = batch_max
+        ctx._elastic_batch_idx = 0
+    idx = ctx._elastic_batch_idx
+    unit_grid = ctx._elastic_batch[idx]
+    unit_max = ctx._elastic_batch_max[idx]
+    ctx._elastic_batch_idx = idx + 1
+    amp_x = max(0.9, min(4.5, float(src_w) * 0.052)) * intensidade
+    amp_y = max(0.9, min(4.5, float(src_h) * 0.046)) * intensidade
+    scratch = ctx._elastic_scratch
+    np.multiply(unit_grid[:, :, 0], np.float32(amp_x), out=scratch[:, :, 0])
+    np.multiply(unit_grid[:, :, 1], np.float32(amp_y), out=scratch[:, :, 1])
+    return scratch, (float(unit_max[0]) * amp_x, float(unit_max[1]) * amp_y)
+
 
 class _GlyphAlphaOp:
     """Representa um glifo tingido apenas pelo canal alfa uint8 e cor RGB."""
 
-    __slots__ = ("alpha", "rgb", "width", "height")
+    __slots__ = ("alpha", "rgb", "width", "height", "contour_left", "contour_right", "scaled_w")
 
-    def __init__(self, alpha: np.ndarray, rgb: tuple[int, int, int]) -> None:
+    def __init__(
+        self,
+        alpha: np.ndarray,
+        rgb: tuple[int, int, int],
+        *,
+        contour_left: np.ndarray | None = None,
+        contour_right: np.ndarray | None = None,
+        scaled_w: float = 0.0,
+    ) -> None:
         self.alpha = alpha
         self.rgb = rgb
         self.height = int(alpha.shape[0])
         self.width = int(alpha.shape[1])
+        self.contour_left = contour_left
+        self.contour_right = contour_right
+        self.scaled_w = float(scaled_w)
 
     def close(self) -> None:
         pass
@@ -72,11 +368,11 @@ def _warp_glifo_alpha_u8(
     lut_u8: np.ndarray | None = None,
     *,
     alinhar_centro: bool = False,
+    elastic_grid: np.ndarray | None = None,
+    elastic_max_disp: tuple[float, float] | None = None,
+    m_inv_buf: np.ndarray | None = None,
 ) -> tuple[np.ndarray, int, int, float, float]:
-    """Aplica escala, cisalhamento e rotacao em passada unica cv2.warpAffine.
-
-    Ponto de extensao da Fase 3 para plugar deformacao elastica 3x3 via cv2.remap.
-    """
+    """Aplica escala, cisalhamento, rotacao e deformacao elastica 3x3 em passada unica."""
     src_h, src_w = int(alpha_orig_u8.shape[0]), int(alpha_orig_u8.shape[1])
     scaled_w = max(1, int(round(src_w * scale_x)))
     scaled_h = max(1, int(round(src_h * scale_y)))
@@ -94,21 +390,38 @@ def _warp_glifo_alpha_u8(
     m10 = -s
     m11 = c - s * shear
 
-    corners = (
-        (-px, -py),
-        (scaled_w - px, -py),
-        (scaled_w - px, scaled_h - py),
-        (-px, scaled_h - py),
-    )
-    txs = [m00 * dx + m01 * dy for dx, dy in corners]
-    tys = [m10 * dx + m11 * dy for dx, dy in corners]
-    min_tx, max_tx = min(txs), max(txs)
-    min_ty, max_ty = min(tys), max(tys)
+    dx0, dy0 = -px, -py
+    dx1 = scaled_w - px
+    dy1 = scaled_h - py
+    tx0 = m00 * dx0 + m01 * dy0
+    tx1 = m00 * dx1 + m01 * dy0
+    tx2 = m00 * dx1 + m01 * dy1
+    tx3 = m00 * dx0 + m01 * dy1
+    ty0 = m10 * dx0 + m11 * dy0
+    ty1 = m10 * dx1 + m11 * dy0
+    ty2 = m10 * dx1 + m11 * dy1
+    ty3 = m10 * dx0 + m11 * dy1
+    min_tx = min(tx0, tx1, tx2, tx3)
+    max_tx = max(tx0, tx1, tx2, tx3)
+    min_ty = min(ty0, ty1, ty2, ty3)
+    max_ty = max(ty0, ty1, ty2, ty3)
 
     span_x = max_tx - min_tx
     span_y = max_ty - min_ty
-    out_w = max(1, int(math.ceil(span_x)) + 2)
-    out_h = max(1, int(math.ceil(span_y)) + 2)
+
+    extra_pad = 0
+    if elastic_grid is not None:
+        if elastic_max_disp is not None:
+            max_dx = elastic_max_disp[0] * eff_sx
+            max_dy = elastic_max_disp[1] * eff_sy
+        else:
+            max_dx = float(np.abs(elastic_grid[:, :, 0]).max()) * eff_sx
+            max_dy = float(np.abs(elastic_grid[:, :, 1]).max()) * eff_sy
+        m_pad = max_dx if max_dx > max_dy else max_dy
+        extra_pad = int(math.ceil(m_pad * 1.25)) + 1
+
+    out_w = max(1, int(math.ceil(span_x)) + 2 + 2 * extra_pad)
+    out_h = max(1, int(math.ceil(span_y)) + 2 + 2 * extra_pad)
     shift_x = (out_w - span_x) / 2.0 - min_tx
     shift_y = (out_h - span_y) / 2.0 - min_ty
 
@@ -118,6 +431,70 @@ def _warp_glifo_alpha_u8(
     a11 = m11 * eff_sy
     tx = m00 * (0.5 * eff_sx - px) + m01 * (0.5 * eff_sy - py) + shift_x - 0.5
     ty = m10 * (0.5 * eff_sx - px) + m11 * (0.5 * eff_sy - py) + shift_y - 0.5
+
+    if elastic_grid is not None:
+        det = a00 * a11 - a01 * a10
+        if abs(det) >= 1e-8:
+            inv_det = 1.0 / det
+            i00 = a11 * inv_det
+            i01 = -a01 * inv_det
+            i10 = -a10 * inv_det
+            i11 = a00 * inv_det
+            grid_f32 = (
+                elastic_grid
+                if (elastic_grid.dtype == np.float32 and elastic_grid.flags["C_CONTIGUOUS"])
+                else np.ascontiguousarray(elastic_grid, dtype=np.float32)
+            )
+            downscale_fast = min(eff_sx, eff_sy) < 0.5
+            disp = cv2.resize(
+                grid_f32,
+                (out_w, out_h),
+                interpolation=cv2.INTER_LINEAR if downscale_fast else cv2.INTER_CUBIC,
+            )
+            if out_w <= _HOMOG_COORD_MAX and out_h <= _HOMOG_COORD_MAX:
+                b0 = -(i00 * tx + i01 * ty)
+                b1 = -(i10 * tx + i11 * ty)
+                if m_inv_buf is not None:
+                    m_inv = m_inv_buf
+                    m_inv[0, 0] = i00
+                    m_inv[0, 1] = i01
+                    m_inv[0, 2] = b0
+                    m_inv[1, 0] = i10
+                    m_inv[1, 1] = i11
+                    m_inv[1, 2] = b1
+                else:
+                    m_inv = np.array([[i00, i01, b0], [i10, i11, b1]], dtype=np.float32)
+                map_xy = cv2.transform(_obter_homog_grid_f32()[:out_h, :out_w], m_inv)
+                cv2.add(map_xy, disp, dst=map_xy)
+            else:
+                map_xy = disp
+                xd = np.arange(out_w, dtype=np.float32) - np.float32(tx)
+                yd = np.arange(out_h, dtype=np.float32) - np.float32(ty)
+                map_xy[:, :, 0] += (np.float32(i00) * xd)[None, :] + (np.float32(i01) * yd)[:, None]
+                map_xy[:, :, 1] += (np.float32(i10) * xd)[None, :] + (np.float32(i11) * yd)[:, None]
+            if downscale_fast:
+                warped = cv2.remap(
+                    alpha_orig_u8,
+                    map_xy,
+                    None,
+                    interpolation=cv2.INTER_LINEAR,
+                    borderMode=cv2.BORDER_CONSTANT,
+                    borderValue=0,
+                )
+                if lut_u8 is not None:
+                    warped = lut_u8[warped]
+            else:
+                src_u8 = lut_u8[alpha_orig_u8] if lut_u8 is not None else alpha_orig_u8
+                warped = cv2.remap(
+                    src_u8,
+                    map_xy,
+                    None,
+                    interpolation=cv2.INTER_CUBIC,
+                    borderMode=cv2.BORDER_CONSTANT,
+                    borderValue=0,
+                )
+            return warped, scaled_w, scaled_h, shift_x, shift_y
+
     m_fwd = np.array([[a00, a01, tx], [a10, a11, ty]], dtype=np.float32)
 
     if min(eff_sx, eff_sy) < 0.5:
@@ -190,6 +567,26 @@ class RenderItemContext:
     _contem_elemento_alto: Callable[..., Any]
     luts_pressao_np: dict[int, np.ndarray] = field(default_factory=dict)
     alpha_gain_lut_np: np.ndarray | None = None
+    historico_var_por_char: dict[str, deque[int]] = field(default_factory=dict)
+    ar1_dy: float = 0.0
+    stroke_width_px: float | None = None
+    usable_w: float | None = None
+    porosity_tile_u8: np.ndarray | None = None
+    char_optical_metrics: Any | None = None
+    _porosity_mult_cache: dict[int, np.ndarray] = field(default_factory=dict)
+    _elastic_np_rng: Any | None = None
+    _elastic_batch: np.ndarray | None = None
+    _elastic_batch_max: np.ndarray | None = None
+    _elastic_batch_idx: int = 0
+    _elastic_scratch: np.ndarray = field(
+        default_factory=lambda: np.empty((3, 3, 2), dtype=np.float32)
+    )
+    _m_inv_scratch: np.ndarray = field(
+        default_factory=lambda: np.empty((2, 3), dtype=np.float32)
+    )
+    _compose_kern_cache: dict[tuple[int, int, int, int, int], float] = field(
+        default_factory=dict
+    )
 
 
 def _lut_pressao(ctx: RenderItemContext, pressao: float) -> list[int]:
@@ -220,15 +617,81 @@ def _escolher_glifo(
     ctx: RenderItemContext, ch_sel: str
 ) -> tuple[dict[str, Any], Image.Image]:
     opcoes = ctx.cache[ch_sel]
-    if len(opcoes) > 1 and ch_sel in ctx.ultimo_var_por_char:
-        candidatos = [
-            i for i in range(len(opcoes)) if i != ctx.ultimo_var_por_char[ch_sel]
-        ]
-        idx_escolhido = ctx.rng.choice(candidatos)
+    n_vars = len(opcoes)
+    hist = ctx.historico_var_por_char.setdefault(ch_sel, deque(maxlen=3))
+    if not hist and ch_sel in ctx.ultimo_var_por_char:
+        hist.append(ctx.ultimo_var_por_char[ch_sel])
+    if n_vars <= 1:
+        idx_escolhido = 0
+    elif n_vars == 2:
+        if not hist:
+            idx_escolhido = ctx.rng.randrange(2)
+        elif len(hist) >= 2 and hist[-1] == hist[-2]:
+            idx_escolhido = 1 - hist[-1]
+        else:
+            p_switch = (
+                0.50
+                if (len(hist) >= 3 and hist[-1] != hist[-2] and hist[-2] != hist[-3])
+                else 0.65
+            )
+            idx_escolhido = (1 - hist[-1]) if ctx.rng.random() < p_switch else hist[-1]
     else:
-        idx_escolhido = ctx.rng.randrange(len(opcoes))
+        window = min(3, n_vars - 1)
+        recent = set(list(hist)[-window:])
+        candidatos = [i for i in range(n_vars) if i not in recent]
+        if not candidatos:
+            last_idx = ctx.ultimo_var_por_char.get(ch_sel)
+            candidatos = [i for i in range(n_vars) if i != last_idx] or list(range(n_vars))
+        idx_escolhido = ctx.rng.choice(candidatos)
     ctx.ultimo_var_por_char[ch_sel] = idx_escolhido
+    hist.append(idx_escolhido)
     return opcoes[idx_escolhido]
+
+
+def _proximo_dy_ar1(ctx: RenderItemContext, fator_variacao: float) -> float:
+    """Atualiza e retorna deriva vertical AR(1) suave ao longo da palavra."""
+    if not ctx.ritmo_humano:
+        ctx.ar1_dy = 0.0
+        return 0.0
+    f_eff = max(0.0, min(1.0, float(fator_variacao)))
+    scale_f = max(0.35, f_eff)
+    max_dy = max(1.6, 3.6 * ctx.dpi_scale) * scale_f
+    sigma = max(0.6, 1.35 * ctx.dpi_scale) * scale_f
+    ctx.ar1_dy = max(
+        -max_dy,
+        min(max_dy, 0.78 * ctx.ar1_dy + ctx.rng.uniform(-sigma, sigma)),
+    )
+    return ctx.ar1_dy
+
+
+def _reescalar_ops_proporcionalmente(
+    ops: list[tuple[Any, float, float]],
+    ratio: float,
+) -> list[tuple[Any, float, float]]:
+    """Redimensiona ops proporcionalmente em fallback extremo para caber na pagina."""
+    if ratio >= 0.999 or not ops:
+        return ops
+    ratio_f = max(0.10, float(ratio))
+    scaled_ops: list[tuple[Any, float, float]] = []
+    for im_op, rx, ry in ops:
+        new_w = max(1, int(round(im_op.width * ratio_f)))
+        new_h = max(1, int(round(im_op.height * ratio_f)))
+        if isinstance(im_op, _GlyphAlphaOp):
+            interp = cv2.INTER_AREA if ratio_f < 0.85 else cv2.INTER_LINEAR
+            new_alpha = cv2.resize(im_op.alpha, (new_w, new_h), interpolation=interp)
+            scaled_ops.append(
+                (
+                    _GlyphAlphaOp(new_alpha, im_op.rgb, scaled_w=im_op.scaled_w * ratio_f),
+                    rx * ratio_f,
+                    ry * ratio_f,
+                )
+            )
+        else:
+            resized = im_op.resize((new_w, new_h), resample=Image.Resampling.LANCZOS)
+            with contextlib.suppress(Exception):
+                im_op.close()
+            scaled_ops.append((resized, rx * ratio_f, ry * ratio_f))
+    return scaled_ops
 
 
 def _registrar_ausente(ctx: RenderItemContext, ch_missing: str) -> None:
@@ -276,9 +739,21 @@ def _preparar_glifo(
     )
     intensidade_glifo = ctx.micro_eff * max(0.0, fator_eff)
     usar_centro = alinhar_centro and item.get("alinhamento") != "centro"
+    attach_contour = item.get("alinhamento") != "centro"
+    contour_left: np.ndarray | None = None
+    contour_right: np.ndarray | None = None
+    if attach_contour:
+        c_l = getattr(alpha_orig, "_handwrite_contour_left", None)
+        c_r = getattr(alpha_orig, "_handwrite_contour_right", None)
+        if c_l is not None and c_r is not None:
+            contour_left, contour_right = c_l, c_r
+        else:
+            contour_left, contour_right = _obter_contorno_glifo(
+                item, alpha_orig, ctx.cell_height_px
+            )
 
     if intensidade_glifo <= 0.0:
-        angle = ctx.rng.uniform(-1.5, 1.5)
+        angle = ctx.rng.uniform(-1.5, 1.5) if ctx.ritmo_humano else 0.0
         alpha_warped_u8, scaled_w, scaled_h, shift_x, shift_y = _warp_glifo_alpha_u8(
             alpha_orig_u8,
             escala_tok,
@@ -289,13 +764,15 @@ def _preparar_glifo(
             lut_np,
             alinhar_centro=usar_centro,
         )
-        rot_op: Any = _GlyphAlphaOp(alpha_warped_u8, ch_rgb)
-        rot_h = rot_op.height
-        dy = (
-            ctx.rng.uniform(-1.0, 1.0)
-            if ctx.ritmo_humano
-            else ctx.rng.uniform(-1.5, 1.5)
+        rot_op: Any = _GlyphAlphaOp(
+            alpha_warped_u8,
+            ch_rgb,
+            contour_left=contour_left,
+            contour_right=contour_right,
+            scaled_w=float(scaled_w),
         )
+        rot_h = rot_op.height
+        dy = _proximo_dy_ar1(ctx, fator_eff) if ctx.ritmo_humano else 0.0
         rel_x = (scaled_w / 2.0) - shift_x
         rel_y = -shift_y + dy
     else:
@@ -303,6 +780,27 @@ def _preparar_glifo(
             ctx.rng.uniform(-0.8, 0.8) if alinhar_centro else ctx.rng.uniform(-1.5, 1.5)
         )
         if getattr(ctx._aplicar_micro_variacao_glifo, "_supports_u8_array", False):
+            mv_kwargs: dict[str, Any] = {
+                "alinhar_centro": usar_centro,
+                "base_angle": base_angle,
+                "return_array": True,
+            }
+            if getattr(
+                ctx._aplicar_micro_variacao_glifo, "_supports_porosity_tile", False
+            ):
+                if ctx.porosity_tile_u8 is None:
+                    ctx.porosity_tile_u8 = _gerar_tile_porosidade(ctx.rng)
+                mv_kwargs["porosity_tile"] = ctx.porosity_tile_u8
+                mv_kwargs["porosity_mult_cache"] = ctx._porosity_mult_cache
+                e_grid, e_max = _proxima_grade_elastica_ctx(
+                    ctx,
+                    int(alpha_orig_u8.shape[1]),
+                    int(alpha_orig_u8.shape[0]),
+                    intensidade_glifo,
+                )
+                mv_kwargs["elastic_grid"] = e_grid
+                mv_kwargs["elastic_max_disp"] = e_max
+                mv_kwargs["m_inv_buf"] = ctx._m_inv_scratch
             alpha_warped_u8, scaled_w, scaled_h, shift_x, shift_y = (
                 ctx._aplicar_micro_variacao_glifo(
                     alpha_orig_u8,
@@ -312,12 +810,16 @@ def _preparar_glifo(
                     intensidade_glifo,
                     ctx.rng,
                     lambda p: _lut_pressao_np(ctx, p),
-                    alinhar_centro=usar_centro,
-                    base_angle=base_angle,
-                    return_array=True,
+                    **mv_kwargs,
                 )
             )
-            rot_op = _GlyphAlphaOp(alpha_warped_u8, ch_rgb)
+            rot_op = _GlyphAlphaOp(
+                alpha_warped_u8,
+                ch_rgb,
+                contour_left=contour_left,
+                contour_right=contour_right,
+                scaled_w=float(scaled_w),
+            )
             rot_h = rot_op.height
         else:
             alpha_warped, scaled_w, scaled_h, shift_x, shift_y = (
@@ -337,7 +839,7 @@ def _preparar_glifo(
             rotacionado.putalpha(alpha_warped)
             rot_op = rotacionado
             rot_h = rotacionado.height
-        dy = ctx.rng.uniform(-1.0, 1.0)
+        dy = _proximo_dy_ar1(ctx, fator_eff) if ctx.ritmo_humano else 0.0
         rel_x = (scaled_w / 2.0) - shift_x
         rel_y = -shift_y + dy
 
@@ -417,7 +919,11 @@ def _preparar_sqrt(
         inner_min_y = min(inner_min_y, -ctx.cell_height_px * 0.45 * escala_eff)
         inner_max_y = max(inner_max_y, 0.10 * ctx.cell_height_px * escala_eff)
 
-    espessura_vinc = ctx._espessura_traco(escala_eff)
+    espessura_vinc = (
+        ctx._espessura_traco(escala_eff, stroke_width_px=ctx.stroke_width_px)
+        if ctx.stroke_width_px is not None
+        else ctx._espessura_traco(escala_eff)
+    )
     clearance_top = (
         max(5.0, ctx.cell_height_px * 0.05 * escala_eff)
         + espessura_vinc * 0.5
@@ -506,8 +1012,13 @@ def _preparar_sqrt(
             24,
             int(round(target_bottom_y - target_vinculum_y + espessura_vinc + 3.0)),
         )
+        sw_kwargs = (
+            {"stroke_width_px": ctx.stroke_width_px}
+            if ctx.stroke_width_px is not None
+            else {}
+        )
         rad_rot, tip_x, tip_y = ctx._criar_patch_radical_fallback(
-            rad_fb_w, rad_fb_h, tok.rgb, escala_eff, pressao=pressao_atual
+            rad_fb_w, rad_fb_h, tok.rgb, escala_eff, pressao=pressao_atual, **sw_kwargs
         )
         vinculum_y = target_vinculum_y
         rad_rel_y = vinculum_y - tip_y
@@ -520,6 +1031,11 @@ def _preparar_sqrt(
     vinc_x0 = tip_x - 1.0
     vinc_x1 = inner_x0 + max(inner_vis_w, ctx.fallback_w * 0.6 * fator_eff) + pad_right
     altura_expr = max(16.0, target_bottom_y - vinculum_y)
+    sw_vinc_kwargs = (
+        {"stroke_width_px": ctx.stroke_width_px}
+        if ctx.stroke_width_px is not None
+        else {}
+    )
     vinc_patch, v_ox, v_oy = ctx._criar_patch_vinculum_e_gancho(
         vinc_x1 - vinc_x0,
         altura_expr,
@@ -527,6 +1043,7 @@ def _preparar_sqrt(
         escala_eff,
         ctx.rng,
         pressao=pressao_atual,
+        **sw_vinc_kwargs,
     )
 
     sqrt_ops: list[tuple[Image.Image, float, float]] = []
@@ -807,8 +1324,13 @@ def _preparar_fraction(
     for im_op, rx, ry in num_ops:
         ops.append((im_op, num_start_x + rx, num_base_y + ry))
 
+    sw_bar_kwargs = (
+        {"stroke_width_px": ctx.stroke_width_px}
+        if ctx.stroke_width_px is not None
+        else {}
+    )
     bar_patch, bar_ox, bar_oy = ctx._criar_patch_barra_fracao(
-        frac_w, tok.rgb, escala_base, ctx.rng, pressao=pressao_state[0]
+        frac_w, tok.rgb, escala_base, ctx.rng, pressao=pressao_state[0], **sw_bar_kwargs
     )
     ops.append((bar_patch, bar_ox, bar_oy))
 
@@ -859,6 +1381,8 @@ def _preparar_structured(
     parent_hl_rgb: tuple[int, int, int] | None = None,
     parent_underline: bool = False,
     parent_strikethrough: bool = False,
+    *,
+    _allow_downscale: bool = True,
 ) -> tuple[list[tuple[Image.Image, float, float]], float, float, float, float, bool]:
     fator_rel = escala_base / ctx.escala
     space_base = ctx.space_w * fator_rel
@@ -873,10 +1397,28 @@ def _preparar_structured(
     is_cases = isinstance(tok, CasesToken)
     is_aligned = isinstance(tok, AlignedToken)
 
+    saved_state: tuple[Any, ...] | None = None
+    if is_matrix and _allow_downscale and ctx.usable_w is not None and ctx.usable_w > 0:
+        saved_state = (
+            ctx.rng.getstate(),
+            dict(ctx.ultimo_var_por_char),
+            {k: deque(v, maxlen=3) for k, v in ctx.historico_var_por_char.items()},
+            pressao_state[0],
+            ctx.ar1_dy,
+            (
+                ctx._elastic_np_rng.bit_generator.state
+                if ctx._elastic_np_rng is not None
+                else None
+            ),
+            ctx._elastic_batch,
+            ctx._elastic_batch_max,
+            ctx._elastic_batch_idx,
+        )
+
     escala_cell = (
-        max(0.10, escala_base * 0.90)
+        max(0.08, escala_base * 0.90)
         if is_matrix
-        else (max(0.10, escala_base * 0.94) if is_cases else escala_base)
+        else (max(0.08, escala_base * 0.94) if is_cases else escala_base)
     )
     fator_cell = escala_cell / ctx.escala
     fallback_cell = ctx.fallback_w * fator_cell
@@ -948,9 +1490,9 @@ def _preparar_structured(
         row_desc = [min_desc]
 
     row_gap = (
-        max(10.0, ctx.cell_height_px * 0.14 * escala_cell)
+        max(5.0 * ctx.dpi_scale, ctx.cell_height_px * 0.14 * escala_cell)
         if is_aligned
-        else max(12.0, ctx.cell_height_px * 0.16 * escala_cell)
+        else max(6.0 * ctx.dpi_scale, ctx.cell_height_px * 0.16 * escala_cell)
     )
     row_heights = [a + d for a, d in zip(row_asc, row_desc, strict=True)]
     total_h = sum(row_heights) + max(0, len(row_heights) - 1) * row_gap
@@ -967,8 +1509,8 @@ def _preparar_structured(
     col_x: list[float] = []
     x_cur = 0.0
     if is_aligned:
-        pair_gap = max(4.0, space_base * 0.35)
-        group_gap = max(24.0, fallback_base * 1.45)
+        pair_gap = max(3.0 * ctx.dpi_scale, space_base * 0.35)
+        group_gap = max(12.0 * ctx.dpi_scale, fallback_base * 1.45)
         for c_idx, cw in enumerate(col_widths):
             col_x.append(x_cur)
             x_cur += cw + (pair_gap if (c_idx % 2 == 0) else group_gap)
@@ -982,22 +1524,27 @@ def _preparar_structured(
             ),
         )
     elif is_cases:
-        col_gap = max(24.0, fallback_cell * 1.45)
+        col_gap = max(12.0 * ctx.dpi_scale, fallback_cell * 1.45)
         for cw in col_widths:
             col_x.append(x_cur)
             x_cur += cw + col_gap
         body_w = max(0.0, x_cur - (col_gap if num_cols > 0 else 0.0))
     else:
-        col_gap = max(16.0, fallback_cell * 0.95)
+        col_gap = max(6.0 * ctx.dpi_scale, fallback_cell * 0.92)
         for cw in col_widths:
             col_x.append(x_cur)
             x_cur += cw + col_gap
         body_w = max(0.0, x_cur - (col_gap if num_cols > 0 else 0.0))
 
     ops_lvl3: list[tuple[Image.Image, float, float]] = []
-    delim_h = total_h + max(10.0, 14.0 * escala_base)
-    gap_delim = max(6.0, 10.0 * escala_base)
+    delim_h = total_h + max(6.0 * ctx.dpi_scale, 14.0 * escala_base)
+    gap_delim = max(3.5 * ctx.dpi_scale, 10.0 * escala_base)
     cursor_x = 0.0
+    sw_kwargs = (
+        {"stroke_width_px": ctx.stroke_width_px}
+        if ctx.stroke_width_px is not None
+        else {}
+    )
 
     if is_matrix and tok.delimitador_esq is not None:
         d_patch, d_ox, d_oy, d_w = ctx._criar_patch_delimitador_alto(
@@ -1008,6 +1555,7 @@ def _preparar_structured(
             ctx.rng,
             ritmo_humano=ctx.ritmo_humano,
             pressao=pressao_state[0],
+            **sw_kwargs,
         )
         ops_lvl3.append((d_patch, cursor_x + d_ox, center_y + d_oy))
         cursor_x += d_w + gap_delim
@@ -1020,9 +1568,10 @@ def _preparar_structured(
             ctx.rng,
             ritmo_humano=ctx.ritmo_humano,
             pressao=pressao_state[0],
+            **sw_kwargs,
         )
         ops_lvl3.append((d_patch, cursor_x + d_ox, center_y + d_oy))
-        cursor_x += d_w + max(8.0, 12.0 * escala_base)
+        cursor_x += d_w + max(5.0 * ctx.dpi_scale, 12.0 * escala_base)
 
     body_x0 = cursor_x
     for r_idx, p_row in enumerate(prepared_rows):
@@ -1054,12 +1603,61 @@ def _preparar_structured(
             ctx.rng,
             ritmo_humano=ctx.ritmo_humano,
             pressao=pressao_state[0],
+            **sw_kwargs,
         )
         ops_lvl3.append((d_patch, cursor_x + d_ox, center_y + d_oy))
         cursor_x += d_w
 
     vis_w, min_y, max_y = _medir_bounds_ops(ops_lvl3, cursor_x)
     adv = max(cursor_x, vis_w) + tracking_base
+
+    if is_matrix and _allow_downscale and ctx.usable_w is not None and ctx.usable_w > 0:
+        max_allowed_w = max(40.0, float(ctx.usable_w) * 0.95)
+        total_w = max(cursor_x, vis_w)
+        if total_w > max_allowed_w and saved_state is not None:
+            for im_op, _, _ in ops_lvl3:
+                with contextlib.suppress(Exception):
+                    im_op.close()
+            s_rng, s_ult, s_hist, s_press, s_ar1, s_el_state, s_el_batch, s_el_max, s_el_idx = saved_state
+            ctx.rng.setstate(s_rng)
+            ctx.ultimo_var_por_char.clear()
+            ctx.ultimo_var_por_char.update(s_ult)
+            ctx.historico_var_por_char.clear()
+            ctx.historico_var_por_char.update(s_hist)
+            pressao_state[0] = s_press
+            ctx.ar1_dy = s_ar1
+            if s_el_state is None:
+                ctx._elastic_np_rng = None
+            elif ctx._elastic_np_rng is not None:
+                ctx._elastic_np_rng.bit_generator.state = s_el_state
+            ctx._elastic_batch = s_el_batch
+            ctx._elastic_batch_max = s_el_max
+            ctx._elastic_batch_idx = s_el_idx
+            ratio = max(0.18, min(0.96, (max_allowed_w / total_w) * 0.97))
+            res_ops, res_adv, res_vis_w, res_min_y, res_max_y, res_alto = (
+                _preparar_structured(
+                    ctx,
+                    tok,
+                    max(0.08, escala_base * ratio),
+                    eh_bloco_ctx,
+                    pressao_state,
+                    prev_alto=prev_alto,
+                    fator_variacao=fator_variacao,
+                    parent_hl_rgb=parent_hl_rgb,
+                    parent_underline=parent_underline,
+                    parent_strikethrough=parent_strikethrough,
+                    _allow_downscale=False,
+                )
+            )
+            if res_vis_w > max_allowed_w:
+                final_ratio = (max_allowed_w / res_vis_w) * 0.98
+                res_ops = _reescalar_ops_proporcionalmente(res_ops, final_ratio)
+                res_vis_w, res_min_y, res_max_y = _medir_bounds_ops(
+                    res_ops, res_vis_w * final_ratio
+                )
+                res_adv = res_vis_w + tracking_base * final_ratio
+            return res_ops, res_adv, res_vis_w, res_min_y, res_max_y, res_alto
+
     return ops_lvl3, adv, vis_w, min_y, max_y, True
 
 
@@ -1116,6 +1714,11 @@ def _preparar_boxed(
         max_iy = inner_max_y
     cont_w = max(8.0, max_ix - min_ix)
     cont_h = max(12.0, max_iy - min_iy)
+    sw_box_kwargs = (
+        {"stroke_width_px": ctx.stroke_width_px}
+        if ctx.stroke_width_px is not None
+        else {}
+    )
     box_patch, box_ox, box_oy, pad_x, pad_y, box_w, _box_h = (
         ctx._criar_patch_caixa_boxed(
             cont_w,
@@ -1125,6 +1728,7 @@ def _preparar_boxed(
             ctx.rng,
             ritmo_humano=ctx.ritmo_humano,
             pressao=pressao_state[0],
+            **sw_box_kwargs,
         )
     )
     box_ops: list[tuple[Image.Image, float, float]] = []
@@ -1161,10 +1765,12 @@ def _preparar_render_token(
     tracking_tok = tracking_base * (0.65 if is_script else tok.escala_mult)
 
     if tok.char == "\t":
+        ctx.ar1_dy = 0.0
         adv_tab = ctx.recuo_tab_px * fator_rel
         return [], adv_tab, adv_tab, 0.0, 0.0, False
 
     if tok.char == " ":
+        ctx.ar1_dy *= 0.25
         if ctx.ritmo_humano:
             pressao_state[0] = ctx.rng.uniform(0.88, 1.0)
         space_tok = space_base * mult
@@ -1260,6 +1866,9 @@ def _preparar_itens(
     max_ink_x = 0.0
     tem_ink = False
     prev_alto = False
+    prev_tok: RenderItem | None = None
+    prev_ops: list[tuple[Any, float, float]] = []
+    tracking_line = ctx.base_tracking * (escala_base / ctx.escala)
 
     for tok in tokens_seq:
         i_ops, adv, _, _, _, eh_alto = _preparar_item(
@@ -1274,9 +1883,52 @@ def _preparar_itens(
             parent_underline=parent_underline,
             parent_strikethrough=parent_strikethrough,
         )
+        if (
+            not eh_bloco_ctx
+            and prev_tok is not None
+            and type(prev_tok) is RenderToken
+            and type(tok) is RenderToken
+            and prev_tok.modo == "normal"
+            and tok.modo == "normal"
+            and not prev_tok.alinhar_centro
+            and not tok.alinhar_centro
+            and prev_tok.escala_mult == 1.0
+            and tok.escala_mult == 1.0
+            and prev_tok.char not in (" ", "\t")
+            and tok.char not in (" ", "\t")
+            and prev_ops
+            and i_ops
+        ):
+            p0 = prev_ops[0][0]
+            c0 = i_ops[0][0]
+            r_prev = getattr(p0, "contour_right", None)
+            l_curr = getattr(c0, "contour_left", None)
+            if r_prev is not None and l_curr is not None:
+                w_prev = float(getattr(p0, "scaled_w", 0.0) or p0.width)
+                w_curr = float(getattr(c0, "scaled_w", 0.0) or c0.width)
+                kern = _calcular_kerning_contorno(
+                    r_prev,
+                    l_curr,
+                    w_prev,
+                    w_curr,
+                    ctx.cell_height_px * escala_base,
+                    tracking_line,
+                )
+                if kern < 0.0:
+                    old_tok, old_cx, old_adv, old_ops = sub_meta[-1]
+                    new_adv = max(1.0, old_adv + kern)
+                    delta = new_adv - old_adv
+                    sub_meta[-1] = (old_tok, old_cx, new_adv, old_ops)
+                    cursor = max(old_cx + new_adv, cursor + delta)
         sub_meta.append((tok, cursor, adv, i_ops))
+        cursor += adv
+        prev_alto = eh_alto
+        prev_tok = tok
+        prev_ops = i_ops
+
+    for _, cx_op, _, i_ops in sub_meta:
         for im_op, rx, ry in i_ops:
-            px_x = cursor + rx
+            px_x = cx_op + rx
             ops.append((im_op, px_x, ry))
             if not tem_ink:
                 min_y = ry
@@ -1286,8 +1938,6 @@ def _preparar_itens(
                 min_y = min(min_y, ry)
                 max_y = max(max_y, ry + im_op.height)
             max_ink_x = max(max_ink_x, px_x + im_op.width)
-        cursor += adv
-        prev_alto = eh_alto
 
     visual_w = max_ink_x if tem_ink else cursor
 
@@ -1349,6 +1999,11 @@ def _preparar_itens(
             ul_offset_y = base_y_deco + max(
                 4.0 * ctx.dpi_scale, ctx.cell_height_px * 0.09 * escala_base
             )
+            sw_deco_kwargs = (
+                {"stroke_width_px": ctx.stroke_width_px}
+                if ctx.stroke_width_px is not None
+                else {}
+            )
             for u_rgb, ux0, ux1, _, u_max_y in ul_runs_sub:
                 if ux1 <= ux0:
                     continue
@@ -1359,10 +2014,16 @@ def _preparar_itens(
                     escala_base,
                     ctx.rng,
                     ritmo_humano=ctx.ritmo_humano,
+                    **sw_deco_kwargs,
                 )
                 fg_ops_sub.append((u_patch, ux0 + u_ox, u_y + u_oy))
 
         if not parent_strikethrough:
+            sw_st_kwargs = (
+                {"stroke_width_px": ctx.stroke_width_px}
+                if ctx.stroke_width_px is not None
+                else {}
+            )
             st_runs_sub = ctx._render_decorations_runs(
                 sub_meta,
                 lambda t: bool(getattr(t, "strikethrough", False)),
@@ -1419,6 +2080,7 @@ def _preparar_itens(
                     escala_base,
                     ctx.rng,
                     ritmo_humano=ctx.ritmo_humano,
+                    **sw_st_kwargs,
                 )
                 fg_ops_sub.append((s_patch, sx0 + s_ox, st_offset_y + s_oy))
 

@@ -139,6 +139,7 @@ export function createPdfRegionsEditor({
     toggleOverlayBtn,
     overlayEl,
     exportBtn,
+    exportSpritesBtn,
     thumbsRailEl,
     adjPanelEl,
     rotCcwBtn,
@@ -1679,6 +1680,60 @@ export function createPdfRegionsEditor({
       if (exportBtn) exportBtn.disabled = false;
     }
   }
+
+  async function exportRegionSprites() {
+    const a = api();
+    if (!a || !docInfo) {
+      showToast(t("toast.pdfRegionsNeedDoc"), "warning");
+      return;
+    }
+    if (!regions.some((reg) => String(reg.text || "").trim())) {
+      showToast(t("comics.regionSpritesEmptyToast"), "warning");
+      return;
+    }
+    if (exportSpritesBtn) exportSpritesBtn.disabled = true;
+    try {
+      const pick = await a.pick_export_folder();
+      if (!pick?.ok) {
+        showToast(pick?.error || t("common.error"), "error");
+        return;
+      }
+      if (pick.cancelled || !pick.path) return;
+      const settings = getRenderSettings?.() || {};
+      const payload = {
+        ...settings,
+        mode: "pdf_regions",
+        regions,
+        page_adjustments: pageAdjustments,
+        pdf_document: docInfo,
+      };
+      const res = await a.export_region_sprites(payload, pick.path);
+      if (!res?.ok) {
+        if (!res?.cancelled) {
+          showToast(res?.error || t("common.error"), "error");
+        }
+        return;
+      }
+      if (!res.count) {
+        showToast(t("comics.regionSpritesEmptyToast"), "warning");
+        return;
+      }
+      showToast(
+        t("comics.regionSpritesExportedToast", {
+          count: res.count,
+          manifest: "manifest.json",
+        }),
+        "success"
+      );
+      if (res.folder) await a.open_in_os(res.folder);
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    } finally {
+      if (exportSpritesBtn) exportSpritesBtn.disabled = false;
+    }
+  }
+
+  exportSpritesBtn?.addEventListener("click", exportRegionSprites);
 
   // Formatting toolbar forwarding to selected region's textarea
   function recordTextareaSelection() {

@@ -1061,6 +1061,7 @@ def iter_renderizar_paginas(
     paper_style: str | None = None,
     fold_mode: str = "none",
     finish_mode: str | None = None,
+    transparent_ink: bool = False,
 ) -> Iterator[Image.Image]:
     """Gera uma pagina PIL por vez em streaming (RAM constante no modo continuo)."""
     _validar_params_render(
@@ -1107,6 +1108,7 @@ def iter_renderizar_paginas(
         paper_style=paper_style,
         fold_mode=fold_mode,
         finish_mode=finish_mode,
+        transparent_ink=transparent_ink,
     )
 
 
@@ -1144,6 +1146,7 @@ def renderizar_paginas(
     paper_style: str | None = None,
     fold_mode: str = "none",
     finish_mode: str | None = None,
+    transparent_ink: bool = False,
 ) -> tuple[list[Image.Image], list[str]]:
     """Renderiza texto em memoria para uma lista de paginas PIL RGBA."""
     return _renderizar_paginas_core(
@@ -1179,6 +1182,7 @@ def renderizar_paginas(
         paper_style=paper_style,
         fold_mode=fold_mode,
         finish_mode=finish_mode,
+        transparent_ink=transparent_ink,
     )
 
 
@@ -1239,6 +1243,7 @@ def _iter_renderizar_paginas_core(
     paper_style: str | None = None,
     fold_mode: str = "none",
     finish_mode: str | None = None,
+    transparent_ink: bool = False,
 ) -> Iterator[Image.Image]:
     """Nucleo em streaming compartilhado entre modo continuo e caixas de regiao."""
     escala, espacamento, pauta_mm, seed, max_paginas, micro_variacao_norm, default_rgb = (
@@ -1316,6 +1321,7 @@ def _iter_renderizar_paginas_core(
             paper_style=paper_style,
             fold_mode=fold_mode,
             finish_mode=finish_mode,
+            transparent_ink=transparent_ink,
         )
     finally:
         for pg in recursos["paginas"]:
@@ -1382,6 +1388,7 @@ def _renderizar_paginas_core(
     paper_style: str | None = None,
     fold_mode: str = "none",
     finish_mode: str | None = None,
+    transparent_ink: bool = False,
 ) -> tuple[list[Image.Image], list[str]]:
     """Nucleo de renderizacao compartilhado entre modo continuo e caixas de regiao."""
     ausentes_out: list[str] = []
@@ -1430,6 +1437,7 @@ def _renderizar_paginas_core(
         paper_style=paper_style,
         fold_mode=fold_mode,
         finish_mode=finish_mode,
+        transparent_ink=transparent_ink,
     )
     try:
         for pg in page_iter:
@@ -1730,25 +1738,33 @@ def _iter_renderizar_paginas_core_impl(
     paper_style: str | None = None,
     fold_mode: str = "none",
     finish_mode: str | None = None,
+    transparent_ink: bool = False,
 ) -> Iterator[Image.Image]:
 
     box_mode = _box_size is not None
     finish_eff = resolver_finish_mode(finish_mode, modo_escaneado)
     pen_eff = normalizar_pen_instrument(pen_instrument)
-    fold_eff = normalizar_fold_mode(fold_mode)
+    fold_eff = "none" if transparent_ink else normalizar_fold_mode(fold_mode)
     paper_style_eff = (
         normalizar_paper_style(paper_style, pauta=pauta)
         if (paper_style is not None and str(paper_style).strip())
         else None
     )
+    if transparent_ink:
+        paper_style_eff = None
     pauta_eff = (
         (paper_style_eff == "ruled")
         if paper_style_eff in ("ruled", "blank")
         else pauta
     )
+    if transparent_ink:
+        pauta_eff = False
     separate_ink_layer = (not box_mode) and (pen_eff != "ballpoint")
     blend_transparent = bool(
-        finish_eff != "clean" or separate_ink_layer or _transparent_canvas
+        finish_eff != "clean"
+        or separate_ink_layer
+        or _transparent_canvas
+        or transparent_ink
     )
     effective_dpi = DOCUMENT_EXPORT_DPI if box_mode else int(render_dpi)
     dpi_ratio = (
@@ -1850,7 +1866,7 @@ def _iter_renderizar_paginas_core_impl(
                 24.0 * dpi_ratio, cell_height_px * 0.92 * ESCALA_PAUTA_REF * dpi_ratio
             )
 
-        if fundo_personalizado is not None:
+        if fundo_personalizado is not None and not transparent_ink:
             fundo_path = Path(fundo_personalizado)
             if target_mm is not None:
                 fundo_base_img, baselines_custom, x_esq, x_dir = (
@@ -2270,7 +2286,10 @@ def _iter_renderizar_paginas_core_impl(
     ) -> Image.Image:
         # Caminho rapido intacto para defaults (clean, ballpoint, none) e box_mode.
         if box_mode or (
-            finish_eff == "clean" and pen_eff == "ballpoint" and fold_eff == "none"
+            not transparent_ink
+            and finish_eff == "clean"
+            and pen_eff == "ballpoint"
+            and fold_eff == "none"
         ):
             if isinstance(raw_page, _PageBuffer):
                 img = raw_page.to_pil()
@@ -2296,6 +2315,29 @@ def _iter_renderizar_paginas_core_impl(
                 ink_input = aplicar_instrumento_tinta(
                     raw_ink, pen_eff, inst_rng, dpi=effective_dpi
                 )
+
+            if transparent_ink:
+                if ink_input is None:
+                    raw_ink = (
+                        raw_page.rgba
+                        if isinstance(raw_page, _PageBuffer)
+                        else np.asarray(raw_page, dtype=np.uint8)
+                    )
+                    ink_input = np.array(raw_ink, dtype=np.uint8, copy=True)
+                ink_img = Image.fromarray(ink_input, mode="RGBA")
+                if finish_eff == "flat_scanner" or modo_escaneado:
+                    scan_rng = (
+                        random.Random(_derivar_subseed(seed, "scan_ink", page_idx))
+                        if seed is not None
+                        else rng
+                    )
+                    try:
+                        return _finalizar_tinta_escaneada(
+                            ink_img, scan_rng, dpi=effective_dpi
+                        )
+                    finally:
+                        ink_img.close()
+                return ink_img
 
             if finish_eff == "clean":
                 if pen_eff == "ballpoint":
@@ -2668,6 +2710,7 @@ def renderizar_texto(
     paper_style: str | None = None,
     fold_mode: str = "none",
     finish_mode: str | None = None,
+    transparent_ink: bool = False,
 ) -> dict[str, Any]:
     """Renderiza arquivo .txt UTF-8 (ou segmentos coloridos) em streaming para PDF e PNGs opcionais."""
     quality_cfg = normalizar_qualidade_exportacao(export_quality=export_quality)
@@ -2722,6 +2765,7 @@ def renderizar_texto(
         paper_style=paper_style,
         fold_mode=fold_mode,
         finish_mode=finish_mode,
+        transparent_ink=transparent_ink,
     )
     cancelled = False
     try:
@@ -2745,9 +2789,27 @@ def renderizar_texto(
                     pg_w_pt = pw * 72.0 / 300.0
                     pg_h_pt = ph * 72.0 / 300.0
 
-                rgb_img = (
-                    pagina_img if pagina_img.mode == "RGB" else pagina_img.convert("RGB")
-                )
+                if transparent_ink:
+                    white = Image.new("RGBA", pagina_img.size, (255, 255, 255, 255))
+                    rgba_img = (
+                        pagina_img
+                        if pagina_img.mode == "RGBA"
+                        else pagina_img.convert("RGBA")
+                    )
+                    owns_rgba = rgba_img is not pagina_img
+                    try:
+                        white.alpha_composite(rgba_img)
+                        rgb_img = white.convert("RGB")
+                    finally:
+                        if owns_rgba:
+                            rgba_img.close()
+                        white.close()
+                else:
+                    rgb_img = (
+                        pagina_img
+                        if pagina_img.mode == "RGB"
+                        else pagina_img.convert("RGB")
+                    )
                 if salvar_pngs:
                     if single_png_direct is not None and page_idx == 0:
                         png_path = single_png_direct
@@ -2757,7 +2819,17 @@ def renderizar_texto(
                             png_outs[0].replace(indexed_first)
                             png_outs[0] = indexed_first
                         png_path = png_for_idx(page_idx)
-                    rgb_img.save(png_path, format="PNG", dpi=(300, 300))
+                    if transparent_ink:
+                        tmp_png = png_path.with_name(f"{png_path.name}.tmp")
+                        try:
+                            pagina_img.save(str(tmp_png), format="PNG", dpi=(300, 300))
+                            os.replace(tmp_png, png_path)
+                        except Exception:
+                            with contextlib.suppress(OSError):
+                                tmp_png.unlink()
+                            raise
+                    else:
+                        rgb_img.save(png_path, format="PNG", dpi=(300, 300))
                     png_outs.append(png_path)
 
                 if downscale_web:

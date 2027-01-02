@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import threading
 
 from handwrite.bridge import (
     Any,
@@ -1061,7 +1062,23 @@ class BridgePdfRegionsMixin:
             or payload.get("cor")
             or _bridge.DEFAULT_PROJECT_STATE["cor_padrao"]
         ).strip()
-        regioes = _bridge.normalizar_regioes(payload.get("regions"))
+        raw_regions = payload.get("regions")
+        regioes = _bridge.normalizar_regioes(raw_regions)
+        for idx, region in enumerate(regioes):
+            raw_region = (
+                raw_regions[idx]
+                if isinstance(raw_regions, (list, tuple)) and idx < len(raw_regions)
+                else None
+            )
+            raw_instrument = (
+                raw_region.get("pen_instrument")
+                if isinstance(raw_region, dict)
+                else None
+            )
+            if raw_instrument is not None and str(raw_instrument).strip():
+                region["pen_instrument"] = (
+                    _bridge.normalizar_pen_instrument_estado(raw_instrument)
+                )
 
         raw_doc = payload.get("pdf_document")
         explicit_path: str | None = None
@@ -1655,7 +1672,9 @@ class BridgePdfRegionsMixin:
             return _err(exc, {"path": None})
 
     def _renderizar_paginas_para_exportacao_imagem(
-        self, payload: dict[str, Any]
+        self,
+        payload: dict[str, Any],
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Renderiza todas as paginas em memoria (RGB) para exportacao PNG/CBZ."""
         is_regions = isinstance(payload, dict) and payload.get("mode") == "pdf_regions"
@@ -1666,7 +1685,10 @@ class BridgePdfRegionsMixin:
             )
             with contextlib.ExitStack() as stack:
                 op_cancel = stack.enter_context(
-                    self._track_operation(protected_paths=[params["documento"]])
+                    self._track_operation(
+                        cancel_event=cancel_event,
+                        protected_paths=[params["documento"]],
+                    )
                 )
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", UserWarning)
@@ -1676,6 +1698,7 @@ class BridgePdfRegionsMixin:
                         page_index=None,
                         saida_pdf=None,
                         retornar_paginas=True,
+                        transparent_ink=bool(payload.get("transparent_ink", False)),
                         cancel_event=op_cancel,
                     )
             return {
@@ -1740,35 +1763,62 @@ class BridgePdfRegionsMixin:
             is_regions = isinstance(payload, dict) and payload.get("mode") == "pdf_regions"
             overflow_ids: list[str] = []
             ausentes: list[str] = []
+            transparent_ink = bool(payload.get("transparent_ink", False))
 
             if is_regions:
-                rendered = self._renderizar_paginas_para_exportacao_imagem(payload)
-                paginas = rendered["pages"]
-                if rendered.get("cancelled"):
-                    return {
-                        "ok": False,
-                        "cancelled": True,
-                        "error": None,
-                        "dir": None,
-                        "files": [],
-                        "num_pages": 0,
-                        "overflow_ids": [],
-                        "ausentes": [],
-                    }
-                overflow_ids = list(rendered["overflow_ids"])
-                ausentes = list(rendered["ausentes"])
-                for idx, pg in enumerate(paginas, start=1):
-                    final_file = dest_dir / f"pagina_{idx:03d}.png"
-                    tmp_file = dest_dir / f"pagina_{idx:03d}.png.tmp"
-                    created_tmps.append(tmp_file)
-                    rgb = pg if pg.mode == "RGB" else pg.convert("RGB")
-                    owns_rgb = rgb is not pg
-                    try:
-                        rgb.save(str(tmp_file), format="PNG")
-                    finally:
-                        if owns_rgb:
-                            rgb.close()
-                    staged_pairs.append((tmp_file, final_file))
+                with self._track_operation() as op_cancel:
+                    rendered = self._renderizar_paginas_para_exportacao_imagem(
+                        payload, cancel_event=op_cancel
+                    )
+                    paginas = rendered["pages"]
+                    if rendered.get("cancelled") or op_cancel.is_set():
+                        for tmp_file in created_tmps:
+                            with contextlib.suppress(OSError):
+                                tmp_file.unlink()
+                        return {
+                            "ok": False,
+                            "cancelled": True,
+                            "error": None,
+                            "dir": None,
+                            "files": [],
+                            "num_pages": 0,
+                            "overflow_ids": [],
+                            "ausentes": [],
+                        }
+                    overflow_ids = list(rendered["overflow_ids"])
+                    ausentes = list(rendered["ausentes"])
+                    for idx, pg in enumerate(paginas, start=1):
+                        if op_cancel.is_set():
+                            for tmp_file in created_tmps:
+                                with contextlib.suppress(OSError):
+                                    tmp_file.unlink()
+                            return {
+                                "ok": False,
+                                "cancelled": True,
+                                "error": None,
+                                "dir": None,
+                                "files": [],
+                                "num_pages": 0,
+                                "overflow_ids": [],
+                                "ausentes": [],
+                            }
+                        final_file = dest_dir / f"pagina_{idx:03d}.png"
+                        tmp_file = dest_dir / f"pagina_{idx:03d}.png.tmp"
+                        created_tmps.append(tmp_file)
+                        image_to_save = pg
+                        owns_image = False
+                        if transparent_ink and pg.mode != "RGBA":
+                            image_to_save = pg.convert("RGBA")
+                            owns_image = True
+                        elif not transparent_ink and pg.mode != "RGB":
+                            image_to_save = pg.convert("RGB")
+                            owns_image = True
+                        try:
+                            image_to_save.save(str(tmp_file), format="PNG")
+                        finally:
+                            if owns_image:
+                                image_to_save.close()
+                        staged_pairs.append((tmp_file, final_file))
             else:
                 params = self._parse_render_payload(payload)
                 params.pop("export_quality", None)
@@ -1794,19 +1844,25 @@ class BridgePdfRegionsMixin:
                                 final_file = dest_dir / f"pagina_{idx:03d}.png"
                                 tmp_file = dest_dir / f"pagina_{idx:03d}.png.tmp"
                                 created_tmps.append(tmp_file)
-                                rgb: Any | None = None
                                 try:
-                                    rgb = pg if pg.mode == "RGB" else pg.convert("RGB")
-                                    rgb.save(str(tmp_file), format="PNG")
+                                    image_to_save = pg
+                                    owns_image = False
+                                    desired_mode = "RGBA" if transparent_ink else "RGB"
+                                    if pg.mode != desired_mode:
+                                        image_to_save = pg.convert(desired_mode)
+                                        owns_image = True
+                                    image_to_save.save(str(tmp_file), format="PNG")
                                 finally:
-                                    if rgb is not None and rgb is not pg:
+                                    if owns_image:
                                         with contextlib.suppress(Exception):
-                                            rgb.close()
+                                            image_to_save.close()
                                     with contextlib.suppress(Exception):
                                         pg.close()
                                 staged_pairs.append((tmp_file, final_file))
                         finally:
                             page_iter.close()
+                    if op_cancel.is_set():
+                        info_out["cancelled"] = True
                 if info_out.get("cancelled"):
                     for tmp_file in created_tmps:
                         with contextlib.suppress(OSError):
@@ -1827,6 +1883,20 @@ class BridgePdfRegionsMixin:
                 raise ValueError("Nenhuma pagina disponivel para exportacao.")
 
             files: list[str] = []
+            if is_regions and op_cancel.is_set():
+                for tmp_file in created_tmps:
+                    with contextlib.suppress(OSError):
+                        tmp_file.unlink()
+                return {
+                    "ok": False,
+                    "cancelled": True,
+                    "error": None,
+                    "dir": None,
+                    "files": [],
+                    "num_pages": 0,
+                    "overflow_ids": [],
+                    "ausentes": [],
+                }
             for tmp_file, final_file in staged_pairs:
                 os.replace(tmp_file, final_file)
                 files.append(str(final_file))
@@ -1862,6 +1932,160 @@ class BridgePdfRegionsMixin:
                     pg.close()
                 except Exception:
                     pass
+
+    def export_region_sprites(
+        self,
+        payload: dict[str, Any],
+        output_dir: str | None = None,
+    ) -> dict[str, Any]:
+        """Exporta as regioes preenchidas como PNGs RGBA e manifesto atomicos."""
+        rendered_sprites: list[dict[str, Any]] = []
+        created_tmps: list[Path] = []
+        staged_pairs: list[tuple[Path, Path]] = []
+        try:
+            destino_str = output_dir or (
+                payload.get("output_dir") if isinstance(payload, dict) else None
+            )
+            if not destino_str:
+                if self._get_active_window() is not None:
+                    pick = self.pick_export_folder()
+                    if not pick.get("ok"):
+                        return _err(
+                            pick.get("error") or "Falha ao abrir dialogo.",
+                            {"folder": None, "sprites": [], "manifest": None, "count": 0},
+                        )
+                    if pick.get("cancelled") or not pick.get("path"):
+                        return {
+                            "ok": False,
+                            "cancelled": True,
+                            "error": None,
+                            "folder": None,
+                            "sprites": [],
+                            "manifest": None,
+                            "count": 0,
+                            "skipped_empty": 0,
+                        }
+                    destino_str = str(pick["path"])
+                else:
+                    raise ValueError("Informe output_dir para exportar sprites.")
+
+            dest_dir = Path(reject_unc_path(destino_str, "Pasta de sprites"))
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            params = self._parse_pdf_regions_render_payload(payload)
+            params.pop("export_quality", None)
+            params.pop("scan_effect_scope", None)
+            dpi = payload.get("dpi", _bridge.DOCUMENT_EXPORT_DPI)
+            pad_px = payload.get("pad_px", 4)
+            with self._track_operation(
+                protected_paths=[params["documento"]]
+            ) as op_cancel:
+                rendered = _bridge._resolve_lazy_export(
+                    "renderizar_sprites_pdf_regioes"
+                )(
+                    **params,
+                    dpi=dpi,
+                    pad_px=pad_px,
+                    filename=Path(params["documento"]).name,
+                    cancel_event=op_cancel,
+                )
+                rendered_sprites = list(rendered["sprites"])
+                if rendered.get("cancelled") or op_cancel.is_set():
+                    return {
+                        "ok": False,
+                        "cancelled": True,
+                        "error": None,
+                        "folder": None,
+                        "sprites": [],
+                        "manifest": None,
+                        "count": 0,
+                        "skipped_empty": int(rendered.get("skipped_empty", 0)),
+                    }
+
+                manifest_sprites: list[dict[str, Any]] = []
+                for sprite in rendered_sprites:
+                    if op_cancel.is_set():
+                        raise InterruptedError("Exportacao de sprites cancelada.")
+                    filename = str(sprite["filename"])
+                    final_file = dest_dir / filename
+                    tmp_file = dest_dir / f"{filename}.tmp"
+                    created_tmps.append(tmp_file)
+                    sprite["image"].save(str(tmp_file), format="PNG")
+                    staged_pairs.append((tmp_file, final_file))
+                    manifest_sprites.append(
+                        {
+                            key: value
+                            for key, value in sprite.items()
+                            if key != "image"
+                        }
+                    )
+
+                source_pdf = rendered.get("source_pdf") or Path(
+                    params["documento"]
+                ).name
+                manifest_data = {
+                    "version": 1,
+                    "dpi": dpi,
+                    "source_pdf": Path(str(source_pdf)).name,
+                    "total_sprites": len(manifest_sprites),
+                    "skipped_empty": int(rendered["skipped_empty"]),
+                    "sprites": manifest_sprites,
+                }
+                manifest_path = dest_dir / "manifest.json"
+                manifest_tmp = dest_dir / "manifest.json.tmp"
+                created_tmps.append(manifest_tmp)
+                manifest_tmp.write_text(
+                    json.dumps(manifest_data, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                staged_pairs.append((manifest_tmp, manifest_path))
+                if op_cancel.is_set():
+                    raise InterruptedError("Exportacao de sprites cancelada.")
+                for tmp_file, final_file in staged_pairs:
+                    os.replace(tmp_file, final_file)
+
+            with self._state_lock:
+                self._session_output_dirs.add(dest_dir.resolve())
+            return _ok(
+                {
+                    "folder": str(dest_dir),
+                    "sprites": manifest_sprites,
+                    "manifest": str(manifest_path),
+                    "count": len(manifest_sprites),
+                    "skipped_empty": int(rendered["skipped_empty"]),
+                }
+            )
+        except InterruptedError:
+            for tmp_file in created_tmps:
+                with contextlib.suppress(OSError):
+                    tmp_file.unlink()
+            return {
+                "ok": False,
+                "cancelled": True,
+                "error": None,
+                "folder": None,
+                "sprites": [],
+                "manifest": None,
+                "count": 0,
+                "skipped_empty": 0,
+            }
+        except Exception as exc:
+            for tmp_file in created_tmps:
+                with contextlib.suppress(OSError):
+                    tmp_file.unlink()
+            return _err(
+                exc,
+                {
+                    "folder": None,
+                    "sprites": [],
+                    "manifest": None,
+                    "count": 0,
+                    "skipped_empty": 0,
+                },
+            )
+        finally:
+            for sprite in rendered_sprites:
+                with contextlib.suppress(Exception):
+                    sprite["image"].close()
 
     def export_cbz(
         self,

@@ -149,6 +149,9 @@ async function initApp() {
   const btnExportPdf = document.getElementById("btn-export-pdf");
   const btnExportPngs = document.getElementById("btn-export-pngs");
   const btnExportCbz = document.getElementById("btn-export-cbz");
+  const chkExportTransparentPng = document.getElementById(
+    "chk-export-transparent-png"
+  );
 
   const langButtons = Array.from(
     document.querySelectorAll(".segmented-btn[data-lang]")
@@ -571,6 +574,7 @@ async function initApp() {
       toggleOverlayBtn: btnToggleRegionsOverlay,
       overlayEl: regionsOverlayEl,
       exportBtn: btnExportPdf,
+      exportSpritesBtn: document.getElementById("btn-export-region-sprites"),
       thumbsRailEl: document.getElementById("regions-thumbs-rail"),
       adjPanelEl: document.getElementById("page-adjustments-panel"),
       rotCcwBtn: document.getElementById("btn-page-rot-ccw"),
@@ -1552,7 +1556,6 @@ async function initApp() {
     handleOpenProject,
     handleSaveProject,
     handleExportPdf,
-    handleExportPngs,
     handleExportCbz,
   } = projectIo;
 
@@ -1749,7 +1752,41 @@ async function initApp() {
   btnSaveProject.addEventListener("click", handleSaveProject);
   btnImportDoc?.addEventListener("click", handleImportDocumentClick);
   btnExportPdf.addEventListener("click", handleExportPdf);
-  btnExportPngs?.addEventListener("click", () => handleExportPngs(btnExportPngs));
+  btnExportPngs?.addEventListener("click", async () => {
+    if (state.writeMode === "pdf_regions" && !pdfRegions.hasDocument()) {
+      showToast(t("toast.pdfRegionsNeedDoc"), "warning");
+      return;
+    }
+    btnExportPngs.disabled = true;
+    try {
+      const pick = await api.pick_export_folder();
+      if (!pick?.ok) {
+        showToast(pick?.error || t("common.error"), "error");
+        return;
+      }
+      if (pick.cancelled || !pick.path) return;
+      const payload = {
+        ...buildProjectState(),
+        transparent_ink: Boolean(chkExportTransparentPng?.checked),
+      };
+      const res = await api.export_images_folder(payload, pick.path);
+      if (!res?.ok) {
+        if (!res?.cancelled) {
+          showToast(res?.error || t("common.error"), "error");
+        }
+        return;
+      }
+      showToast(
+        t("comics.pngsExportedToast", { count: res.num_pages }),
+        (res.overflow_ids || []).length > 0 ? "warning" : "success"
+      );
+      if (res.dir) await api.open_in_os(res.dir);
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    } finally {
+      btnExportPngs.disabled = false;
+    }
+  });
   btnExportCbz?.addEventListener("click", () => handleExportCbz(btnExportCbz));
   btnModeContinuous?.addEventListener("click", () => {
     if (state.writeMode === "continuous") return;

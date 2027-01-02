@@ -163,6 +163,10 @@ _LAZY_BRIDGE_EXPORTS: dict[str, tuple[str, str]] = {
         "handwrite.renderer_pdf_regions",
         "calcular_escala_auto_ajuste",
     ),
+    "renderizar_sprites_pdf_regioes": (
+        "handwrite.renderer_pdf_regions",
+        "renderizar_sprites_pdf_regioes",
+    ),
     **{
         name: ("handwrite.importers", name)
         for name in (
@@ -1146,6 +1150,7 @@ class HandwriteBridge(
             "paper_style": paper_style,
             "fold_mode": fold_mode,
             "finish_mode": finish_mode,
+            "transparent_ink": bool(payload.get("transparent_ink", False)),
             "modo_escaneado": modo_escaneado,
             "centralizar_equacoes": bool(
                 payload.get(

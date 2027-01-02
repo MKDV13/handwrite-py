@@ -1887,6 +1887,10 @@ input[type="range"].range {
   display: none !important;
 }
 
+#view-write:not(.is-pdf-regions-mode) .regions-only-control {
+  display: none !important;
+}
+
 .regions-editor-pane {
   flex: 1;
   min-height: 0;

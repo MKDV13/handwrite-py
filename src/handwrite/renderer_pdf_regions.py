@@ -7,6 +7,7 @@ import hashlib
 import io
 import math
 import random
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -1030,6 +1031,7 @@ def renderizar_lista_pdf_regioes(
     cancel_event: threading.Event | None = None,
     pen_instrument: str = "ballpoint",
     finish_mode: str | None = None,
+    transparent_ink: bool = False,
 ) -> dict[str, Any]:
     """Renderiza regioes manuscritas sobre todas (ou uma) pagina de um PDF ou imagem."""
     escala = _validate_finite_float(escala, "escala", positive=True)
@@ -1054,8 +1056,11 @@ def renderizar_lista_pdf_regioes(
             reg_n["pen_instrument"] = global_pen_inst
     adj_map = normalizar_mapa_ajustes_paginas(page_adjustments)
     finish_eff = resolver_finish_mode(finish_mode, modo_escaneado)
-    is_desk_photo = finish_eff == "desk_photo"
+    is_desk_photo = finish_eff == "desk_photo" and not transparent_ink
     modo_scan_eff = finish_eff == "flat_scanner"
+    transparent_scan = transparent_ink and (
+        modo_escaneado or finish_eff == "flat_scanner"
+    )
 
     fit_mode_eff = str(page_fit_mode or "contain").strip().lower()
     if fit_mode_eff not in PAGE_FIT_MODES:
@@ -1329,6 +1334,11 @@ def renderizar_lista_pdf_regioes(
                         p_idx, dpi, adjustment=p_adj
                     )
 
+                if transparent_ink:
+                    page_size = page_rgb.size
+                    page_rgb.close()
+                    page_rgb = Image.new("RGBA", page_size, (0, 0, 0, 0))
+
                 camada_tinta_page: Image.Image | None = None
                 final_page_img: Image.Image | None = None
                 appended_page = False
@@ -1341,19 +1351,20 @@ def renderizar_lista_pdf_regioes(
                         reg["text"].strip() for _, reg in page_regions
                     )
                     apply_scan_full = (
-                        modo_scan_eff and scan_scope_eff == "full_page"
+                        not transparent_ink
+                        and modo_scan_eff
+                        and scan_scope_eff == "full_page"
                     )
                     apply_scan_ink = (
-                        modo_scan_eff
-                        and scan_scope_eff == "ink_only"
-                        and has_active_regions
-                    )
+                        (modo_scan_eff and scan_scope_eff == "ink_only")
+                        or transparent_scan
+                    ) and has_active_regions
                     camada_tinta_page = (
                         Image.new("RGBA", (page_w, page_h), (0, 0, 0, 0))
                         if (apply_scan_full or apply_scan_ink)
                         else None
                     )
-                    needs_optics_b = any(
+                    needs_optics_b = not transparent_ink and any(
                         _regiao_elegivel_casamento_optico(reg, cor_hex)
                         for _, reg in page_regions
                     )
@@ -1401,7 +1412,11 @@ def renderizar_lista_pdf_regioes(
                         )
                         is_rotated = abs(reg_rotation_deg) >= 1e-3
 
-                        if reg_bg_fill == "white" and not is_rotated:
+                        if (
+                            not transparent_ink
+                            and reg_bg_fill == "white"
+                            and not is_rotated
+                        ):
                             bg_shape_img = desenhar_fundo_balao_rgba(
                                 box_w, box_h, reg_bg_shape
                             )
@@ -1417,7 +1432,11 @@ def renderizar_lista_pdf_regioes(
                                 bg_shape_img.close()
 
                         if not reg["text"].strip():
-                            if reg_bg_fill == "white" and is_rotated:
+                            if (
+                                not transparent_ink
+                                and reg_bg_fill == "white"
+                                and is_rotated
+                            ):
                                 empty_bg = desenhar_fundo_balao_rgba(
                                     box_w, box_h, reg_bg_shape
                                 )
@@ -1456,6 +1475,8 @@ def renderizar_lista_pdf_regioes(
                         baselines_300: list[float] | None = None
                         detected_lines = 0
                         if (
+                            not transparent_ink
+                            and
                             reg_pauta_mm is None
                             and reg_bg_fill != "white"
                             and not is_rotated
@@ -1559,8 +1580,9 @@ def renderizar_lista_pdf_regioes(
                             else:
                                 resized_rgba = region_rgba
 
-                            needs_source_over = reg_outline_px > 0 or (
-                                reg_bg_fill == "white" and is_rotated
+                            needs_source_over = not transparent_ink and (
+                                reg_outline_px > 0
+                                or (reg_bg_fill == "white" and is_rotated)
                             )
                             work_rgba = resized_rgba
                             owns_work = resized_rgba is not region_rgba
@@ -1592,7 +1614,7 @@ def renderizar_lista_pdf_regioes(
                                         work_rgba.close()
                                     work_rgba = inst_img
                                     owns_work = True
-                                if _optica_requer_casamento(
+                                if not transparent_ink and _optica_requer_casamento(
                                     page_optica_b
                                 ) and _regiao_elegivel_casamento_optico(reg, cor_hex):
                                     opt_seed = (
@@ -1646,7 +1668,11 @@ def renderizar_lista_pdf_regioes(
                                             work_rgba.close()
                                         work_rgba = halo_img
                                         owns_work = True
-                                    if reg_bg_fill == "white" and is_rotated:
+                                    if (
+                                        not transparent_ink
+                                        and reg_bg_fill == "white"
+                                        and is_rotated
+                                    ):
                                         bg_rot = desenhar_fundo_balao_rgba(
                                             box_w, box_h, reg_bg_shape
                                         )
@@ -1679,7 +1705,8 @@ def renderizar_lista_pdf_regioes(
                                         work_rgba,
                                         px0,
                                         py0,
-                                        source_over=True,
+                                        source_over=not transparent_ink,
+                                        modo_escaneado=transparent_ink,
                                     )
                                 else:
                                     if is_rotated:
@@ -1710,7 +1737,7 @@ def renderizar_lista_pdf_regioes(
                                             work_rgba,
                                             px0,
                                             py0,
-                                            modo_escaneado=False,
+                                            modo_escaneado=transparent_ink,
                                         )
                             finally:
                                 if owns_work:
@@ -1740,7 +1767,24 @@ def renderizar_lista_pdf_regioes(
                         cancelled = True
                         break
 
-                    if apply_scan_full and camada_tinta_page is not None:
+                    if transparent_ink:
+                        if apply_scan_ink and camada_tinta_page is not None:
+                            scan_seed = (
+                                _derivar_subseed(seed, "scan_ink_page", p_idx)
+                                if seed is not None
+                                else None
+                            )
+                            final_page_img = _finalizar_tinta_escaneada(
+                                camada_tinta_page,
+                                random.Random(scan_seed),
+                                dpi=dpi,
+                            )
+                            page_rgb.close()
+                            camada_tinta_page.close()
+                            camada_tinta_page = None
+                        else:
+                            final_page_img = page_rgb
+                    elif apply_scan_full and camada_tinta_page is not None:
                         scan_seed = (
                             _derivar_subseed(seed, "scan_page", p_idx)
                             if seed is not None
@@ -1886,6 +1930,196 @@ def renderizar_lista_pdf_regioes(
         "pdf": pdf_out_str,
         "cancelled": False,
     }
+
+
+def _nome_sprite_seguro(label: Any, idx: int) -> str:
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]+', "_", str(label or ""))
+    name = re.sub(r"\s+", " ", name).strip(" .")
+    if not name:
+        name = f"regiao_{idx}"
+    stem = name.split(".", 1)[0].upper()
+    if stem in {"CON", "PRN", "AUX", "NUL"} or re.fullmatch(
+        r"(?:COM|LPT)[1-9]", stem
+    ):
+        name = f"_{name}"
+    return name
+
+
+def renderizar_sprites_pdf_regioes(
+    documento: str | Path | bytes,
+    regioes: list[dict[str, Any]],
+    dir_glifos: str | Path = "glifos",
+    *,
+    cor_hex: str = "#141414",
+    escala: float = 0.68,
+    espacamento: float = 0.85,
+    ritmo_humano: bool = True,
+    micro_variacao: float = 0.5,
+    usar_latex: bool = True,
+    modo_escaneado: bool = False,
+    centralizar_equacoes: bool = True,
+    seed: int | None = None,
+    figuras: dict[str, Any] | list[dict[str, Any]] | None = None,
+    pasta_imagens: str | Path | None = None,
+    dpi: int = 300,
+    pad_px: int = 4,
+    filename: str | None = None,
+    page_size_preset: str = "original",
+    page_width_mm: float | None = None,
+    page_height_mm: float | None = None,
+    page_orientation: str = "portrait",
+    page_fit_mode: str = "contain",
+    page_adjustments: dict[str, dict[str, Any]] | None = None,
+    pen_instrument: str = "ballpoint",
+    finish_mode: str | None = None,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
+    """Renderiza regioes preenchidas como sprites RGBA recortados e deterministas."""
+    dpi_eff = _validate_strict_int(dpi, "dpi")
+    if dpi_eff < 36:
+        raise ValueError("dpi deve ser maior ou igual a 36.")
+    pad_eff = max(0, _validate_strict_int(pad_px, "pad_px"))
+    raw_instruments = [
+        entry.get("pen_instrument") if isinstance(entry, dict) else None
+        for entry in (regioes or [])
+    ]
+    regions = normalizar_regioes(regioes)
+    for idx, region in enumerate(regions):
+        raw_instrument = (
+            raw_instruments[idx] if idx < len(raw_instruments) else None
+        )
+        if raw_instrument is not None and str(raw_instrument).strip():
+            region["pen_instrument"] = normalizar_pen_instrument(raw_instrument)
+    used_filenames: set[str] = set()
+    sprites: list[dict[str, Any]] = []
+    skipped_empty = 0
+    try:
+        for idx, reg in enumerate(regions):
+            if cancel_event is not None and cancel_event.is_set():
+                for sprite in sprites:
+                    sprite["image"].close()
+                return {
+                    "sprites": [],
+                    "skipped_empty": skipped_empty,
+                    "cancelled": True,
+                }
+            if not str(reg.get("text") or "").strip():
+                skipped_empty += 1
+                continue
+            page_idx = int(reg["page"])
+            rendered = renderizar_lista_pdf_regioes(
+                documento=documento,
+                regioes=[reg],
+                dir_glifos=dir_glifos,
+                cor_hex=cor_hex,
+                escala=escala,
+                espacamento=espacamento,
+                ritmo_humano=ritmo_humano,
+                micro_variacao=micro_variacao,
+                usar_latex=usar_latex,
+                modo_escaneado=modo_escaneado,
+                centralizar_equacoes=centralizar_equacoes,
+                seed=seed,
+                figuras=figuras,
+                pasta_imagens=pasta_imagens,
+                dpi=dpi_eff,
+                page_index=page_idx,
+                retornar_paginas=True,
+                page_size_preset=page_size_preset,
+                page_width_mm=page_width_mm,
+                page_height_mm=page_height_mm,
+                page_orientation=page_orientation,
+                page_fit_mode=page_fit_mode,
+                page_adjustments=page_adjustments,
+                pen_instrument=pen_instrument,
+                finish_mode=finish_mode,
+                cancel_event=cancel_event,
+                transparent_ink=True,
+            )
+            pages = rendered.get("pages", [])
+            try:
+                if rendered.get("cancelled") or (
+                    cancel_event is not None and cancel_event.is_set()
+                ):
+                    for sprite in sprites:
+                        sprite["image"].close()
+                    sprites.clear()
+                    return {
+                        "sprites": [],
+                        "skipped_empty": skipped_empty,
+                        "cancelled": True,
+                    }
+                if not pages:
+                    skipped_empty += 1
+                    continue
+                page_image = pages[0]
+                alpha = page_image.getchannel("A")
+                try:
+                    bbox = alpha.getbbox()
+                finally:
+                    alpha.close()
+                if bbox is None:
+                    skipped_empty += 1
+                    continue
+                left = max(0, bbox[0] - pad_eff)
+                top = max(0, bbox[1] - pad_eff)
+                right = min(page_image.width, bbox[2] + pad_eff)
+                bottom = min(page_image.height, bbox[3] + pad_eff)
+                crop = page_image.crop((left, top, right, bottom)).convert("RGBA")
+                label = str(reg.get("label") or "")
+                safe_base = _nome_sprite_seguro(label, idx + 1)
+                candidate = safe_base
+                suffix = 2
+                while f"{candidate}.png".casefold() in used_filenames:
+                    candidate = f"{safe_base}_{suffix}"
+                    suffix += 1
+                safe_base = candidate
+                used_filenames.add(f"{safe_base}.png".casefold())
+                sprites.append(
+                    {
+                        "image": crop,
+                        "id": str(reg["id"]),
+                        "page_index": page_idx,
+                        "label": label,
+                        "filename": f"{safe_base}.png",
+                        "region_norm": {
+                            "x": float(reg["x"]),
+                            "y": float(reg["y"]),
+                            "w": float(reg["w"]),
+                            "h": float(reg["h"]),
+                        },
+                        "bbox_page_px": {
+                            "x": left,
+                            "y": top,
+                            "w": right - left,
+                            "h": bottom - top,
+                        },
+                        "size_px": {"w": crop.width, "h": crop.height},
+                        "rotation_deg": float(reg.get("rotation_deg") or 0.0),
+                        "pen_instrument": normalizar_pen_instrument(
+                            reg.get("pen_instrument") or pen_instrument
+                        ),
+                    }
+                )
+            finally:
+                for page in pages:
+                    page.close()
+        return {
+            "sprites": sprites,
+            "skipped_empty": skipped_empty,
+            "source_pdf": (
+                Path(filename).name
+                if filename
+                else Path(documento).name
+                if isinstance(documento, (str, Path))
+                else "documento.pdf"
+            ),
+            "cancelled": False,
+        }
+    except Exception:
+        for sprite in sprites:
+            sprite["image"].close()
+        raise
 
 
 def _truncar_escala_2casas(

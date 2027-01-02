@@ -235,6 +235,36 @@
                   <button id="btn-page-delete" class="btn btn-sm btn-danger-ghost" type="button" data-i18n="regions.deletePage" data-i18n-title="regions.deletePageTitle" title="Remover a página atual do documento">Remover pág.</button>
                 </div>
 
+                <div id="regions-autofill-bar" class="regions-autofill-bar" role="group" aria-label="Autofill de PDF" data-i18n-aria-label="autofill.barAria">
+                  <div class="regions-autofill-header">
+                    <span class="toolbar-label" data-i18n="autofill.barTitle">Autofill</span>
+                    <select id="select-autofill-scope" class="select regions-autofill-scope" aria-label="Escopo da detecção" data-i18n-aria-label="autofill.scopeAria" disabled>
+                      <option value="all" data-i18n="autofill.scopeAll">Documento inteiro</option>
+                      <option value="current" data-i18n="autofill.scopeCurrent">Página atual</option>
+                    </select>
+                  </div>
+                  <div class="regions-autofill-actions">
+                    <button id="btn-autofill-detect" class="btn btn-sm" type="button" data-i18n="autofill.detectBtn" data-i18n-title="autofill.detectTitle" title="Detectar automaticamente células de tabela, linhas pautadas e campos AcroForm" disabled>Detectar caixas</button>
+                    <button id="btn-autofill-prepare" class="btn btn-sm" type="button" data-i18n="autofill.prepareBtn" data-i18n-title="autofill.prepareTitle" title="Gerar imagens anotadas com IDs e prompt para IA" disabled>Preparar p/ IA</button>
+                    <button id="btn-autofill-paste" class="btn btn-sm" type="button" data-i18n="autofill.pasteBtn" data-i18n-title="autofill.pasteTitle" title="Colar JSON de respostas devolvido pela IA" disabled>Colar JSON</button>
+                    <button id="btn-autofill-fit-all" class="btn btn-sm" type="button" data-i18n="autofill.fitAllBtn" data-i18n-title="autofill.fitAllTitle" title="Auto-ajustar a escala de todas as regiões preenchidas" disabled>Auto-ajustar todas</button>
+                  </div>
+                </div>
+
+                <div id="autofill-prepared-banner" class="autofill-prepared-banner is-hidden" role="status">
+                  <div class="autofill-banner-top">
+                    <span id="autofill-banner-status" class="autofill-banner-status"></span>
+                    <button id="btn-autofill-banner-close" class="region-item-delete" type="button" data-i18n-aria-label="autofill.bannerCloseAria" aria-label="Fechar aviso">×</button>
+                  </div>
+                  <input id="autofill-banner-dir" class="input autofill-banner-dir" type="text" readonly aria-label="Pasta dos PNGs anotados" />
+                  <div class="autofill-banner-actions">
+                    <button id="btn-autofill-banner-copy" class="btn btn-sm" type="button" data-i18n="autofill.bannerCopyBtn">Copiar prompt</button>
+                    <button id="btn-autofill-banner-open-dir" class="btn btn-sm" type="button" data-i18n="autofill.bannerOpenDirBtn">Abrir pasta</button>
+                    <button id="btn-autofill-banner-toggle-prompt" class="btn btn-sm btn-ghost" type="button" data-i18n="autofill.bannerTogglePromptShow">Ver prompt</button>
+                  </div>
+                  <textarea id="autofill-prompt-preview" class="autofill-prompt-preview is-hidden" readonly spellcheck="false"></textarea>
+                </div>
+
                 <details id="page-adjustments-panel" class="page-adjustments-panel is-hidden">
                   <summary class="page-adjustments-summary" data-i18n="pageAdj.summary">Ajustes da página &amp; Limpeza de scan</summary>
                   <div class="page-adjustments-body">
@@ -1154,6 +1184,37 @@
       <div class="modal-actions">
         <button id="btn-confirm-no" class="btn" type="button" data-i18n="common.cancel">Cancelar</button>
         <button id="btn-confirm-yes" class="btn btn-primary" type="button" data-i18n="common.confirm">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Colar JSON de Respostas (Autofill) -->
+  <div id="modal-autofill-json" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="modal-autofill-json-title">
+    <div class="modal-card modal-card-autofill">
+      <div class="modal-autofill-header">
+        <h3 id="modal-autofill-json-title" class="modal-title" data-i18n="autofill.modalTitle">Colar respostas JSON</h3>
+        <button id="btn-autofill-json-close" class="region-item-delete" type="button" data-i18n-aria-label="autofill.closeBtn" data-i18n-title="autofill.closeBtn" aria-label="Fechar" title="Fechar">×</button>
+      </div>
+      <p class="modal-autofill-desc" data-i18n="autofill.modalDesc">Cole o objeto JSON retornado pela IA (blocos ```json ... ``` são limpos automaticamente).</p>
+      <div class="modal-autofill-tools">
+        <label class="control-label" for="autofill-json-textarea" data-i18n="autofill.jsonLabel">Respostas (JSON)</label>
+        <button id="btn-autofill-load-json" class="btn btn-sm" type="button" data-i18n="autofill.loadJsonFile">Carregar .json...</button>
+      </div>
+      <textarea
+        id="autofill-json-textarea"
+        class="autofill-json-textarea"
+        spellcheck="false"
+        placeholder="{&quot;Q1&quot;: &quot;...&quot;, &quot;Q2&quot;: &quot;...&quot;}"
+        data-i18n-placeholder="autofill.jsonPlaceholder"
+      ></textarea>
+      <div id="autofill-json-error" class="status-box is-error is-hidden"></div>
+      <label class="check-row">
+        <input id="chk-autofill-apply-fit" type="checkbox" checked />
+        <span data-i18n="autofill.autoFitOnApply">Auto-ajustar escala ao aplicar</span>
+      </label>
+      <div class="modal-actions">
+        <button id="btn-autofill-json-cancel" class="btn" type="button" data-i18n="common.cancel">Cancelar</button>
+        <button id="btn-autofill-json-apply" class="btn btn-primary" type="button" data-i18n="autofill.applyBtn">Aplicar respostas</button>
       </div>
     </div>
   </div>

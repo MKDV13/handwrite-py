@@ -7,24 +7,137 @@ from handwrite.bridge import (
     Image,
     PDF_REGIONS_PREVIEW_MAX_WIDTH_PX,
     Path,
+    _WINDOWS_RESERVED_NAMES,
     _err,
     _extract_single_path,
     _normalize_seed,
     _ok,
     _sanitize_dropped_filename,
     _validate_finite_float,
+    atomic_write_json,
     base64,
     io,
     is_unc_path,
+    json,
     math,
+    os,
+    re,
     reject_unc_path,
     shutil,
     tempfile,
     time,
+    uuid,
     warnings,
+    webbrowser,
 )
 
 import handwrite.bridge as _bridge
+
+_AUTOFILL_JSON_MAX_BYTES = 5 * 1024 * 1024
+_MARKDOWN_FENCE_FULL_RE = re.compile(
+    r"^```(?:[A-Za-z0-9_-]+)?\s*(.*?)\s*```$",
+    re.DOTALL,
+)
+_MARKDOWN_FENCE_EXTRACT_RE = re.compile(
+    r"```(?:[A-Za-z0-9_-]+)?\s*(\{.*?\})\s*```",
+    re.DOTALL,
+)
+
+
+def _abrir_pasta_no_sistema(path: str | Path) -> None:
+    """Abre uma pasta local no explorador do sistema operacional."""
+    safe_path = reject_unc_path(path, "Caminho da pasta")
+    alvo = Path(safe_path).resolve()
+    if not alvo.is_dir():
+        raise FileNotFoundError(f"Pasta nao encontrada: {alvo}")
+    if hasattr(os, "startfile"):
+        os.startfile(str(alvo))
+    else:
+        webbrowser.open(alvo.as_uri())
+
+
+def _safe_ai_dir_stem(doc_path: Path) -> str:
+    """Sanitiza o nome-base do documento para compor pasta temporaria segura."""
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", doc_path.stem).strip("._-")[:40]
+    if not stem:
+        stem = "documento"
+    if stem.upper() in _WINDOWS_RESERVED_NAMES:
+        stem = f"doc_{stem}"
+    return stem
+
+
+def _build_autofill_prompt_text(
+    doc_name: str,
+    regions: list[dict[str, Any]],
+    image_names: list[str],
+) -> str:
+    """Monta prompt pronto para copiar em IA com mapa Set-of-Mark das regioes."""
+    img_list = ", ".join(image_names) if image_names else "(nenhuma imagem)"
+    id_lines = [
+        f"- {reg['id']} (pagina {int(reg.get('page', 0)) + 1})"
+        for reg in regions
+    ]
+    skeleton = json.dumps(
+        {str(reg["id"]): "" for reg in regions},
+        ensure_ascii=False,
+        indent=2,
+    )
+    return "\n".join(
+        [
+            f"Observe as imagens anotadas do documento \"{doc_name}\" ({img_list}).",
+            "Cada caixa de resposta desenhada nas imagens possui um identificador visivel (ex.: Q1, Q2...).",
+            "",
+            "Instrucoes:",
+            "1. Preencha cada identificador com a resposta correspondente a pergunta/campo marcado.",
+            "2. Respeite o tamanho visual de cada caixa: seja conciso em celulas pequenas de tabela e mais desenvolvido apenas em blocos pautados maiores.",
+            "3. Use LaTeX ($...$ ou $$...$$) apenas quando houver formulas matematicas.",
+            "4. Devolva EXCLUSIVAMENTE um objeto JSON valido mapeando cada ID para o texto da resposta, sem explicacoes ou texto fora do JSON.",
+            "",
+            "IDs presentes:",
+            *id_lines,
+            "",
+            "Formato esperado:",
+            skeleton,
+        ]
+    )
+
+
+def _parse_answers_json_raw(answers_raw: str | dict[str, Any]) -> dict[str, str]:
+    """Faz parse de respostas JSON (puro, em cerca Markdown ou dict)."""
+    if isinstance(answers_raw, dict):
+        data: Any = answers_raw
+    elif isinstance(answers_raw, str):
+        text = answers_raw.lstrip("\ufeff").strip()
+        if not text:
+            raise ValueError("JSON de respostas vazio.")
+        full_match = _MARKDOWN_FENCE_FULL_RE.match(text)
+        candidate = full_match.group(1).strip() if full_match else text
+        try:
+            data = json.loads(candidate)
+        except json.JSONDecodeError as exc:
+            extracted_match = _MARKDOWN_FENCE_EXTRACT_RE.search(text)
+            if extracted_match is not None:
+                try:
+                    data = json.loads(extracted_match.group(1).strip())
+                except json.JSONDecodeError as exc2:
+                    raise ValueError(f"JSON de respostas invalido: {exc2}") from exc2
+            else:
+                raise ValueError(f"JSON de respostas invalido: {exc}") from exc
+    else:
+        raise ValueError("O conteudo de respostas deve ser um texto JSON ou objeto.")
+
+    if not isinstance(data, dict):
+        raise ValueError("O JSON de respostas deve ser um objeto {id: texto}.")
+
+    raw_map = data["answers"] if isinstance(data.get("answers"), dict) else data
+    return {
+        str(k): (
+            ""
+            if v is None
+            else str(v).replace("\r\n", "\n").replace("\r", "\n")
+        )
+        for k, v in raw_map.items()
+    }
 
 
 class BridgePdfRegionsMixin:
@@ -1585,3 +1698,504 @@ class BridgePdfRegionsMixin:
                     pg.close()
                 except Exception:
                     pass
+
+    def _resolve_pdf_regions_profile_dir(
+        self,
+        perfil_path: str | Path | None,
+        *,
+        allow_default: bool = False,
+    ) -> Path | None:
+        if perfil_path is None or not str(perfil_path).strip():
+            return self._resolve_profile_dir(None) if allow_default else None
+        ref = reject_unc_path(perfil_path, "Perfil")
+        norm_rel = ref.replace("\\", "/").lstrip("./").rstrip("/").lower()
+        if norm_rel == "assets/demo_profile":
+            return self._resolve_profile_dir("demo")
+        return self._resolve_profile_dir(ref)
+
+    def _compute_pdf_page_sizes_300(
+        self,
+        doc_path: Path,
+        page_adjustments: dict[str, Any] | None = None,
+        render_options: dict[str, Any] | None = None,
+    ) -> dict[int, tuple[int, int]]:
+        opts = render_options if isinstance(render_options, dict) else {}
+        info = _bridge.inspecionar_documento_paginas(doc_path)
+        adj_map = _bridge.normalizar_mapa_ajustes_paginas(page_adjustments)
+        target_mm = _bridge.resolver_dimensoes_pagina_alvo(
+            page_size_preset=opts.get(
+                "page_size_preset", _bridge.DEFAULT_PROJECT_STATE["page_size_preset"]
+            ),
+            page_width_mm=opts.get(
+                "page_width_mm", _bridge.DEFAULT_PROJECT_STATE["page_width_mm"]
+            ),
+            page_height_mm=opts.get(
+                "page_height_mm", _bridge.DEFAULT_PROJECT_STATE["page_height_mm"]
+            ),
+            page_orientation=opts.get(
+                "page_orientation", _bridge.DEFAULT_PROJECT_STATE["page_orientation"]
+            ),
+        )
+        sizes: dict[int, tuple[int, int]] = {}
+        for p_meta in info["pages"]:
+            p_idx = int(p_meta["page"])
+            if target_mm is not None:
+                sizes[p_idx] = (
+                    _bridge.mm_to_px(target_mm[0], _bridge.DOCUMENT_EXPORT_DPI),
+                    _bridge.mm_to_px(target_mm[1], _bridge.DOCUMENT_EXPORT_DPI),
+                )
+                continue
+            raw_adj = adj_map.get(str(p_idx))
+            adj = _bridge.normalizar_ajuste_pagina(raw_adj) if raw_adj else None
+            bw = float(p_meta["width_px_300"])
+            bh = float(p_meta["height_px_300"])
+            if adj and int(adj["rotation_deg"]) in (90, 270):
+                bw, bh = bh, bw
+            if adj:
+                fw = max(
+                    1e-4, 1.0 - float(adj["crop_left"]) - float(adj["crop_right"])
+                )
+                fh = max(
+                    1e-4, 1.0 - float(adj["crop_top"]) - float(adj["crop_bottom"])
+                )
+                bw *= fw
+                bh *= fh
+            sizes[p_idx] = (max(1, int(round(bw))), max(1, int(round(bh))))
+        return sizes
+
+    def _extract_autofill_render_kwargs(
+        self,
+        render_options: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        opts = render_options if isinstance(render_options, dict) else {}
+        defaults = _bridge.DEFAULT_PROJECT_STATE
+        cor_hex = str(
+            opts.get("cor_padrao") or opts.get("cor") or defaults["cor_padrao"]
+        ).strip()
+        espacamento = _validate_finite_float(
+            opts.get("espacamento", defaults["espacamento"]),
+            "espacamento",
+            positive=True,
+        )
+        micro_raw = opts.get("micro_variacao", defaults["micro_variacao"])
+        if micro_raw is None or isinstance(micro_raw, bool):
+            micro_variacao = float(defaults["micro_variacao"])
+        else:
+            micro_num = float(micro_raw)
+            if not math.isfinite(micro_num):
+                raise ValueError("micro_variacao invalido: informe um numero finito.")
+            micro_variacao = max(0.0, min(1.0, micro_num))
+        seed = _normalize_seed(opts.get("seed"), strict=True)
+        figuras = (
+            self._resolve_render_figures(opts) if opts.get("figures") else None
+        )
+        return {
+            "cor_hex": cor_hex,
+            "espacamento": espacamento,
+            "ritmo_humano": bool(opts.get("ritmo_humano", False)),
+            "micro_variacao": micro_variacao,
+            "usar_latex": bool(opts.get("latex", defaults["latex"])),
+            "centralizar_equacoes": bool(
+                opts.get("centralizar_equacoes", defaults["centralizar_equacoes"])
+            ),
+            "seed": seed,
+            "figuras": figuras,
+        }
+
+    def detectar_regioes_pdf_auto(
+        self,
+        documento_path: str | None = None,
+        pages: list[int] | int | None = None,
+        dpi: int = 150,
+        include_acroform: bool = True,
+        include_tables: bool = True,
+        include_lines: bool = True,
+    ) -> dict[str, Any]:
+        """Detecta automaticamente regioes editaveis no PDF (AcroForm, tabelas, linhas)."""
+        try:
+            doc_path = self._resolve_pdf_regions_doc_path(documento_path)
+            if isinstance(pages, bool):
+                raise ValueError("Parametro 'pages' invalido.")
+            if isinstance(pages, int):
+                pages_arg: list[int] | None = [pages]
+            elif pages is None:
+                pages_arg = None
+            elif isinstance(pages, (list, tuple)):
+                pages_arg = list(pages)
+            else:
+                raise ValueError("Parametro 'pages' deve ser lista de inteiros ou null.")
+
+            from handwrite.region_detect import detect_pdf_regions
+
+            result = detect_pdf_regions(
+                doc_path,
+                pages=pages_arg,
+                dpi=dpi,
+                include_acroform=bool(include_acroform),
+                include_tables=bool(include_tables),
+                include_lines=bool(include_lines),
+            )
+            regions = list(result.get("regions") or [])
+            regions_meta = dict(result.get("regions_meta") or {})
+            counts_by_source: dict[str, int] = {
+                "acroform": 0,
+                "table_cell": 0,
+                "ruled_lines": 0,
+            }
+            for reg in regions:
+                kind = str(regions_meta.get(str(reg.get("id")), {}).get("kind") or "")
+                if kind:
+                    counts_by_source[kind] = counts_by_source.get(kind, 0) + 1
+
+            return _ok(
+                {
+                    "regions": regions,
+                    "count": len(regions),
+                    "counts_by_source": counts_by_source,
+                    "detected_pages": list(result.get("detected_pages") or []),
+                    "regions_meta": regions_meta,
+                }
+            )
+        except Exception as exc:
+            return _err(
+                exc,
+                {
+                    "regions": [],
+                    "count": 0,
+                    "counts_by_source": {},
+                    "detected_pages": [],
+                    "regions_meta": {},
+                },
+            )
+
+    def preparar_mapa_ia_regioes(
+        self,
+        documento_path: str | None,
+        regioes: list[dict[str, Any]],
+        dpi: int = 150,
+        abrir_pasta: bool = True,
+    ) -> dict[str, Any]:
+        """Gera PNGs anotados (Set-of-Mark), slots.json, template e prompt para IA."""
+        try:
+            doc_path = self._resolve_pdf_regions_doc_path(documento_path)
+            if isinstance(dpi, bool) or not (36 <= int(dpi) <= 600):
+                raise ValueError("dpi deve estar entre 36 e 600.")
+            dpi_eff = int(dpi)
+
+            regioes_norm = _bridge.normalizar_regioes(regioes)
+            if not regioes_norm:
+                raise ValueError("Nenhuma regiao informada para gerar o mapa de IA.")
+
+            doc_info = _bridge.inspecionar_documento_paginas(doc_path)
+            page_count = int(doc_info["page_count"])
+            for reg in regioes_norm:
+                p_idx = int(reg["page"])
+                if p_idx < 0 or p_idx >= page_count:
+                    raise IndexError(
+                        f"Pagina {p_idx} da regiao {reg['id']!r} fora do intervalo (total: {page_count})."
+                    )
+
+            target_pages = sorted({int(r["page"]) for r in regioes_norm})
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            out_dir = (
+                Path(tempfile.gettempdir())
+                / "handwrite_ai"
+                / f"{_safe_ai_dir_stem(doc_path)}_{stamp}_{uuid.uuid4().hex[:6]}"
+            )
+            annotated_dir = out_dir / "annotated"
+            out_dir.mkdir(parents=True, exist_ok=True)
+
+            slots_payload = {
+                "pdf_path": str(doc_path),
+                "name": str(doc_info["name"]),
+                "page_count": page_count,
+                "detected_pages": target_pages,
+                "dpi": dpi_eff,
+                "regions": regioes_norm,
+            }
+            slots_path = out_dir / "slots.json"
+            atomic_write_json(slots_path, slots_payload)
+
+            ids = [str(r["id"]) for r in regioes_norm]
+            template_path = out_dir / "answers_template.json"
+            atomic_write_json(template_path, {reg_id: "" for reg_id in ids})
+
+            from handwrite.region_detect import render_annotated_pages
+
+            render_regions = [{**r, "label": str(r["id"])} for r in regioes_norm]
+            annotated_paths = render_annotated_pages(
+                doc_path,
+                render_regions,
+                annotated_dir,
+                dpi=dpi_eff,
+                pages=target_pages,
+            )
+
+            with self._state_lock:
+                self._session_output_dirs.add(out_dir.resolve())
+
+            prompt_text = _build_autofill_prompt_text(
+                str(doc_info["name"]),
+                regioes_norm,
+                [p.name for p in annotated_paths],
+            )
+
+            opened = False
+            if abrir_pasta:
+                try:
+                    _abrir_pasta_no_sistema(annotated_dir)
+                    opened = True
+                except OSError:
+                    opened = False
+
+            return _ok(
+                {
+                    "out_dir": str(out_dir),
+                    "annotated_dir": str(annotated_dir),
+                    "slots_path": str(slots_path),
+                    "template_path": str(template_path),
+                    "images": [str(p) for p in annotated_paths],
+                    "prompt_text": prompt_text,
+                    "ids": ids,
+                    "opened": opened,
+                }
+            )
+        except Exception as exc:
+            return _err(
+                exc,
+                {
+                    "out_dir": None,
+                    "annotated_dir": None,
+                    "slots_path": None,
+                    "template_path": None,
+                    "images": [],
+                    "prompt_text": "",
+                    "ids": [],
+                    "opened": False,
+                },
+            )
+
+    def aplicar_respostas_json_regioes(
+        self,
+        documento_path: str | None,
+        regioes: list[dict[str, Any]],
+        answers_raw: str | dict[str, Any],
+        perfil_path: str | None = None,
+        auto_fit: bool = True,
+        page_adjustments: dict[str, Any] | None = None,
+        render_options: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Injeta respostas JSON nas regioes por ID e opcionalmente roda auto-fit em lote."""
+        try:
+            answers_map = _parse_answers_json_raw(answers_raw)
+            if documento_path is not None and str(documento_path).strip():
+                reject_unc_path(documento_path, "Caminho do documento")
+
+            regioes_norm = _bridge.normalizar_regioes(regioes)
+            reg_by_id = {str(r["id"]): r for r in regioes_norm}
+            label_counts: dict[str, int] = {}
+            label_to_reg: dict[str, dict[str, Any]] = {}
+            for r in regioes_norm:
+                lbl = str(r.get("label") or "")
+                if lbl:
+                    label_counts[lbl] = label_counts.get(lbl, 0) + 1
+                    label_to_reg[lbl] = r
+
+            matched_ids: set[str] = set()
+            ignored_ids: list[str] = []
+            for key, text_val in answers_map.items():
+                if key in reg_by_id:
+                    target = reg_by_id[key]
+                elif key in label_to_reg and label_counts.get(key) == 1:
+                    target = label_to_reg[key]
+                else:
+                    ignored_ids.append(key)
+                    continue
+                target["text"] = text_val
+                matched_ids.add(str(target["id"]))
+
+            scales: dict[str, float] = {}
+            overflow_ids: list[str] = []
+            if auto_fit and matched_ids:
+                profile_dir = self._resolve_pdf_regions_profile_dir(
+                    perfil_path, allow_default=False
+                )
+                if profile_dir is not None:
+                    target_regions = [
+                        r
+                        for r in regioes_norm
+                        if str(r["id"]) in matched_ids and str(r.get("text") or "").strip()
+                    ]
+                    if target_regions:
+                        doc_path = self._resolve_pdf_regions_doc_path(documento_path)
+                        page_sizes_300 = self._compute_pdf_page_sizes_300(
+                            doc_path, page_adjustments, render_options
+                        )
+                        fit_kwargs = self._extract_autofill_render_kwargs(render_options)
+                        from handwrite.renderer_pdf_regions import (
+                            calcular_escalas_auto_ajuste_lote,
+                        )
+
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("ignore", UserWarning)
+                            scales, overflow_ids = calcular_escalas_auto_ajuste_lote(
+                                target_regions,
+                                page_sizes_300,
+                                profile_dir,
+                                **fit_kwargs,
+                            )
+                        for r in regioes_norm:
+                            rid = str(r["id"])
+                            if rid in scales:
+                                r["escala"] = scales[rid]
+
+            return _ok(
+                {
+                    "regions": regioes_norm,
+                    "matched_count": len(matched_ids),
+                    "ignored_ids": ignored_ids,
+                    "overflow_ids": overflow_ids,
+                    "scales": scales,
+                }
+            )
+        except Exception as exc:
+            return _err(
+                exc,
+                {
+                    "regions": [],
+                    "matched_count": 0,
+                    "ignored_ids": [],
+                    "overflow_ids": [],
+                    "scales": {},
+                },
+            )
+
+    def auto_ajustar_todas_regioes(
+        self,
+        documento_path: str | None,
+        regioes: list[dict[str, Any]],
+        perfil_path: str | None = None,
+        page_adjustments: dict[str, Any] | None = None,
+        render_options: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Executa auto-fit de escala em lote em todas as regioes com texto."""
+        try:
+            doc_path = self._resolve_pdf_regions_doc_path(documento_path)
+            regioes_norm = _bridge.normalizar_regioes(regioes)
+            profile_dir = self._resolve_pdf_regions_profile_dir(
+                perfil_path, allow_default=True
+            )
+            assert profile_dir is not None
+
+            target_regions = [
+                r for r in regioes_norm if str(r.get("text") or "").strip()
+            ]
+            if not target_regions:
+                return _ok(
+                    {
+                        "regions": regioes_norm,
+                        "adjusted_count": 0,
+                        "overflow_ids": [],
+                        "scales": {},
+                    }
+                )
+
+            page_sizes_300 = self._compute_pdf_page_sizes_300(
+                doc_path, page_adjustments, render_options
+            )
+            fit_kwargs = self._extract_autofill_render_kwargs(render_options)
+            from handwrite.renderer_pdf_regions import (
+                calcular_escalas_auto_ajuste_lote,
+            )
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                scales, overflow_ids = calcular_escalas_auto_ajuste_lote(
+                    target_regions,
+                    page_sizes_300,
+                    profile_dir,
+                    **fit_kwargs,
+                )
+            for r in regioes_norm:
+                rid = str(r["id"])
+                if rid in scales:
+                    r["escala"] = scales[rid]
+
+            return _ok(
+                {
+                    "regions": regioes_norm,
+                    "adjusted_count": len(scales),
+                    "overflow_ids": overflow_ids,
+                    "scales": scales,
+                }
+            )
+        except Exception as exc:
+            return _err(
+                exc,
+                {
+                    "regions": [],
+                    "adjusted_count": 0,
+                    "overflow_ids": [],
+                    "scales": {},
+                },
+            )
+
+    def carregar_respostas_json_arquivo(
+        self,
+        path: str | None = None,
+    ) -> dict[str, Any]:
+        """Carrega texto de um arquivo .json local para preencher o modal de respostas."""
+        try:
+            origem_str = path
+            if not origem_str:
+                if self._get_active_window() is not None:
+                    escolhido = self._open_file_dialog(
+                        "open",
+                        allow_multiple=False,
+                        file_types=("Arquivos JSON (*.json)", "Todos (*.*)"),
+                        directory=str(self._base_dir),
+                    )
+                    origem_str = _extract_single_path(escolhido)
+                    if not origem_str:
+                        return {
+                            "ok": False,
+                            "cancelled": True,
+                            "error": None,
+                            "path": None,
+                            "name": None,
+                            "content": "",
+                        }
+                else:
+                    return {
+                        "ok": False,
+                        "cancelled": True,
+                        "error": None,
+                        "path": None,
+                        "name": None,
+                        "content": "",
+                    }
+
+            safe_path = reject_unc_path(origem_str, "Arquivo JSON de respostas")
+            cand = Path(safe_path)
+            if not cand.is_file():
+                raise FileNotFoundError(f"Arquivo nao encontrado: {cand}")
+            if cand.suffix.lower() != ".json":
+                raise ValueError(
+                    f"Extensao invalida ({cand.suffix or 'sem extensao'}): selecione um arquivo .json."
+                )
+            fsize = cand.stat().st_size
+            if fsize <= 0:
+                raise ValueError(f"Arquivo JSON vazio: {cand.name}")
+            if fsize > _AUTOFILL_JSON_MAX_BYTES:
+                raise ValueError("Arquivo JSON excede o limite de 5 MB.")
+
+            content = cand.read_text(encoding="utf-8-sig")
+            return _ok(
+                {
+                    "path": str(cand.resolve()),
+                    "name": cand.name,
+                    "content": content,
+                }
+            )
+        except Exception as exc:
+            return _err(exc, {"path": None, "name": None, "content": ""})

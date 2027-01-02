@@ -62,7 +62,9 @@ const { showToast, confirmAction } = modalController;
 // The modal module owns activeConfirmResolve and its listener cleanup.
 
 function isAnyModalOpen() {
-  return modalController.isAnyModalOpen();
+  if (modalController.isAnyModalOpen()) return true;
+  const autofillModal = document.getElementById("modal-autofill-json");
+  return Boolean(autofillModal && !autofillModal.classList.contains("is-hidden"));
 }
 
 async function initApp() {
@@ -564,6 +566,28 @@ async function initApp() {
       rotationInputEl: document.getElementById("region-rotation-input"),
       outlinePxInputEl: document.getElementById("region-outline-px-input"),
       outlineColorInputEl: document.getElementById("region-outline-color-input"),
+      autofillBarEl: document.getElementById("regions-autofill-bar"),
+      autofillScopeSelectEl: document.getElementById("select-autofill-scope"),
+      autofillDetectBtn: document.getElementById("btn-autofill-detect"),
+      autofillPrepareBtn: document.getElementById("btn-autofill-prepare"),
+      autofillPasteBtn: document.getElementById("btn-autofill-paste"),
+      autofillFitAllBtn: document.getElementById("btn-autofill-fit-all"),
+      autofillBannerEl: document.getElementById("autofill-prepared-banner"),
+      autofillBannerStatusEl: document.getElementById("autofill-banner-status"),
+      autofillBannerCloseBtn: document.getElementById("btn-autofill-banner-close"),
+      autofillBannerDirInputEl: document.getElementById("autofill-banner-dir"),
+      autofillBannerCopyBtn: document.getElementById("btn-autofill-banner-copy"),
+      autofillBannerOpenDirBtn: document.getElementById("btn-autofill-banner-open-dir"),
+      autofillBannerTogglePromptBtn: document.getElementById("btn-autofill-banner-toggle-prompt"),
+      autofillPromptPreviewEl: document.getElementById("autofill-prompt-preview"),
+      autofillModalEl: document.getElementById("modal-autofill-json"),
+      autofillModalCloseBtn: document.getElementById("btn-autofill-json-close"),
+      autofillModalCancelBtn: document.getElementById("btn-autofill-json-cancel"),
+      autofillLoadJsonBtn: document.getElementById("btn-autofill-load-json"),
+      autofillJsonTextareaEl: document.getElementById("autofill-json-textarea"),
+      autofillJsonErrorEl: document.getElementById("autofill-json-error"),
+      autofillApplyFitChkEl: document.getElementById("chk-autofill-apply-fit"),
+      autofillApplyBtn: document.getElementById("btn-autofill-json-apply"),
     },
     builtinRegionPresets: initRes.builtin_region_presets || [],
     api: getApi,

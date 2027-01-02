@@ -168,6 +168,27 @@ export function createPdfRegionsEditor({
     rotationInputEl,
     outlinePxInputEl,
     outlineColorInputEl,
+    autofillScopeSelectEl,
+    autofillDetectBtn,
+    autofillPrepareBtn,
+    autofillPasteBtn,
+    autofillFitAllBtn,
+    autofillBannerEl,
+    autofillBannerStatusEl,
+    autofillBannerCloseBtn,
+    autofillBannerDirInputEl,
+    autofillBannerCopyBtn,
+    autofillBannerOpenDirBtn,
+    autofillBannerTogglePromptBtn,
+    autofillPromptPreviewEl,
+    autofillModalEl,
+    autofillModalCloseBtn,
+    autofillModalCancelBtn,
+    autofillLoadJsonBtn,
+    autofillJsonTextareaEl,
+    autofillJsonErrorEl,
+    autofillApplyFitChkEl,
+    autofillApplyBtn,
   } = elements;
 
   const DEFAULT_PAGE_ADJ = {
@@ -203,6 +224,9 @@ export function createPdfRegionsEditor({
   let previewTimer = null;
   let renderSeq = 0;
   let lastSelection = { start: 0, end: 0 };
+  let isAutofillBusy = false;
+  let autofillBusyAction = null;
+  let preparedMapInfo = null;
 
   function normalizePageAdj(raw) {
     if (!raw || typeof raw !== "object") return { ...DEFAULT_PAGE_ADJ };
@@ -509,7 +533,12 @@ export function createPdfRegionsEditor({
 
   function hasOpenModal() {
     if (isAnyModalOpen?.()) return true;
-    for (const id of ["modal-confirm", "modal-new-profile", "modal-digital-pad"]) {
+    for (const id of [
+      "modal-confirm",
+      "modal-new-profile",
+      "modal-digital-pad",
+      "modal-autofill-json",
+    ]) {
       const el = document.getElementById(id);
       if (el && !el.classList.contains("is-hidden")) return true;
     }
@@ -701,6 +730,13 @@ export function createPdfRegionsEditor({
       titleSpan.textContent = reg.label;
       mainBtn.appendChild(titleSpan);
 
+      if (reg.id && reg.id !== reg.label) {
+        const idChip = document.createElement("span");
+        idChip.className = "region-item-id";
+        idChip.textContent = reg.id;
+        mainBtn.appendChild(idChip);
+      }
+
       const snippetSpan = document.createElement("span");
       snippetSpan.className = "region-item-snippet";
       const cleanSnippet = reg.text.replace(/\s+/g, " ").trim();
@@ -764,9 +800,16 @@ export function createPdfRegionsEditor({
 
       const lbl = document.createElement("span");
       lbl.className = "region-box-label";
-      lbl.textContent = overflowIds.has(reg.id)
-        ? `${reg.label} · ${t("regions.overflowBadge")}`
-        : reg.label;
+      const idSpan = document.createElement("span");
+      idSpan.className = "region-box-id";
+      idSpan.textContent = reg.id;
+      lbl.appendChild(idSpan);
+      if (reg.label && reg.label !== reg.id) {
+        lbl.appendChild(document.createTextNode(` · ${reg.label}`));
+      }
+      if (overflowIds.has(reg.id)) {
+        lbl.appendChild(document.createTextNode(` · ${t("regions.overflowBadge")}`));
+      }
       box.appendChild(lbl);
 
       for (const dir of ["nw", "ne", "sw", "se"]) {
@@ -781,12 +824,92 @@ export function createPdfRegionsEditor({
     }
   }
 
+  function syncAutofillUi() {
+    const hasDoc = Boolean(docInfo);
+    const hasRegions = regions.length > 0;
+    if (autofillScopeSelectEl) {
+      autofillScopeSelectEl.disabled = !hasDoc || isAutofillBusy;
+    }
+    if (autofillDetectBtn) {
+      autofillDetectBtn.disabled = !hasDoc || isAutofillBusy;
+      autofillDetectBtn.textContent =
+        isAutofillBusy && autofillBusyAction === "detect"
+          ? t("autofill.detectingBtn")
+          : t("autofill.detectBtn");
+    }
+    if (autofillPrepareBtn) {
+      autofillPrepareBtn.disabled = !hasDoc || !hasRegions || isAutofillBusy;
+      autofillPrepareBtn.textContent =
+        isAutofillBusy && autofillBusyAction === "prepare"
+          ? t("autofill.preparingBtn")
+          : t("autofill.prepareBtn");
+    }
+    if (autofillPasteBtn) {
+      autofillPasteBtn.disabled = !hasDoc || !hasRegions || isAutofillBusy;
+    }
+    if (autofillFitAllBtn) {
+      autofillFitAllBtn.disabled = !hasDoc || !hasRegions || isAutofillBusy;
+      autofillFitAllBtn.textContent =
+        isAutofillBusy && autofillBusyAction === "fit_all"
+          ? t("autofill.fittingAllBtn")
+          : t("autofill.fitAllBtn");
+    }
+
+    if (autofillApplyBtn) {
+      autofillApplyBtn.disabled = !hasDoc || !hasRegions || isAutofillBusy;
+      autofillApplyBtn.textContent =
+        isAutofillBusy && autofillBusyAction === "apply"
+          ? t("autofill.applyingBtn")
+          : t("autofill.applyBtn");
+    }
+    if (autofillLoadJsonBtn) autofillLoadJsonBtn.disabled = isAutofillBusy;
+    if (autofillModalCloseBtn) autofillModalCloseBtn.disabled = isAutofillBusy;
+    if (autofillModalCancelBtn) autofillModalCancelBtn.disabled = isAutofillBusy;
+    if (autofillJsonTextareaEl) autofillJsonTextareaEl.disabled = isAutofillBusy;
+    if (autofillApplyFitChkEl) autofillApplyFitChkEl.disabled = isAutofillBusy;
+
+    if (autofillBannerEl) {
+      const showBanner = Boolean(hasDoc && preparedMapInfo);
+      autofillBannerEl.classList.toggle("is-hidden", !showBanner);
+      if (showBanner && preparedMapInfo) {
+        if (autofillBannerStatusEl) {
+          autofillBannerStatusEl.textContent = preparedMapInfo.copied
+            ? t("autofill.bannerTitleCopied", {
+                images: preparedMapInfo.imagesCount,
+                count: preparedMapInfo.idsCount,
+              })
+            : t("autofill.bannerTitleManual", {
+                images: preparedMapInfo.imagesCount,
+                count: preparedMapInfo.idsCount,
+              });
+        }
+        if (autofillBannerDirInputEl) {
+          autofillBannerDirInputEl.value = preparedMapInfo.annotated_dir || "";
+          autofillBannerDirInputEl.title = preparedMapInfo.annotated_dir || "";
+        }
+        if (autofillPromptPreviewEl) {
+          autofillPromptPreviewEl.value = preparedMapInfo.prompt_text || "";
+          autofillPromptPreviewEl.classList.toggle(
+            "is-hidden",
+            !preparedMapInfo.promptExpanded
+          );
+        }
+        if (autofillBannerTogglePromptBtn) {
+          autofillBannerTogglePromptBtn.textContent = preparedMapInfo.promptExpanded
+            ? t("autofill.bannerTogglePromptHide")
+            : t("autofill.bannerTogglePromptShow");
+        }
+      }
+    }
+  }
+
   function syncAllUi(options = {}) {
     updateDocLabel();
     renderRegionsList();
     renderOverlayBoxes();
     renderDetailCard(options);
     syncAdjustmentsUi();
+    syncAutofillUi();
     renderThumbnailsRail();
   }
 
@@ -1094,6 +1217,8 @@ export function createPdfRegionsEditor({
       selectedId = null;
       nextRegionSeq = 1;
       nextLabelSeq = 1;
+      preparedMapInfo = null;
+      closeJsonModal();
     } else {
       const samePage = getPageRegions(currentPage);
       selectedId = samePage.length > 0 ? samePage[0].id : null;
@@ -1790,6 +1915,8 @@ export function createPdfRegionsEditor({
     syncSequenceCounters();
     overflowIds = new Set();
     currentPage = 0;
+    preparedMapInfo = null;
+    closeJsonModal();
 
     if (pdfDocInfo?.document && !pdfDocInfo.missing) {
       docInfo = buildDocInfoFromMeta(pdfDocInfo.document);
@@ -2186,6 +2313,503 @@ export function createPdfRegionsEditor({
     showToast(t("comics.presetDeletedToast"), "info");
   });
 
+  // Autofill offline workflow (Detect -> Prepare for AI -> Paste JSON -> Auto-fit all)
+  function buildAutofillRenderOptions() {
+    const settings = getRenderSettings?.() || {};
+    return {
+      cor_padrao: settings.cor_padrao,
+      espacamento: settings.espacamento,
+      ritmo_humano: false,
+      micro_variacao: settings.micro_variacao,
+      latex: settings.latex,
+      centralizar_equacoes: settings.centralizar_equacoes,
+      seed: settings.seed,
+      figures: settings.figures,
+      page_size_preset: settings.page_size_preset,
+      page_width_mm: settings.page_width_mm,
+      page_height_mm: settings.page_height_mm,
+      page_orientation: settings.page_orientation,
+    };
+  }
+
+  function showJsonModalError(message) {
+    if (!autofillJsonErrorEl) return;
+    if (!message) {
+      autofillJsonErrorEl.textContent = "";
+      autofillJsonErrorEl.classList.add("is-hidden");
+      return;
+    }
+    autofillJsonErrorEl.textContent = String(message);
+    autofillJsonErrorEl.classList.remove("is-hidden");
+  }
+
+  function openJsonModal() {
+    if (!autofillModalEl || isAutofillBusy) return;
+    if (!docInfo) {
+      showToast(t("toast.pdfRegionsNeedDoc"), "warning");
+      return;
+    }
+    if (regions.length === 0) {
+      showToast(t("autofill.needRegionsToast"), "warning");
+      return;
+    }
+    showJsonModalError("");
+    if (autofillApplyFitChkEl) autofillApplyFitChkEl.checked = true;
+    autofillModalEl.classList.remove("is-hidden");
+    syncAutofillUi();
+    setTimeout(() => autofillJsonTextareaEl?.focus(), 0);
+  }
+
+  function closeJsonModal({ force = false } = {}) {
+    if (!autofillModalEl) return;
+    if (isAutofillBusy && !force) return;
+    autofillModalEl.classList.add("is-hidden");
+    showJsonModalError("");
+  }
+
+  async function tryCopyText(text) {
+    if (!text) return false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fallback below for WebView2 environments without clipboard permission
+      }
+    }
+    return false;
+  }
+
+  async function copyPromptFromBanner() {
+    if (!preparedMapInfo?.prompt_text) return;
+    let copied = await tryCopyText(preparedMapInfo.prompt_text);
+    if (!copied && autofillPromptPreviewEl) {
+      preparedMapInfo.promptExpanded = true;
+      syncAutofillUi();
+      try {
+        autofillPromptPreviewEl.focus();
+        autofillPromptPreviewEl.select();
+        copied = Boolean(document.execCommand?.("copy"));
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      preparedMapInfo.copied = true;
+      syncAutofillUi();
+      showToast(t("autofill.promptCopiedToast"), "success");
+    } else {
+      preparedMapInfo.promptExpanded = true;
+      syncAutofillUi();
+      autofillPromptPreviewEl?.focus();
+      autofillPromptPreviewEl?.select();
+      showToast(t("autofill.promptCopyFailToast"), "warning");
+    }
+  }
+
+  function formatDetectSummaryToast(count, countsBySource) {
+    const parts = [];
+    const acro = Number(countsBySource?.acroform || 0);
+    const tbl = Number(countsBySource?.table_cell || 0);
+    const lines = Number(countsBySource?.ruled_lines || 0);
+    if (acro > 0) parts.push(t("autofill.sourceAcroform", { count: acro }));
+    if (tbl > 0) parts.push(t("autofill.sourceTables", { count: tbl }));
+    if (lines > 0) parts.push(t("autofill.sourceLines", { count: lines }));
+    if (parts.length > 0) {
+      return t("autofill.detectDoneDetailToast", {
+        count,
+        details: parts.join(", "),
+      });
+    }
+    return t("autofill.detectDoneToast", { count });
+  }
+
+  async function detectRegionsAuto() {
+    const a = api();
+    if (!a || !docInfo || isAutofillBusy) return;
+    if (typeof a.detectar_regioes_pdf_auto !== "function") return;
+
+    const scope = autofillScopeSelectEl?.value === "current" ? "current" : "all";
+    const affectedCount =
+      scope === "current" ? getPageRegions(currentPage).length : regions.length;
+
+    if (affectedCount > 0 && typeof confirmAction === "function") {
+      const msg =
+        scope === "current"
+          ? t("autofill.replaceConfirmPage", {
+              count: affectedCount,
+              page: currentPage + 1,
+            })
+          : t("autofill.replaceConfirmAll", { count: affectedCount });
+      const confirmed = await confirmAction(t("autofill.replaceConfirmTitle"), msg);
+      if (!confirmed) return;
+    }
+
+    isAutofillBusy = true;
+    autofillBusyAction = "detect";
+    syncAutofillUi();
+    try {
+      const pagesArg = scope === "current" ? [currentPage] : null;
+      const res = await a.detectar_regioes_pdf_auto(
+        docInfo.path,
+        pagesArg,
+        150,
+        true,
+        true,
+        true
+      );
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      const detectedRaw = Array.isArray(res.regions) ? res.regions : [];
+      if (detectedRaw.length === 0) {
+        showToast(t("autofill.detectEmptyToast"), "info");
+        return;
+      }
+
+      if (scope === "current") {
+        const kept = regions.filter((r) => r.page !== currentPage);
+        const usedIds = new Set(kept.map((r) => r.id));
+        let qSeq = 1;
+        const normalizedPage = detectedRaw.map((raw, idx) => {
+          const norm = normalizeRegionFromBackend(raw, `Q${idx + 1}`);
+          norm.page = currentPage;
+          if (usedIds.has(norm.id)) {
+            while (usedIds.has(`Q${qSeq}`)) qSeq += 1;
+            const prevId = norm.id;
+            norm.id = `Q${qSeq}`;
+            if (norm.label === prevId) norm.label = norm.id;
+          }
+          usedIds.add(norm.id);
+          return norm;
+        });
+        regions = [...kept, ...normalizedPage];
+        overflowIds = new Set(
+          Array.from(overflowIds).filter((id) =>
+            kept.some((r) => r.id === id)
+          )
+        );
+      } else {
+        regions = detectedRaw.map((raw, idx) =>
+          normalizeRegionFromBackend(raw, `Q${idx + 1}`)
+        );
+        overflowIds = new Set();
+      }
+
+      preparedMapInfo = null;
+      nextRegionSeq = 1;
+      nextLabelSeq = 1;
+      syncSequenceCounters();
+      showBoxes = true;
+
+      if (scope === "all" && getPageRegions(currentPage).length === 0) {
+        currentPage = regions[0].page;
+      }
+      const samePage = getPageRegions(currentPage);
+      selectedId = samePage.length > 0 ? samePage[0].id : null;
+
+      onChange?.();
+      syncAllUi({ forceSyncInputs: true });
+      await renderCurrentPagePreview({ forceFit: false });
+      showToast(
+        formatDetectSummaryToast(detectedRaw.length, res.counts_by_source),
+        "success"
+      );
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    } finally {
+      isAutofillBusy = false;
+      autofillBusyAction = null;
+      syncAutofillUi();
+    }
+  }
+
+  async function prepareAiMap() {
+    const a = api();
+    if (!a || !docInfo || isAutofillBusy) return;
+    if (regions.length === 0) {
+      showToast(t("autofill.needRegionsToast"), "warning");
+      return;
+    }
+    if (typeof a.preparar_mapa_ia_regioes !== "function") return;
+
+    isAutofillBusy = true;
+    autofillBusyAction = "prepare";
+    syncAutofillUi();
+    try {
+      const res = await a.preparar_mapa_ia_regioes(docInfo.path, regions, 150, true);
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      const images = Array.isArray(res.images) ? res.images : [];
+      const ids = Array.isArray(res.ids) ? res.ids : [];
+      const copied = await tryCopyText(res.prompt_text || "");
+      preparedMapInfo = {
+        annotated_dir: res.annotated_dir || res.out_dir || "",
+        prompt_text: res.prompt_text || "",
+        imagesCount: images.length,
+        idsCount: ids.length,
+        copied,
+        promptExpanded: !copied,
+      };
+      syncAutofillUi();
+      showToast(
+        copied
+          ? t("autofill.prepareCopiedToast", {
+              images: images.length,
+              count: ids.length,
+            })
+          : t("autofill.prepareManualToast", {
+              images: images.length,
+              count: ids.length,
+            }),
+        copied ? "success" : "info",
+        { durationMs: 6500 }
+      );
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    } finally {
+      isAutofillBusy = false;
+      autofillBusyAction = null;
+      syncAutofillUi();
+    }
+  }
+
+  async function loadAnswersJsonFile() {
+    const a = api();
+    if (!a || isAutofillBusy || typeof a.carregar_respostas_json_arquivo !== "function") {
+      return;
+    }
+    try {
+      const res = await a.carregar_respostas_json_arquivo();
+      if (res?.cancelled) return;
+      if (!res?.ok) {
+        showJsonModalError(res?.error || t("common.error"));
+        return;
+      }
+      if (autofillJsonTextareaEl) {
+        autofillJsonTextareaEl.value = String(res.content || "");
+      }
+      showJsonModalError("");
+      showToast(
+        t("autofill.jsonLoadedToast", { name: res.name || "respostas.json" }),
+        "info"
+      );
+    } catch (err) {
+      showJsonModalError(err?.message || t("common.error"));
+    }
+  }
+
+  async function applyPastedJson() {
+    const a = api();
+    if (!a || !docInfo || isAutofillBusy) return;
+    if (typeof a.aplicar_respostas_json_regioes !== "function") return;
+    const rawText = String(autofillJsonTextareaEl?.value || "").trim();
+    if (!rawText) {
+      showJsonModalError(t("autofill.emptyJsonError"));
+      autofillJsonTextareaEl?.focus();
+      return;
+    }
+
+    isAutofillBusy = true;
+    autofillBusyAction = "apply";
+    showJsonModalError("");
+    syncAutofillUi();
+    try {
+      const settings = getRenderSettings?.() || {};
+      const autoFit = Boolean(autofillApplyFitChkEl?.checked ?? true);
+      const res = await a.aplicar_respostas_json_regioes(
+        docInfo.path,
+        regions,
+        rawText,
+        settings.profile || "",
+        autoFit,
+        pageAdjustments,
+        buildAutofillRenderOptions()
+      );
+      if (!res?.ok) {
+        showJsonModalError(res?.error || t("common.error"));
+        return;
+      }
+      const nextRegions = Array.isArray(res.regions) ? res.regions : [];
+      regions = nextRegions.map((r, idx) =>
+        normalizeRegionFromBackend(r, `Q${idx + 1}`)
+      );
+      const ovList = Array.isArray(res.overflow_ids) ? res.overflow_ids : [];
+      if (autoFit) {
+        overflowIds = new Set(ovList);
+      }
+      const matched = Number(res.matched_count || 0);
+      const ignored = Array.isArray(res.ignored_ids) ? res.ignored_ids : [];
+
+      isAutofillBusy = false;
+      autofillBusyAction = null;
+      closeJsonModal({ force: true });
+      onChange?.();
+      syncAllUi({ forceSyncInputs: true });
+      await renderCurrentPagePreview({ forceFit: false });
+
+      if (matched === 0) {
+        showToast(
+          t("autofill.applyNoMatchToast", { ignored: ignored.length }),
+          "warning"
+        );
+      } else if (ovList.length > 0) {
+        showToast(
+          t("autofill.applyOverflowToast", {
+            matched,
+            ids: ovList.join(", "),
+          }),
+          "warning",
+          { durationMs: 7500 }
+        );
+      } else if (ignored.length > 0) {
+        showToast(
+          t("autofill.applyDoneIgnoredToast", {
+            matched,
+            ignored: ignored.length,
+          }),
+          "info"
+        );
+      } else {
+        showToast(t("autofill.applyDoneToast", { matched }), "success");
+      }
+    } catch (err) {
+      showJsonModalError(err?.message || t("common.error"));
+    } finally {
+      isAutofillBusy = false;
+      autofillBusyAction = null;
+      syncAutofillUi();
+    }
+  }
+
+  async function autoFitAllRegions() {
+    const a = api();
+    if (!a || !docInfo || isAutofillBusy) return;
+    if (regions.length === 0) {
+      showToast(t("autofill.needRegionsToast"), "warning");
+      return;
+    }
+    if (!regions.some((r) => r.text.trim())) {
+      showToast(t("autofill.fitAllNeedTextToast"), "warning");
+      return;
+    }
+    if (typeof a.auto_ajustar_todas_regioes !== "function") return;
+
+    isAutofillBusy = true;
+    autofillBusyAction = "fit_all";
+    syncAutofillUi();
+    try {
+      const settings = getRenderSettings?.() || {};
+      const res = await a.auto_ajustar_todas_regioes(
+        docInfo.path,
+        regions,
+        settings.profile || "",
+        pageAdjustments,
+        buildAutofillRenderOptions()
+      );
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      const nextRegions = Array.isArray(res.regions) ? res.regions : [];
+      regions = nextRegions.map((r, idx) =>
+        normalizeRegionFromBackend(r, `Q${idx + 1}`)
+      );
+      const ovList = Array.isArray(res.overflow_ids) ? res.overflow_ids : [];
+      overflowIds = new Set(ovList);
+      const count = Number(res.adjusted_count || 0);
+
+      onChange?.();
+      syncAllUi({ forceSyncInputs: true });
+      await renderCurrentPagePreview({ forceFit: false });
+
+      if (ovList.length > 0) {
+        showToast(
+          t("autofill.fitAllOverflowToast", {
+            count,
+            ids: ovList.join(", "),
+          }),
+          "warning",
+          { durationMs: 7500 }
+        );
+      } else {
+        showToast(t("autofill.fitAllDoneToast", { count }), "success");
+      }
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    } finally {
+      isAutofillBusy = false;
+      autofillBusyAction = null;
+      syncAutofillUi();
+    }
+  }
+
+  autofillDetectBtn?.addEventListener("click", () => {
+    detectRegionsAuto();
+  });
+  autofillPrepareBtn?.addEventListener("click", () => {
+    prepareAiMap();
+  });
+  autofillPasteBtn?.addEventListener("click", () => {
+    openJsonModal();
+  });
+  autofillFitAllBtn?.addEventListener("click", () => {
+    autoFitAllRegions();
+  });
+  autofillBannerCloseBtn?.addEventListener("click", () => {
+    preparedMapInfo = null;
+    syncAutofillUi();
+  });
+  autofillBannerCopyBtn?.addEventListener("click", () => {
+    copyPromptFromBanner();
+  });
+  autofillBannerOpenDirBtn?.addEventListener("click", async () => {
+    const a = api();
+    if (!a || !preparedMapInfo?.annotated_dir) return;
+    try {
+      const res = await a.open_in_os(preparedMapInfo.annotated_dir);
+      if (!res?.ok) showToast(res?.error || t("common.error"), "error");
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    }
+  });
+  autofillBannerTogglePromptBtn?.addEventListener("click", () => {
+    if (!preparedMapInfo) return;
+    preparedMapInfo.promptExpanded = !preparedMapInfo.promptExpanded;
+    syncAutofillUi();
+  });
+  autofillModalCloseBtn?.addEventListener("click", () => {
+    closeJsonModal();
+  });
+  autofillModalCancelBtn?.addEventListener("click", () => {
+    closeJsonModal();
+  });
+  autofillModalEl?.addEventListener("click", (e) => {
+    if (e.target === autofillModalEl) closeJsonModal();
+  });
+  autofillLoadJsonBtn?.addEventListener("click", () => {
+    loadAnswersJsonFile();
+  });
+  autofillApplyBtn?.addEventListener("click", () => {
+    applyPastedJson();
+  });
+  autofillJsonTextareaEl?.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      applyPastedJson();
+    }
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && autofillModalEl && !autofillModalEl.classList.contains("is-hidden")) {
+      e.preventDefault();
+      closeJsonModal();
+    }
+  });
+
   autoFitBtn?.addEventListener("click", async () => {
     const reg = getSelectedRegion();
     const a = api();
@@ -2276,6 +2900,7 @@ export function createPdfRegionsEditor({
       thumbsSeq += 1;
       preview.setLoading(false);
       finishInteraction();
+      closeJsonModal({ force: true });
       syncOverlayVisibility();
       thumbsRailEl?.classList.add("is-hidden");
     },

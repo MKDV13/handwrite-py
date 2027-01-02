@@ -1159,3 +1159,248 @@ def test_lote4_box_mode_colisao_pos_figura_matriz_overflow_e_legenda(
     )
     p_left[0].close()
     assert meta_left["overflow"] is True
+
+
+def _criar_pdf_tabela_e_pautas(destino: Path) -> Path:
+    """Cria PDF A4 de 2 paginas: tabela 4x3 (6 celulas vazias) e bloco de 4 pautas."""
+    from handwrite.paper import mm_to_pt
+
+    w_pt = mm_to_pt(210.0)
+    h_pt = mm_to_pt(297.0)
+    c = canvas.Canvas(str(destino), pagesize=(w_pt, h_pt), pageCompression=1)
+
+    # Pagina 0: tabela com cabecalho, rotulos A-C e 6 celulas vazias
+    c.setFont("Helvetica-Bold", 14)
+    c.setFillColorRGB(0, 0, 0)
+    c.drawString(mm_to_pt(20), h_pt - mm_to_pt(20), "Tabela de Respostas")
+    x0 = mm_to_pt(20)
+    col_widths = [mm_to_pt(25), mm_to_pt(70), mm_to_pt(70)]
+    y_top = h_pt - mm_to_pt(35)
+    row_h = mm_to_pt(16)
+    num_rows = 4
+    c.setStrokeColorRGB(0.1, 0.1, 0.1)
+    c.setLineWidth(1.0)
+    total_w = sum(col_widths)
+    for r in range(num_rows + 1):
+        yr = y_top - r * row_h
+        c.line(x0, yr, x0 + total_w, yr)
+    cx = x0
+    for cw in col_widths:
+        c.line(cx, y_top, cx, y_top - num_rows * row_h)
+        cx += cw
+    c.line(cx, y_top, cx, y_top - num_rows * row_h)
+    c.setFont("Helvetica-Bold", 11)
+    cx = x0
+    for text, cw in zip(("Item", "Resposta 1", "Resposta 2"), col_widths, strict=True):
+        c.drawCentredString(cx + cw / 2.0, y_top - row_h * 0.62, text)
+        cx += cw
+    c.setFont("Helvetica-Bold", 12)
+    for r_idx, lbl in enumerate(("A", "B", "C"), start=1):
+        yr = y_top - r_idx * row_h
+        c.drawCentredString(x0 + col_widths[0] / 2.0, yr - row_h * 0.62, lbl)
+    c.showPage()
+
+    # Pagina 1: bloco de 4 linhas pautadas com passo 10 mm
+    c.setFont("Helvetica", 13)
+    c.setFillColorRGB(0, 0, 0)
+    c.drawString(mm_to_pt(20), h_pt - mm_to_pt(25), "Dissertacao curta:")
+    c.setStrokeColorRGB(0.45, 0.50, 0.58)
+    c.setLineWidth(0.9)
+    y_first = h_pt - mm_to_pt(45)
+    step_pt = mm_to_pt(10.0)
+    for idx in range(4):
+        yl = y_first - idx * step_pt
+        c.line(mm_to_pt(20), yl, mm_to_pt(190), yl)
+    c.showPage()
+    c.save()
+    return destino
+
+
+def test_lote2_bridge_autofill_e2e_e_contratos_ui(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from handwrite import bridge_pdf_regions as bpr
+
+    pdf_path = _criar_pdf_tabela_e_pautas(tmp_path / "autofill_tabela_pautas.pdf")
+    ai_tmp_root = tmp_path / "ai_temp"
+    ai_tmp_root.mkdir()
+    opened_dirs: list[str] = []
+
+    monkeypatch.setattr(bpr.tempfile, "gettempdir", lambda: str(ai_tmp_root))
+    monkeypatch.setattr(
+        bpr, "_abrir_pasta_no_sistema", lambda p: opened_dirs.append(str(p))
+    )
+
+    bridge = HandwriteBridge(base_dir=tmp_path, resource_dir=ROOT_DIR)
+
+    # 1. detectar_regioes_pdf_auto em PDF sintetico (tabela + pautas)
+    det_all = bridge.detectar_regioes_pdf_auto(str(pdf_path), dpi=150)
+    assert det_all["ok"] is True
+    assert det_all["count"] == 7
+    assert [r["id"] for r in det_all["regions"]] == [f"Q{i}" for i in range(1, 8)]
+    assert det_all["counts_by_source"]["table_cell"] == 6
+    assert det_all["counts_by_source"]["ruled_lines"] == 1
+
+    # Filtro por pagina especifica
+    det_p1 = bridge.detectar_regioes_pdf_auto(str(pdf_path), pages=[1], dpi=150)
+    assert det_p1["ok"] is True
+    assert det_p1["count"] == 1
+    assert det_p1["counts_by_source"]["ruled_lines"] == 1
+
+    # Validacao de erro controlado em caminho invalido/UNC
+    assert bridge.detectar_regioes_pdf_auto(str(tmp_path / "inexistente.pdf"))["ok"] is False
+    assert bridge.detectar_regioes_pdf_auto(r"\\evil\share\lista.pdf")["ok"] is False
+
+    # 2. preparar_mapa_ia_regioes sobre lista editada (remove 1 falso positivo)
+    regioes_editadas = [dict(r) for r in det_all["regions"] if r["id"] != "Q4"]
+    prep = bridge.preparar_mapa_ia_regioes(
+        str(pdf_path), regioes_editadas, dpi=120, abrir_pasta=True
+    )
+    assert prep["ok"] is True
+    assert prep["opened"] is True
+    assert len(opened_dirs) == 1
+    assert Path(opened_dirs[0]).resolve() == Path(prep["annotated_dir"]).resolve()
+
+    out_dir = Path(prep["out_dir"])
+    ann_dir = Path(prep["annotated_dir"])
+    assert out_dir.is_relative_to(ai_tmp_root.resolve())
+    assert [Path(p).name for p in prep["images"]] == ["page_01.png", "page_02.png"]
+    for img_path in prep["images"]:
+        assert Path(img_path).is_file()
+        with Image.open(img_path) as im:
+            assert im.width > 100 and im.height > 100
+
+    slots_data = json.loads((out_dir / "slots.json").read_text(encoding="utf-8"))
+    template_data = json.loads(
+        (out_dir / "answers_template.json").read_text(encoding="utf-8")
+    )
+    expected_ids = [r["id"] for r in regioes_editadas]
+    assert [r["id"] for r in slots_data["regions"]] == expected_ids
+    assert list(template_data.keys()) == expected_ids
+    assert "Q4" not in template_data
+    assert prep["ids"] == expected_ids
+    for rid in expected_ids:
+        assert rid in prep["prompt_text"]
+
+    # abrir_pasta=False nao aciona explorador
+    prep_no_open = bridge.preparar_mapa_ia_regioes(
+        str(pdf_path), regioes_editadas[:2], dpi=120, abrir_pasta=False
+    )
+    assert prep_no_open["ok"] is True
+    assert prep_no_open["opened"] is False
+    assert len(opened_dirs) == 1
+
+    # 3. aplicar_respostas_json_regioes com cerca Markdown ```json ... ```
+    giant_text = "\n".join(
+        [f"Linha extensa demais numero {i} para caber na celula" for i in range(1, 25)]
+    )
+    fenced_json = (
+        "```json\n"
+        + json.dumps(
+            {
+                "Q1": "OK",
+                "Q2": giant_text,
+                "Q999": "Ignorado",
+            },
+            ensure_ascii=False,
+        )
+        + "\n```"
+    )
+    applied = bridge.aplicar_respostas_json_regioes(
+        str(pdf_path),
+        regioes_editadas,
+        fenced_json,
+        "assets/demo_profile",
+        auto_fit=True,
+    )
+    assert applied["ok"] is True
+    assert applied["matched_count"] == 2
+    assert applied["ignored_ids"] == ["Q999"]
+    assert "Q2" in applied["overflow_ids"]
+    assert "Q1" not in applied["overflow_ids"]
+    assert "Q1" in applied["scales"]
+    reg_map = {r["id"]: r for r in applied["regions"]}
+    assert reg_map["Q1"]["text"] == "OK"
+    assert reg_map["Q1"]["escala"] == pytest.approx(applied["scales"]["Q1"])
+    assert reg_map["Q2"]["text"] == giant_text
+
+    # Formato embrulhado {"answers": {...}} sem auto_fit
+    wrapped = bridge.aplicar_respostas_json_regioes(
+        str(pdf_path),
+        regioes_editadas,
+        json.dumps({"answers": {"Q3": "Resp embrulhada"}}),
+        "assets/demo_profile",
+        auto_fit=False,
+    )
+    assert wrapped["ok"] is True
+    assert wrapped["matched_count"] == 1
+    assert wrapped["scales"] == {}
+    assert next(r for r in wrapped["regions"] if r["id"] == "Q3")["text"] == "Resp embrulhada"
+
+    # Tratamento de JSON invalido
+    for bad_raw in ("{quebrado", "[]", "   ", "```json\n{invalido}\n```"):
+        bad_res = bridge.aplicar_respostas_json_regioes(
+            str(pdf_path),
+            regioes_editadas,
+            bad_raw,
+            "assets/demo_profile",
+        )
+        assert bad_res["ok"] is False
+        assert bad_res["error"]
+
+    # 4. auto_ajustar_todas_regioes em lote com regioes preenchidas + gigante + vazia
+    batch_regs = [dict(r) for r in regioes_editadas]
+    batch_by_id = {r["id"]: r for r in batch_regs}
+    batch_by_id["Q1"]["text"] = "42"
+    batch_by_id["Q2"]["text"] = giant_text
+    batch_by_id["Q7"]["text"] = "Resposta dissertativa curta nas linhas pautadas."
+    fitted = bridge.auto_ajustar_todas_regioes(
+        str(pdf_path),
+        batch_regs,
+        "assets/demo_profile",
+    )
+    assert fitted["ok"] is True
+    assert fitted["adjusted_count"] == 3
+    assert set(fitted["scales"].keys()) == {"Q1", "Q2", "Q7"}
+    assert "Q2" in fitted["overflow_ids"]
+    assert "Q1" not in fitted["overflow_ids"]
+    fitted_by_id = {r["id"]: r for r in fitted["regions"]}
+    assert fitted_by_id["Q1"]["escala"] == pytest.approx(fitted["scales"]["Q1"])
+    assert fitted_by_id["Q7"]["escala"] == pytest.approx(fitted["scales"]["Q7"])
+
+    # 5. carregar_respostas_json_arquivo em tmp_path + bloqueios de seguranca
+    ans_file = tmp_path / "respostas_ia.json"
+    ans_file.write_text('{"Q1": "Do arquivo"}', encoding="utf-8")
+    loaded_json = bridge.carregar_respostas_json_arquivo(str(ans_file))
+    assert loaded_json["ok"] is True
+    assert loaded_json["name"] == "respostas_ia.json"
+    assert '"Q1": "Do arquivo"' in loaded_json["content"]
+    assert bridge.carregar_respostas_json_arquivo(r"\\evil\share\a.json")["ok"] is False
+    txt_file = tmp_path / "nao_json.txt"
+    txt_file.write_text("oi", encoding="utf-8")
+    assert bridge.carregar_respostas_json_arquivo(str(txt_file))["ok"] is False
+
+    # 6. Contratos UI e paridade i18n das chaves autofill.*
+    html = (ROOT_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    for elem_id in (
+        'id="regions-autofill-bar"',
+        'id="btn-autofill-detect"',
+        'id="btn-autofill-prepare"',
+        'id="btn-autofill-paste"',
+        'id="btn-autofill-fit-all"',
+        'id="autofill-prepared-banner"',
+        'id="modal-autofill-json"',
+        'id="autofill-json-textarea"',
+        'id="chk-autofill-apply-fit"',
+        'id="btn-autofill-json-apply"',
+    ):
+        assert elem_id in html
+
+    dicts = _extract_i18n_dictionaries(ROOT_DIR / "ui" / "js" / "i18n.js")
+    autofill_keys_base = {k for k in dicts["pt-BR"] if k.startswith("autofill.")}
+    assert len(autofill_keys_base) >= 35
+    for lang in ("pt-BR", "en", "es", "ru", "fr"):
+        lang_af_keys = {k for k in dicts[lang] if k.startswith("autofill.")}
+        assert lang_af_keys == autofill_keys_base
+
+    assert ann_dir.is_dir()

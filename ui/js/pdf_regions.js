@@ -1026,7 +1026,7 @@ export function createPdfRegionsEditor({
     const pageRegs = getPageRegions(currentPage);
     countBadgeEl.textContent = String(pageRegs.length);
     regionsListEl.replaceChildren();
-    regionsEmptyEl.classList.toggle("is-hidden", pageRegs.length > 0);
+    regionsEmptyEl.classList.toggle("is-hidden", !docInfo || pageRegs.length > 0);
 
     for (const reg of pageRegs) {
       const item = document.createElement("div");
@@ -1307,6 +1307,42 @@ export function createPdfRegionsEditor({
     onChange?.();
     syncAllUi();
     schedulePreviewRender();
+  }
+
+  function nudgeSelectedRegion(dx, dy) {
+    const reg = getSelectedRegion();
+    if (!docInfo || !reg || reg.page !== currentPage || activeInteraction) {
+      return false;
+    }
+    const rect = overlayEl?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+    const nextX = round6(
+      clamp(reg.x + dx / rect.width, 0, Math.max(0, 1 - reg.w))
+    );
+    const nextY = round6(
+      clamp(reg.y + dy / rect.height, 0, Math.max(0, 1 - reg.h))
+    );
+    if (nextX === reg.x && nextY === reg.y) return false;
+    pushHistoryBeforeMutation();
+    reg.x = nextX;
+    reg.y = nextY;
+    onChange?.();
+    syncAllUi();
+    schedulePreviewRender();
+    return true;
+  }
+
+  function clearSelectionOrComparison() {
+    if (isComparingOriginal) {
+      setCompareOriginal(false);
+      return true;
+    }
+    if (!selectedId) return false;
+    selectedId = null;
+    renderRegionsList();
+    renderOverlayBoxes();
+    renderDetailCard();
+    return true;
   }
 
   function toNormalizedPoint(e) {
@@ -4090,6 +4126,10 @@ export function createPdfRegionsEditor({
     canRedo: () => redoStack.length > 0,
     undo,
     redo,
+    duplicateSelectedRegion,
+    nudgeSelectedRegion,
+    clearSelectionOrComparison,
+    isComparingOriginal: () => Boolean(isComparingOriginal),
     shouldIgnorePan: (e) => {
       if (e?.button === 1 || preview?.isSpacePanActive?.()) return false;
       return Boolean(
@@ -4138,6 +4178,7 @@ export function createPdfRegionsEditor({
     refreshThumbnails,
     goToPage,
     renderCurrentPagePreview,
+    goToRelativePage: (delta) => goToPage(currentPage + Number(delta || 0)),
     scheduleGlobalAutoPreview,
     exportFilledPdf,
     wrapSelection,

@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="pt-BR" data-theme="system">
+<html lang="pt-BR" data-theme="system" class="i18n-pending">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';" />
-  <title>HandwritePy</title>
+  <title data-i18n="app.title">HandwritePy</title>
   <link rel="stylesheet" href="styles/tokens.css" />
   <link rel="stylesheet" href="styles/app.css" />
 </head>
@@ -32,14 +32,14 @@
 
         <div class="brand">
           <span class="brand-mark" aria-hidden="true">H</span>
-          <span>HandwritePy</span>
+          <span data-i18n="app.title">HandwritePy</span>
         </div>
 
         <div class="project-group project-pill">
           <span id="project-badge" class="project-badge" title="">
             <span id="project-name-text" data-i18n="topbar.noProject">Sem projeto</span>
           </span>
-          <button id="btn-open-project" class="btn btn-sm" type="button" data-i18n="topbar.open">Abrir</button>
+          <button id="btn-open-project" class="btn btn-sm" type="button" data-i18n="topbar.open" data-i18n-title="topbar.openShortcutTitle">Abrir</button>
           <div class="recent-projects-wrap">
             <button
               id="btn-recent-projects"
@@ -68,7 +68,8 @@
               <div id="recent-projects-empty" class="recent-projects-empty is-hidden" data-i18n="recent.empty">Nenhum projeto recente.</div>
             </div>
           </div>
-          <button id="btn-save-project" class="btn btn-sm" type="button" data-i18n="topbar.save">Salvar</button>
+          <button id="btn-save-project" class="btn btn-sm" type="button" data-i18n="topbar.save" data-i18n-title="topbar.saveShortcutTitle">Salvar</button>
+          <button id="btn-save-as-project" class="btn btn-sm" type="button" data-i18n="topbar.saveAs" data-i18n-title="topbar.saveAsShortcutTitle">Salvar Como</button>
           <button
             id="btn-open-templates"
             class="btn btn-sm topbar-templates-btn"
@@ -147,7 +148,7 @@
           </div>
         </div>
 
-        <button id="btn-export-pdf" class="btn btn-primary topbar-export-btn" type="button" data-i18n="topbar.exportPdf">Exportar PDF</button>
+        <button id="btn-export-pdf" class="btn btn-primary topbar-export-btn" type="button" data-i18n="topbar.exportPdf" data-i18n-title="topbar.exportPdfShortcutTitle">Exportar PDF</button>
       </div>
     </header>
 
@@ -452,7 +453,7 @@
               ></div>
 
               <div class="editor-footer">
-                <span id="editor-stats">0 chars</span>
+                <span id="editor-stats" data-i18n="write.initialCharsCount">0 chars</span>
                 <span data-i18n="write.shortcutsHint">Tab indenta · Ctrl+Z / Ctrl+Y</span>
               </div>
 
@@ -556,7 +557,7 @@
                     <div class="page-adj-section">
                       <div class="page-adj-row">
                         <span class="page-adj-label" data-i18n="pageAdj.scanCleanTitle">Limpeza de scan</span>
-                        <button id="btn-scan-clean-auto" class="btn btn-sm" type="button" data-i18n="pageAdj.autoClean">Auto limpar</button>
+                        <button id="btn-scan-clean-auto" class="btn btn-sm" type="button" data-i18n="pageAdj.autoClean" data-i18n-title="pageAdj.autoCleanHint">Auto limpar</button>
                       </div>
                       <div class="sub-slider-block">
                         <div class="slider-header">
@@ -595,8 +596,13 @@
                 </div>
 
                 <div id="regions-list" class="regions-list"></div>
-                <div id="regions-list-empty" class="regions-empty-hint" data-i18n="regions.emptyHint">
-                  Carregue um PDF ou imagem e clique e arraste sobre a prévia para criar uma caixa de resposta.
+                <div id="regions-list-empty" class="regions-empty-hint empty-state">
+                  <svg class="empty-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="4" y="3" width="16" height="18" rx="2" />
+                    <path d="M8 8h8M8 12h5M8 16h3" />
+                  </svg>
+                  <span data-i18n="regions.emptyHint">Arraste na folha para criar uma caixa ou detecte campos automaticamente.</span>
+                  <button id="btn-empty-detect-acroform" class="btn btn-sm btn-secondary" type="button" data-i18n="regions.emptyDetectCta">Detectar campos</button>
                 </div>
 
                 <div id="region-detail-card" class="region-detail-card is-hidden">
@@ -667,7 +673,7 @@
 
                   <div class="region-overrides-row">
                     <label class="region-override-field">
-                      <span data-i18n="regions.alignLabel">Alinhar</span>
+                      <span data-i18n="regions.alignLabel" data-i18n-title="regions.alignHint">Alinhar</span>
                       <select id="region-align-select" class="select region-override-select">
                         <option value="left" data-i18n="regions.alignLeft">Esquerda</option>
                         <option value="center" data-i18n="regions.alignCenter">Centro</option>
@@ -704,7 +710,7 @@
                           </select>
                         </label>
                         <label class="region-override-field">
-                          <span data-i18n="comics.paddingLabel">Padding (%)</span>
+                          <span data-i18n="comics.paddingLabel" data-i18n-title="comics.paddingHint">Margem interna (%)</span>
                           <input id="region-padding-input" class="input region-override-input" type="number" min="0" max="25" step="1" value="0" />
                         </label>
                         <label class="region-override-field">
@@ -714,7 +720,7 @@
                       </div>
                       <div class="region-overrides-row">
                         <label class="region-override-field">
-                          <span data-i18n="comics.outlinePxLabel">Halo (px)</span>
+                          <span data-i18n="comics.outlinePxLabel" data-i18n-title="comics.outlineHint">Contorno claro (px)</span>
                           <input id="region-outline-px-input" class="input region-override-input" type="number" min="0" max="12" step="1" value="0" />
                         </label>
                         <label class="region-override-field">
@@ -836,7 +842,7 @@
                           <span data-i18n="pageSize.heightCm">Alt. (cm)</span>
                           <input id="input-page-height-cm" class="input page-dim-input" type="number" min="5" max="60" step="0.1" value="29.7" />
                         </label>
-                        <button id="btn-page-orientation" class="btn btn-sm page-orient-btn" type="button" data-i18n-title="pageSize.orientationToggleTitle" title="Alternar orientação Retrato / Paisagem">↕ Retr.</button>
+                        <button id="btn-page-orientation" class="btn btn-sm page-orient-btn" type="button" data-i18n="pageSize.portraitShort" data-i18n-title="pageSize.orientationToggleTitle" title="Alternar orientação Retrato / Paisagem">↕ Retr.</button>
                       </div>
                       <div id="page-fit-mode-block" class="page-fit-mode-block is-hidden">
                         <label class="control-label control-sub-label" for="select-page-fit-mode" data-i18n="pageSize.fitModeLabel">Ajuste da imagem/página</label>
@@ -898,12 +904,12 @@
                       <span class="control-label" data-i18n="write.optionsLabel">Opções de renderização</span>
                       <div class="checkbox-list">
                         <label class="check-row">
-                          <input id="chk-ritmo" type="checkbox" checked />
+                          <input id="chk-ritmo" type="checkbox" checked data-i18n-title="write.rhythmHint" />
                           <span data-i18n="write.optRhythm">Ritmo humano</span>
                         </label>
                         <div id="micro-variation-control" class="sub-slider-block" aria-disabled="false">
                           <div class="slider-header">
-                            <label class="control-label control-sub-label" for="slider-micro-variation" data-i18n="write.microVariationLabel">Micro-variação</label>
+                            <label class="control-label control-sub-label" for="slider-micro-variation" data-i18n="write.microVariationLabel" data-i18n-title="write.microVariationHint">Micro-variação</label>
                             <span id="val-micro-variation" class="slider-value">50%</span>
                           </div>
                           <input
@@ -946,7 +952,7 @@
                   </summary>
                   <div class="inspector-accordion-body">
                     <div class="control-block">
-                      <label class="control-label" for="select-export-quality" data-i18n="exportQuality.label">Qualidade da exportação</label>
+                      <label class="control-label" for="select-export-quality" data-i18n="exportQuality.label" data-i18n-title="exportQuality.hint">Qualidade da exportação</label>
                       <select id="select-export-quality" class="select">
                         <option value="lossless" data-i18n="exportQuality.lossless">Original / Sem perda (Recomendado)</option>
                         <option value="print_600" data-i18n="exportQuality.print600">Gráfica / Mangá (600 DPI)</option>
@@ -956,7 +962,7 @@
                     </div>
 
                     <div class="control-block booklet-block">
-                      <label class="check-row">
+                      <label class="check-row" title="Organiza as páginas para impressão e dobra em formato de livreto" data-i18n-title="booklet.hint">
                         <input id="chk-booklet-mode" type="checkbox" />
                         <span data-i18n="booklet.toggle">Exportar como livreto (2 por folha)</span>
                       </label>
@@ -1034,8 +1040,14 @@
                     <img id="preview-img" class="preview-img" alt="Prévia da página" data-i18n-alt="preview.imgAlt" draggable="false" />
                     <div id="regions-overlay" class="regions-overlay is-hidden" aria-label="Caixas de resposta" data-i18n-aria-label="regions.overlayAria"></div>
                   </div>
-                  <div id="preview-empty" class="preview-empty" data-i18n="preview.empty">
-                    Digite um texto no editor e clique em "Atualizar prévia" para visualizar sua caligrafia.
+                  <div id="preview-empty" class="preview-empty empty-state">
+                    <svg class="empty-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="5" y="3" width="14" height="18" rx="2" />
+                      <path d="M9 8h6M9 12h6M9 16h4" />
+                    </svg>
+                    <span class="preview-empty-message" data-i18n="preview.empty">Digite um texto no editor para visualizar sua caligrafia.</span>
+                    <button id="btn-empty-open-templates" class="btn btn-sm btn-secondary continuous-empty-action" type="button" data-i18n="preview.emptyTemplatesCta">Abrir modelos</button>
+                    <button id="btn-empty-load-pdf" class="btn btn-sm btn-secondary regions-empty-action is-hidden" type="button" data-i18n="preview.emptyLoadPdfCta">Carregar PDF ou imagem</button>
                   </div>
                   <div id="preview-loading" class="preview-loading is-hidden">
                     <span class="spinner" aria-hidden="true"></span>
@@ -1057,7 +1069,7 @@
                 <div class="preview-toolbar preview-hud-pill" role="toolbar" aria-label="Controles da prévia" data-i18n-aria-label="preview.hudAria">
                   <div class="preview-nav">
                     <button id="btn-prev-page" class="btn btn-sm preview-hud-btn" type="button" title="Anterior" data-i18n-title="preview.prevPage" disabled>&lt;</button>
-                    <span id="preview-page-label" class="page-counter">Pág 0 / 0</span>
+                    <span id="preview-page-label" class="page-counter" data-i18n="preview.emptyPageCounter">Pág 0 / 0</span>
                     <button id="btn-next-page" class="btn btn-sm preview-hud-btn" type="button" title="Próxima" data-i18n-title="preview.nextPage" disabled>&gt;</button>
                   </div>
 
@@ -1085,8 +1097,8 @@
                       data-i18n-title="preview.zoomInTitle"
                       data-i18n-aria-label="preview.zoomInTitle"
                     >+</button>
-                    <button id="btn-zoom-fit" class="btn btn-sm preview-hud-btn" type="button" data-i18n="preview.fit">Ajustar à tela</button>
-                    <button id="btn-refresh-preview" class="btn btn-sm btn-secondary preview-hud-refresh" type="button" data-i18n="preview.refresh">Atualizar prévia</button>
+                    <button id="btn-zoom-fit" class="btn btn-sm preview-hud-btn" type="button" data-i18n="preview.fit" data-i18n-title="preview.fitTitle">Ajustar à tela</button>
+                    <button id="btn-refresh-preview" class="btn btn-sm btn-secondary preview-hud-refresh" type="button" data-i18n="preview.refresh" data-i18n-title="preview.refreshTitle">Atualizar prévia</button>
                   </div>
                 </div>
               </div>
@@ -1319,7 +1331,7 @@
                   <div class="digital-target-card">
                     <div class="digital-target-top">
                       <span id="digital-char-position" class="glyph-unicode"></span>
-                      <span id="digital-char-vars-badge" class="digital-vars-badge">0 / 2 var. salva(s)</span>
+                      <span id="digital-char-vars-badge" class="digital-vars-badge" data-i18n="digital.initialCharVarsBadge">0 / 2 var. salva(s)</span>
                     </div>
 
                     <div class="digital-target-glyph-box">
@@ -1415,7 +1427,7 @@
                       <button id="btn-open-guide-pdf" class="btn" type="button" disabled data-i18n="sheets.openPdf">Abrir PDF</button>
                     </div>
 
-                    <div id="guide-status-box" class="status-box">Pronto para gerar a folha-guia.</div>
+                    <div id="guide-status-box" class="status-box" data-i18n="sheets.guideReady">Pronto para gerar a folha-guia.</div>
                   </div>
                 </div>
 
@@ -1477,7 +1489,7 @@
                     </div>
 
                     <div id="scan-progress-bar" class="indeterminate-bar is-hidden"></div>
-                    <div id="scan-status-box" class="status-box">Selecione um PDF escaneado ou imagens das páginas.</div>
+                    <div id="scan-status-box" class="status-box" data-i18n="sheets.scanReady">Selecione um PDF escaneado ou imagens das páginas.</div>
                   </div>
                 </div>
 
@@ -1578,11 +1590,11 @@
                 <div class="settings-card">
                   <div class="settings-row">
                     <div class="settings-row-info">
-                      <label class="settings-row-title" for="settings-seed-input" data-i18n="settings.seedTitle">Seed de aleatoriedade (opcional)</label>
+                      <label class="settings-row-title" for="settings-seed-input" data-i18n="settings.seedTitle" data-i18n-title="settings.seedHint">Variação da letra (opcional)</label>
                       <span class="settings-row-desc" data-i18n="settings.seedDesc">Informe um número inteiro para resultados reproduzíveis ou deixe vazio para aleatório.</span>
                     </div>
                     <div class="settings-row-control">
-                      <input id="settings-seed-input" class="input settings-seed-input" type="text" placeholder="Aleatório" data-i18n-placeholder="settings.seedPlaceholder" />
+                      <input id="settings-seed-input" class="input settings-seed-input" type="text" placeholder="Aleatório" data-i18n-placeholder="settings.seedPlaceholder" data-i18n-title="settings.seedHint" />
                     </div>
                   </div>
 
@@ -1881,6 +1893,26 @@
               <span class="shortcut-desc" data-i18n="shortcuts.previewHScroll">Rolar horizontalmente com zoom</span>
               <span class="shortcut-keys"><kbd>Shift</kbd><span class="kbd-sep">+</span><kbd data-i18n="shortcuts.keyScroll">Scroll</kbd></span>
             </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.previewRefresh">Atualizar prévia agora</span>
+              <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>Enter</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.previewZoomIn">Aumentar zoom</span>
+              <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>+</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.previewZoomOut">Diminuir zoom</span>
+              <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>-</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.previewFit">Ajustar à tela</span>
+              <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>0</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.previewPageNav">Página anterior / próxima</span>
+              <span class="shortcut-keys"><kbd>PageUp</kbd><span class="kbd-or">/</span><kbd>PageDown</kbd></span>
+            </li>
           </ul>
         </section>
 
@@ -1896,6 +1928,14 @@
               <span class="shortcut-keys"><kbd>Delete</kbd><span class="kbd-or">/</span><kbd>Backspace</kbd></span>
             </li>
             <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.regionsDuplicate">Duplicar região selecionada</span>
+              <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>D</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.regionsNudge">Mover região (10 px com Shift)</span>
+              <span class="shortcut-keys"><kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd></span>
+            </li>
+            <li class="shortcut-row">
               <span class="shortcut-desc" data-i18n="shortcuts.regionsApplyJson">Aplicar JSON de respostas (no modal)</span>
               <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>Enter</kbd></span>
             </li>
@@ -1905,6 +1945,10 @@
         <section class="shortcuts-group">
           <h4 class="shortcuts-group-title" data-i18n="shortcuts.catInterface">Projeto &amp; Interface</h4>
           <ul class="shortcuts-list">
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.projectOpen">Abrir projeto</span>
+              <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>O</kbd></span>
+            </li>
             <li class="shortcut-row">
               <span class="shortcut-desc" data-i18n="shortcuts.uiHelp">Abrir ou fechar este guia</span>
               <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>/</kbd><span class="kbd-or">/</span><kbd>?</kbd></span>
@@ -1924,6 +1968,14 @@
             <li class="shortcut-row">
               <span class="shortcut-desc" data-i18n="shortcuts.uiCloseModals">Fechar modais e popovers</span>
               <span class="shortcut-keys"><kbd>Esc</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.projectSaveAs">Salvar projeto como</span>
+              <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>Shift</kbd><span class="kbd-sep">+</span><kbd>S</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.exportPdf">Exportar PDF</span>
+              <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>E</kbd></span>
             </li>
           </ul>
         </section>

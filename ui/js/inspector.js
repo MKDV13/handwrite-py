@@ -148,6 +148,42 @@ function createGuideLine(className, topPx, labelText) {
   return line;
 }
 
+function createEmptyState(message, actionLabel = null, onAction = null, actionId = null) {
+  const container = document.createElement("div");
+  container.className = "empty-state inspector-empty-state";
+  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  icon.setAttribute("class", "empty-state-icon");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("fill", "none");
+  icon.setAttribute("stroke", "currentColor");
+  icon.setAttribute("stroke-width", "1.7");
+  icon.setAttribute("stroke-linecap", "round");
+  icon.setAttribute("stroke-linejoin", "round");
+  icon.setAttribute("aria-hidden", "true");
+  const outline = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  outline.setAttribute("x", "4");
+  outline.setAttribute("y", "3");
+  outline.setAttribute("width", "16");
+  outline.setAttribute("height", "18");
+  outline.setAttribute("rx", "2");
+  const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  line.setAttribute("d", "M8 8h8M8 12h5M8 16h3");
+  icon.append(outline, line);
+  const description = document.createElement("p");
+  description.textContent = message;
+  container.append(icon, description);
+  if (actionLabel && onAction) {
+    const action = document.createElement("button");
+    action.type = "button";
+    action.className = "btn btn-sm btn-secondary";
+    if (actionId) action.id = actionId;
+    action.textContent = actionLabel;
+    action.addEventListener("click", onAction);
+    container.appendChild(action);
+  }
+  return container;
+}
+
 export function createInspector({
   elements,
   api,
@@ -240,6 +276,7 @@ export function createInspector({
   }
 
   function renderMissingGrid() {
+    elements.glyphGrid.replaceChildren();
     elements.glyphGrid.classList.add("is-hidden");
     elements.missingGrid.classList.remove("is-hidden");
     elements.missingGrid.replaceChildren();
@@ -267,6 +304,21 @@ export function createInspector({
     );
 
     if (combined.length === 0) {
+      if (searchQuery) {
+        elements.missingGrid.appendChild(
+          createEmptyState(
+            t("profiles.searchNoResults"),
+            t("profiles.clearSearchCta"),
+            () => {
+              searchQuery = "";
+              elements.searchInput.value = "";
+              render();
+            },
+            "btn-empty-clear-glyph-search"
+          )
+        );
+        return;
+      }
       const msg = document.createElement("div");
       msg.style.color = "var(--success)";
       msg.textContent = t("profiles.noMissing");
@@ -275,10 +327,17 @@ export function createInspector({
     }
 
     if (filtered.length === 0) {
-      const msg = document.createElement("div");
-      msg.style.color = "var(--text-muted)";
-      msg.textContent = t("profiles.emptyGlyphs");
-      elements.missingGrid.appendChild(msg);
+      const empty = createEmptyState(
+        t("profiles.searchNoResults"),
+        t("profiles.clearSearchCta"),
+        () => {
+          searchQuery = "";
+          elements.searchInput.value = "";
+          render();
+        },
+        "btn-empty-clear-glyph-search"
+      );
+      elements.missingGrid.appendChild(empty);
       return;
     }
 
@@ -309,6 +368,7 @@ export function createInspector({
   }
 
   function renderGlyphGrid() {
+    elements.missingGrid.replaceChildren();
     elements.missingGrid.classList.add("is-hidden");
     elements.glyphGrid.classList.remove("is-hidden");
     elements.glyphGrid.replaceChildren();
@@ -319,9 +379,32 @@ export function createInspector({
     const readonly = Boolean(currentData?.readonly);
 
     if (glyphs.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "status-box";
-      empty.textContent = t("profiles.emptyGlyphs");
+      const isDemo = Boolean(currentData?.readonly);
+      const onEmptyAction = () => {
+        if (!currentData || !currentProfile) {
+          elements.newProfileBtn?.click();
+        } else if (isDemo) {
+          elements.demoCreateProfileBtn?.click();
+        } else {
+          elements.digitalPadButton?.click();
+        }
+      };
+      const empty = createEmptyState(
+        searchQuery ? t("profiles.searchNoResults") : t("profiles.emptyGlyphsHint"),
+        searchQuery
+          ? t("profiles.clearSearchCta")
+          : isDemo
+            ? t("profiles.emptyGlyphsDemoCta")
+            : t("profiles.emptyGlyphsCta"),
+        searchQuery
+          ? () => {
+              searchQuery = "";
+              elements.searchInput.value = "";
+              render();
+            }
+          : onEmptyAction,
+        searchQuery ? "btn-empty-clear-glyph-search" : "btn-empty-open-pad"
+      );
       elements.glyphGrid.appendChild(empty);
       return;
     }

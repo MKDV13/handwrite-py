@@ -276,18 +276,26 @@ export function createPreview({
       externalTotalPages = 0;
       externalPageIndex = 0;
     }
+    const messageEl = emptyEl.querySelector(".preview-empty-message");
+    const setEmptyMessage = (text) => {
+      if (messageEl) {
+        messageEl.textContent = text;
+      } else {
+        emptyEl.textContent = text;
+      }
+    };
     if (key) {
       emptyKey = key;
       emptyRawMessage = null;
-      emptyEl.textContent = t(emptyKey);
+      setEmptyMessage(t(emptyKey));
     } else if (message) {
       emptyKey = null;
       emptyRawMessage = message;
-      emptyEl.textContent = message;
+      setEmptyMessage(message);
     } else {
       emptyKey = "preview.empty";
       emptyRawMessage = null;
-      emptyEl.textContent = t(emptyKey);
+      setEmptyMessage(t(emptyKey));
     }
     renderPage();
     updateFooter();
@@ -526,14 +534,20 @@ export function createPreview({
     setExternalNavHandler,
     clear,
     fitToViewport,
+    zoomIn: () => setZoom(zoom + ZOOM_STEP),
+    zoomOut: () => setZoom(zoom - ZOOM_STEP),
+    resetZoom: () => fitToViewport({ force: true }),
     getZoom: () => zoom,
     isSpacePanActive: () => isSpacePressed,
     syncInteractionMode: () => updatePanClasses(),
     refreshLabels: () => {
       if (pages.length === 0) {
-        emptyEl.textContent = emptyKey
+        const message = emptyKey
           ? t(emptyKey)
           : emptyRawMessage || t("preview.empty");
+        const messageEl = emptyEl.querySelector(".preview-empty-message");
+        if (messageEl) messageEl.textContent = message;
+        else emptyEl.textContent = message;
       }
       const total = externalNavHandler ? (externalTotalPages || 0) : pages.length;
       const activeIdx = externalNavHandler ? externalPageIndex : currentIndex;

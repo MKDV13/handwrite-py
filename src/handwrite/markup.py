@@ -148,6 +148,7 @@ class ImageBlock:
     caption: str | None = None
     caption_rgb: tuple[int, int, int] = (20, 20, 20)
     caption_styled: tuple[StyledChar, ...] | None = None
+    align: str = "center"
 
 
 def is_safe_figure_id(raw_id: str) -> bool:
@@ -448,6 +449,7 @@ def parse_image_block_line(
 
     width_ratio = FIGURE_WIDTH_DEFAULT
     caption: str | None = None
+    align = "center"
     for part in parts[1:]:
         eq_idx = next((idx for idx, (ch, _) in enumerate(part) if ch == "="), None)
         if eq_idx is None:
@@ -456,6 +458,16 @@ def parse_image_block_line(
         val_clean = "".join(ch for ch, _ in part[eq_idx + 1 :]).strip()
         if key_norm in ("largura", "width"):
             width_ratio = _parse_width_ratio(val_clean)
+        elif key_norm in ("alinhar", "align"):
+            align = val_clean.lower()
+            if align in ("left", "esquerda"):
+                align = "left"
+            elif align in ("center", "centro"):
+                align = "center"
+            elif align in ("right", "direita"):
+                align = "right"
+            else:
+                align = "center"
         elif key_norm in ("legenda", "caption"):
             caption = val_clean if val_clean else None
 
@@ -464,6 +476,7 @@ def parse_image_block_line(
         width_ratio=width_ratio,
         caption=caption,
         caption_rgb=caption_rgb,
+        align=align,
     )
 
 
@@ -487,6 +500,7 @@ def parse_image_block_stream(
     width_ratio = FIGURE_WIDTH_DEFAULT
     caption: str | None = None
     caption_styled: tuple[StyledChar, ...] | None = None
+    align = "center"
     caption_rgb = line_stream[0][1] if line_stream else default_rgb
 
     for part in parts[1:]:
@@ -497,6 +511,16 @@ def parse_image_block_stream(
         val_stream = _strip_pair_stream(part[eq_idx + 1 :])
         if key_norm in ("largura", "width"):
             width_ratio = _parse_width_ratio("".join(ch for ch, _ in val_stream))
+        elif key_norm in ("alinhar", "align"):
+            align_value = "".join(ch for ch, _ in val_stream).strip().lower()
+            align = {
+                "left": "left",
+                "esquerda": "left",
+                "center": "center",
+                "centro": "center",
+                "right": "right",
+                "direita": "right",
+            }.get(align_value, "center")
         elif key_norm in ("legenda", "caption"):
             if val_stream:
                 caption_rgb = val_stream[0][1]
@@ -514,6 +538,7 @@ def parse_image_block_stream(
         caption=caption,
         caption_rgb=caption_rgb,
         caption_styled=caption_styled,
+        align=align,
     )
 
 

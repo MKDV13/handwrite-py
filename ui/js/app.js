@@ -8,6 +8,7 @@ import {
   setLanguage,
   t,
   translatePaperPreset,
+  applyTranslations,
 } from "./i18n.js";
 import { createInspector } from "./inspector.js";
 import { createModals, trapModalFocus } from "./modals.js";
@@ -16,6 +17,7 @@ import { createPreview } from "./preview.js";
 import { createProjectIo } from "./project_io.js";
 import { createDndHandlers } from "./dnd.js";
 import { createSheets } from "./sheets.js";
+import { createShortcuts } from "./shortcuts.js";
 import {
   clampSplitRatio,
   createUpdatesController,
@@ -32,6 +34,13 @@ import {
   STORAGE_THEME_KEY,
   uiLangToContentLang,
 } from "./settings.js";
+
+const i18nFallbackTimer = setTimeout(() => {
+  document.documentElement.classList.remove("i18n-pending");
+}, 600);
+applyTranslations();
+document.documentElement.classList.remove("i18n-pending");
+clearTimeout(i18nFallbackTimer);
 const PREVIEW_MAX_PAGES = 10;
 const AUTO_PREVIEW_TEXT_SHORT_MS = 320;
 const AUTO_PREVIEW_TEXT_LONG_MS = 650;
@@ -496,6 +505,7 @@ async function initApp() {
   const recentProjectsEmpty = document.getElementById("recent-projects-empty");
   const btnClearRecentProjects = document.getElementById("btn-clear-recent-projects");
   const btnSaveProject = document.getElementById("btn-save-project");
+  const btnSaveAsProject = document.getElementById("btn-save-as-project");
   const btnImportDoc = document.getElementById("btn-import-doc");
   const btnExportPdf = document.getElementById("btn-export-pdf");
   const btnExportPngs = document.getElementById("btn-export-pngs");
@@ -1869,6 +1879,12 @@ async function initApp() {
     invalidateContinuousPreview();
     state.writeMode = norm;
     const isRegions = norm === "pdf_regions";
+    document
+      .getElementById("btn-empty-open-templates")
+      ?.classList.toggle("is-hidden", isRegions);
+    document
+      .getElementById("btn-empty-load-pdf")
+      ?.classList.toggle("is-hidden", !isRegions);
 
     views.write?.classList.toggle("is-pdf-regions-mode", isRegions);
     btnModeContinuous?.classList.toggle("is-active", !isRegions);
@@ -1958,6 +1974,9 @@ async function initApp() {
   const inspector = createInspector({
     elements: {
       profileSelect: document.getElementById("inspector-profile-select"),
+      newProfileBtn: document.getElementById("btn-new-profile"),
+      demoCreateProfileBtn: document.getElementById("btn-demo-create-profile"),
+      digitalPadButton: document.getElementById("btn-profiles-go-digital"),
       readonlyBadge: document.getElementById("inspector-readonly-badge"),
       demoCallout: document.getElementById("inspector-demo-callout"),
       demoCreateProfileBtn: document.getElementById("btn-demo-create-profile"),
@@ -2849,6 +2868,43 @@ async function initApp() {
     handleExportCbz,
   } = projectIo;
 
+  async function handleSaveProjectAs() {
+    if (isSavingProject) return false;
+    isSavingProject = true;
+    btnSaveProject.disabled = true;
+    try {
+      const dialog = await api.save_project_dialog();
+      if (!dialog?.ok) {
+        showToast(formatBackendError(dialog, "common.error"), "error");
+        return false;
+      }
+      if (dialog.cancelled || !dialog.path) return false;
+      const result = await api.save_project(buildProjectState(), dialog.path);
+      if (!result?.ok) {
+        showToast(formatBackendError(result, "common.error"), "error");
+        return false;
+      }
+      state.currentProjectPath = result.path;
+      state.currentProjectDisplayName = null;
+      setDirtyState(false);
+      if (Array.isArray(result.recent_projects)) {
+        state.recentProjects = result.recent_projects;
+        renderRecentProjectsList();
+      }
+      showToast(
+        t("toast.projectSaved", { name: result.path.split(/[\\/]/).pop() }),
+        "success"
+      );
+      return true;
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+      return false;
+    } finally {
+      isSavingProject = false;
+      btnSaveProject.disabled = false;
+    }
+  }
+
   window.__handwriteSaveAndClose = async () => {
     const saved = await handleSaveProject();
     if (saved && !state.dirty) {
@@ -3528,24 +3584,6 @@ async function initApp() {
     }
   });
 
-  document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape") return;
-    if (missingPopoverOpen) {
-      e.preventDefault();
-      setMissingPopoverOpen(false, { restoreFocus: true });
-      return;
-    }
-    if (quickPrefsOpen) {
-      e.preventDefault();
-      setQuickPrefsOpen(false, { restoreFocus: true });
-      return;
-    }
-    if (recentProjectsOpen) {
-      e.preventDefault();
-      setRecentProjectsOpen(false, { restoreFocus: true });
-    }
-  });
-
   // Hydrate inspector accordion open/closed state BEFORE binding toggle listeners
   inspectorAccordions.forEach((detailsEl) => {
     const id = detailsEl.dataset.accordionId;
@@ -3570,6 +3608,7 @@ async function initApp() {
 
   btnOpenProject.addEventListener("click", handleOpenProject);
   btnSaveProject.addEventListener("click", handleSaveProject);
+  btnSaveAsProject?.addEventListener("click", handleSaveProjectAs);
   btnImportDoc?.addEventListener("click", handleImportDocumentClick);
   btnExportPdf.addEventListener("click", handleExportPdf);
   btnExportPngs?.addEventListener("click", () =>
@@ -3672,6 +3711,19 @@ async function initApp() {
       }
     },
     true
+  );
+
+  document.getElementById("btn-empty-open-templates")?.addEventListener(
+    "click",
+    () => btnOpenTemplates?.click()
+  );
+  document.getElementById("btn-empty-load-pdf")?.addEventListener(
+    "click",
+    () => document.getElementById("btn-load-pdf-doc")?.click()
+  );
+  document.getElementById("btn-empty-detect-acroform")?.addEventListener(
+    "click",
+    () => document.getElementById("btn-detect-acroform")?.click()
   );
   document.getElementById("input-hex")?.addEventListener(
     "keydown",
@@ -4105,6 +4157,58 @@ async function initApp() {
       if (isAnyModalOpen()) return;
       handleSaveProject();
     }
+  });
+
+  createShortcuts({
+    getActiveView: () => state.activeView,
+    getWriteMode: () => state.writeMode,
+    isModalOpen: isAnyModalOpen,
+    isPopoverOpen: () =>
+      missingPopoverOpen ||
+      quickPrefsOpen ||
+      recentProjectsOpen ||
+      Boolean(
+        document.getElementById("latex-tray-popover") &&
+          !document.getElementById("latex-tray-popover").classList.contains("is-hidden")
+      ),
+    closePopover: () => {
+      if (missingPopoverOpen) {
+        setMissingPopoverOpen(false, { restoreFocus: true });
+      } else if (quickPrefsOpen) {
+        setQuickPrefsOpen(false, { restoreFocus: true });
+      } else if (recentProjectsOpen) {
+        setRecentProjectsOpen(false, { restoreFocus: true });
+      } else {
+        editor.closeLatexPopover?.();
+      }
+    },
+    openProject: handleOpenProject,
+    saveAs: handleSaveProjectAs,
+    exportPdf: () => btnExportPdf.click(),
+    refreshPreview: () => {
+      if (state.writeMode === "pdf_regions") {
+        if (pdfRegions.hasDocument()) {
+          pdfRegions.renderCurrentPagePreview({ forceFit: false });
+        }
+      } else {
+        runPreview();
+      }
+    },
+    zoomIn: () => preview.zoomIn(),
+    zoomOut: () => preview.zoomOut(),
+    fitPreview: () => preview.fitToViewport({ force: true }),
+    duplicateRegion: () => pdfRegions.duplicateSelectedRegion(),
+    nudgeRegion: (dx, dy) => pdfRegions.nudgeSelectedRegion(dx, dy),
+    navigatePage: (delta) => {
+      if (state.writeMode === "pdf_regions") {
+        pdfRegions.goToRelativePage(delta);
+      } else {
+        document
+          .getElementById(delta < 0 ? "btn-prev-page" : "btn-next-page")
+          ?.click();
+      }
+    },
+    clearRegionSelection: () => pdfRegions.clearSelectionOrComparison(),
   });
 
   // Initial state hydration

@@ -256,7 +256,11 @@ body {
   background: var(--bg-app);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
-  transition: background-color var(--transition-fast), color var(--transition-fast);
+  transition: background-color var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
+}
+
+html.i18n-pending body {
+  opacity: 0;
 }
 
 button,
@@ -403,6 +407,7 @@ select {
 }
 
 .project-pill .btn-sm {
+  min-width: 0;
   height: 24px;
   padding: 0 9px;
   border-radius: var(--radius-pill);
@@ -410,6 +415,8 @@ select {
   background: transparent;
   color: var(--text-secondary);
   font-size: 11.5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .project-pill .btn-sm:hover:not(:disabled) {
@@ -1498,6 +1505,8 @@ body.is-col-resizing * {
   border-radius: var(--radius-md);
   color: var(--text-primary);
   font-size: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-weight: 600;
   letter-spacing: -0.005em;
   transition: background-color var(--transition-fast);
@@ -1522,9 +1531,8 @@ body.is-col-resizing * {
 
 .inspector-accordion-title {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .inspector-accordion-badge {
@@ -1533,7 +1541,9 @@ body.is-col-resizing * {
   font-weight: 600;
   letter-spacing: 0.01em;
   color: var(--text-muted);
-  white-space: nowrap;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
   flex-shrink: 0;
 }
 
@@ -1920,7 +1930,7 @@ input[type="range"].range:disabled {
 .preview-empty {
   text-align: center;
   padding: 24px;
-  max-width: 260px;
+  max-width: 360px;
   color: var(--text-muted);
   font-size: 12.5px;
 }
@@ -3415,6 +3425,7 @@ kbd {
 
 .regions-doc-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 7px 8px;
@@ -3625,6 +3636,39 @@ kbd {
   padding: 10px;
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-sm);
+  text-align: center;
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.empty-state > p,
+.empty-state > span {
+  margin: 0;
+  max-width: 100%;
+}
+
+.empty-state-icon {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
+.inspector-empty-state {
+  width: 100%;
+  min-height: 150px;
+  padding: 18px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
   text-align: center;
 }
 
@@ -4239,6 +4283,33 @@ kbd {
 }
 
 @media (max-width: 860px) {
+  .topbar {
+    min-width: 0;
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 50px;
+  }
+
+  .topbar-left,
+  .topbar-right,
+  .topbar-center,
+  .project-group {
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .regions-tools-bar,
+  .regions-page-ops,
+  .inspector-accordion-header {
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .btn {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
   .write-grid,
   .write-grid.inspector-collapsed {
     grid-template-columns: minmax(0, 1fr);

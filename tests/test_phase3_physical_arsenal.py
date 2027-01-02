@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import random
 import sys
+import warnings
 from pathlib import Path
 
 import cv2
@@ -43,10 +45,12 @@ from handwrite.renderer import (  # noqa: E402
     renderizar_paginas,
     renderizar_texto,
 )
+from handwrite.renderer_items import _calcular_stroke_width_perfil  # noqa: E402
 from handwrite.renderer_pdf_regions import renderizar_lista_pdf_regioes  # noqa: E402
 from handwrite.scanner import (  # noqa: E402
     VALID_FINISH_MODES,
     _finalizar_pagina_foto_mesa,
+    _gerar_fundo_mesa_procedural,
     resolver_finish_mode,
 )
 
@@ -652,3 +656,141 @@ def test_a4_06_foto_mesa_composicao_completa_e_regioes(tmp_path: Path) -> None:
     assert res_txt["num_paginas"] == 1
     assert Path(res_txt["pdf"]).is_file()
     assert len(res_txt["pngs"]) == 1 and Path(res_txt["pngs"][0]).is_file()
+
+
+def test_a4_06_foto_mesa_oclusao_contato_e_madeira_procedural() -> None:
+    w, h = 1116, 1579
+    dpi = PREVIEW_CONTINUOUS_DPI
+    px_per_mm = float(dpi) / 25.4
+    sheet = np.full((h, w, 3), 248, dtype=np.uint8)
+
+    for style in ("dark_wood", "matte_neutral"):
+        d0 = _finalizar_pagina_foto_mesa(
+            sheet, random.Random(314), dpi=dpi, page_index=0, desk_style=style
+        )
+        d0_rep = _finalizar_pagina_foto_mesa(
+            sheet, random.Random(314), dpi=dpi, page_index=0, desk_style=style
+        )
+        d1 = _finalizar_pagina_foto_mesa(
+            sheet, random.Random(314), dpi=dpi, page_index=1, desk_style=style
+        )
+        try:
+            assert d0.mode == "RGB" and d0.size == (w, h)
+            a0 = np.asarray(d0, dtype=np.uint8)
+            a1 = np.asarray(d1, dtype=np.uint8)
+            assert np.array_equal(a0, np.asarray(d0_rep, dtype=np.uint8))
+            assert not np.array_equal(a0, a1)
+
+            gray = cv2.cvtColor(a0, cv2.COLOR_RGB2GRAY)
+            sheet_bin = (gray > 155).astype(np.uint8)
+            k_skip = max(3, int(round(2.0 * 2 + 1)) | 1)
+            k_near = max(5, int(round(2.8 * px_per_mm * 2 + 1)) | 1)
+            k_far = max(15, int(round(10.0 * px_per_mm * 2 + 1)) | 1)
+            dil_skip = cv2.dilate(sheet_bin, np.ones((k_skip, k_skip), np.uint8))
+            dil_near = cv2.dilate(sheet_bin, np.ones((k_near, k_near), np.uint8))
+            dil_far = cv2.dilate(sheet_bin, np.ones((k_far, k_far), np.uint8))
+
+            near_ring = (dil_near > 0) & (dil_skip == 0)
+            outer_desk = dil_far == 0
+            assert int(np.count_nonzero(near_ring)) > 1000
+            assert int(np.count_nonzero(outer_desk)) > 1000
+
+            near_lum = float(gray[near_ring].mean())
+            outer_lum = float(gray[outer_desk].mean())
+            assert near_lum < outer_lum - 5.0, (
+                f"{style}: oclusao de contato deveria escurecer borda "
+                f"(near={near_lum:.2f}, outer={outer_lum:.2f})"
+            )
+
+            if style == "dark_wood":
+                outer_rgb = a0[outer_desk].astype(np.float32)
+                outer_std = float(gray[outer_desk].std())
+                rb_diff = float((outer_rgb[:, 0] - outer_rgb[:, 2]).mean())
+                assert 1.5 < outer_std < 20.0
+                assert 3.0 < rb_diff < 35.0
+        finally:
+            d0.close()
+            d0_rep.close()
+            d1.close()
+
+    # Verifica ausencia de bandas senoidais periodicas (>= 4 ciclos na altura) no perfil vertical da madeira.
+    wood = _gerar_fundo_mesa_procedural(
+        900, 1200, random.Random(42), desk_style="dark_wood"
+    )
+    prof = wood.mean(axis=(1, 2)).astype(np.float64)
+    prof -= prof.mean()
+    power = np.abs(np.fft.rfft(prof)) ** 2
+    ac_power = power[1:]
+    periodic_power = power[4:]
+    total_ac = float(ac_power.sum())
+    assert total_ac > 0.0
+    max_peak_ratio = float(periodic_power.max() / total_ac)
+    assert max_peak_ratio < 0.35, f"pico senoidal periodico detectado: {max_peak_ratio:.3f}"
+
+
+def test_runtime_warning_zero_umr_sum_stroke_width(tmp_path: Path) -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+
+        # Glifos solidos 100% opacos nao devem disparar overflow em distanceTransform/median.
+        solid_img = Image.new("L", (60, 80), 255)
+        try:
+            cache_solid = {"a": [({"largura": 60, "altura": 80, "alinhamento": "base"}, solid_img)]}
+            assert _calcular_stroke_width_perfil(cache_solid) is None
+        finally:
+            solid_img.close()
+
+        # Glifo com traco realista retorna espessura finita sem warnings.
+        stroke_arr = np.zeros((80, 60), dtype=np.uint8)
+        cv2.line(stroke_arr, (12, 12), (48, 68), 255, 8, lineType=cv2.LINE_AA)
+        stroke_img = Image.fromarray(stroke_arr, mode="L")
+        try:
+            cache_stroke = {"a": [({"largura": 60, "altura": 80, "alinhamento": "base"}, stroke_img)]}
+            sw = _calcular_stroke_width_perfil(cache_stroke)
+            assert isinstance(sw, float) and np.isfinite(sw)
+            assert 2.0 < sw < 20.0
+        finally:
+            stroke_img.close()
+
+        # Perfil isolado em tmp_path com glifos RGBA totalmente opacos renderiza sem RuntimeWarning.
+        glifos_dir = tmp_path / "perfil_opaco"
+        glifos_dir.mkdir(parents=True, exist_ok=True)
+        glifos_meta: dict[str, list[dict[str, object]]] = {}
+        for ch in ("a", "b", "c"):
+            fname = f"U+{ord(ch):04X}_0.png"
+            Image.new("RGBA", (70, 90), (0, 0, 0, 255)).save(glifos_dir / fname, format="PNG")
+            glifos_meta[ch] = [
+                {
+                    "variacao": 0,
+                    "unicode": f"U+{ord(ch):04X}",
+                    "arquivo": fname,
+                    "largura": 70,
+                    "altura": 90,
+                    "baseline_offset": 70,
+                }
+            ]
+        (glifos_dir / "metadados.json").write_text(
+            json.dumps(
+                {
+                    "canonical_size_px": [2480, 3508],
+                    "cell_height_px": 195.0,
+                    "glifos": glifos_meta,
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        pages, ausentes = renderizar_paginas(
+            texto="abc",
+            glifos_dir=glifos_dir,
+            escala=0.5,
+            seed=42,
+            latex=False,
+            ritmo_humano=False,
+        )
+        try:
+            assert ausentes == []
+            assert len(pages) == 1
+        finally:
+            for pg in pages:
+                pg.close()

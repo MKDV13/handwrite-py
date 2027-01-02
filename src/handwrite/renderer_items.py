@@ -171,12 +171,15 @@ def _calcular_stroke_width_perfil(
         if alpha_u8.ndim != 2:
             continue
         ink = (alpha_u8 > 64).astype(np.uint8)
-        if int(np.count_nonzero(ink)) < 8:
+        n_ink = int(np.count_nonzero(ink))
+        if n_ink < 8 or n_ink >= int(ink.size):
             continue
         dt = cv2.distanceTransform(ink, cv2.DIST_L2, 3)
         vals = dt[ink > 0]
         if vals.size:
-            amostras.append(2.0 * float(np.median(vals)))
+            med = float(np.median(vals.astype(np.float64, copy=False)))
+            if math.isfinite(med) and med > 0.0:
+                amostras.append(2.0 * med)
     if not amostras:
         return None
     return float(np.median(amostras))

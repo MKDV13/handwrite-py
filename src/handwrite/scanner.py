@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import random
+import statistics
 from dataclasses import dataclass
 from typing import Any
 
@@ -43,6 +44,11 @@ _IMMERKAER_K = np.array(
 )
 _OPTICS_K3 = np.ones((3, 3), dtype=np.uint8)
 _OPTICS_K5 = np.ones((5, 5), dtype=np.uint8)
+_STD_NORM_QUANTILES_F32: np.ndarray = np.array(
+    [statistics.NormalDist(0.0, 1.0).inv_cdf((i + 0.5) / 256.0) for i in range(256)],
+    dtype=np.float32,
+)
+_STD_NORM_QUANTILES_F32.flags.writeable = False
 
 
 @dataclass(frozen=True)
@@ -908,73 +914,161 @@ def _gerar_fundo_mesa_procedural(
     page_rng: random.Random,
     *,
     desk_style: str = "dark_wood",
+    light_dir: tuple[float, float] | None = None,
 ) -> np.ndarray:
-    """Gera fundo procedural de mesa (madeira escura ou fosco neutro) em baixa resolucao + upsampling."""
+    """Gera fundo procedural de mesa (madeira nogueira fBM ou fosco neutro) em baixa resolucao."""
     oversize = w >= _OPENCV_MAX_DIM or h >= _OPENCV_MAX_DIM
-    lo_w = min(384, max(32, w // 6))
-    lo_h = min(512, max(32, h // 6))
+    lo_w = min(496, max(48, w // 5))
+    lo_h = min(680, max(48, h // 5))
     np_rng = np.random.default_rng(page_rng.randrange(0, 2**32))
 
+    def _norm_f32(arr: np.ndarray) -> np.ndarray:
+        std = float(np.std(arr))
+        if std < 1e-6:
+            return np.zeros_like(arr, dtype=np.float32)
+        return (arr - np.float32(np.mean(arr))) * np.float32(1.0 / std)
+
+    jr = float(page_rng.uniform(-3.0, 3.0))
+    jg = float(page_rng.uniform(-3.0, 3.0))
+    jb = float(page_rng.uniform(-3.0, 3.0))
+    desk_f = np.empty((lo_h, lo_w, 3), dtype=np.float32)
+
     if str(desk_style or "dark_wood").strip().lower() == "matte_neutral":
-        mottle_lo = np_rng.standard_normal(
-            size=(max(8, lo_h // 16), max(8, lo_w // 12)), dtype=np.float32
+        # Superficie fosca estocastica multi-escala (sem ondas periodicas).
+        n_broad = np_rng.standard_normal(
+            size=(max(6, lo_h // 20), max(6, lo_w // 16)), dtype=np.float32
         )
-        mottle_u8 = np.clip(mottle_lo * 22.0 + 128.0, 0, 255).astype(np.uint8)
-        mottle = (
-            cv2.resize(mottle_u8, (lo_w, lo_h), interpolation=cv2.INTER_CUBIC).astype(
-                np.float32
-            )
-            - 128.0
-        ) / 28.0
-        desk_lo = np.empty((lo_h, lo_w, 3), dtype=np.uint8)
-        desk_lo[:, :, 0] = np.clip(np.rint(56.0 + mottle * 6.0), 0, 255).astype(np.uint8)
-        desk_lo[:, :, 1] = np.clip(np.rint(60.0 + mottle * 6.0), 0, 255).astype(np.uint8)
-        desk_lo[:, :, 2] = np.clip(np.rint(66.0 + mottle * 6.5), 0, 255).astype(np.uint8)
+        n_med = np_rng.standard_normal(
+            size=(max(12, lo_h // 6), max(12, lo_w // 6)), dtype=np.float32
+        )
+        n_fine = np_rng.standard_normal(
+            size=(max(24, lo_h // 2), max(24, lo_w // 2)), dtype=np.float32
+        )
+        broad_up = _norm_f32(
+            cv2.resize(n_broad, (lo_w, lo_h), interpolation=cv2.INTER_CUBIC)
+        )
+        med_up = _norm_f32(
+            cv2.resize(n_med, (lo_w, lo_h), interpolation=cv2.INTER_LINEAR)
+        )
+        fine_up = _norm_f32(
+            cv2.resize(n_fine, (lo_w, lo_h), interpolation=cv2.INTER_LINEAR)
+        )
+        mottle = np.clip(
+            np.float32(0.55) * broad_up
+            + np.float32(0.30) * med_up
+            + np.float32(0.15) * fine_up,
+            np.float32(-2.2),
+            np.float32(2.2),
+        ) * np.float32(1.0 / 2.2)
+        desk_f[:, :, 0] = np.float32(50.0 + jr) + mottle * np.float32(7.0)
+        desk_f[:, :, 1] = np.float32(53.0 + jg) + mottle * np.float32(7.2)
+        desk_f[:, :, 2] = np.float32(58.0 + jb) + mottle * np.float32(7.5)
     else:
-        # Madeira escura procedural: aneis distorcidos + estrias longitudinais suaves.
-        yy = np.linspace(0.0, 1.0, lo_h, dtype=np.float32)[:, None]
-        xx = np.linspace(0.0, 1.0, lo_w, dtype=np.float32)[None, :]
-        warp_lo = np_rng.standard_normal(
-            size=(max(6, lo_h // 24), max(6, lo_w // 20)), dtype=np.float32
+        # Madeira nogueira escura fosca por fBM anisotropo multi-escala (zero sin()).
+        wx_raw = np_rng.standard_normal(size=(5, 4), dtype=np.float32)
+        wy_raw = np_rng.standard_normal(size=(5, 4), dtype=np.float32)
+        wx = _norm_f32(cv2.resize(wx_raw, (lo_w, lo_h), interpolation=cv2.INTER_CUBIC))
+        wy = _norm_f32(cv2.resize(wy_raw, (lo_w, lo_h), interpolation=cv2.INTER_CUBIC))
+        xg = np.arange(lo_w, dtype=np.float32)[None, :]
+        yg = np.arange(lo_h, dtype=np.float32)[:, None]
+        map_x = xg + wx * np.float32(lo_w * 0.018)
+        map_y = yg + wy * np.float32(lo_h * 0.022)
+
+        # Escala 1: variacao tonal macro + tabuas organicas nao-periodicas.
+        macro_raw = np_rng.standard_normal(
+            size=(max(5, lo_h // 48), max(4, lo_w // 64)), dtype=np.float32
         )
-        warp_u8 = np.clip(warp_lo * 36.0 + 128.0, 0, 255).astype(np.uint8)
-        warp = (
-            cv2.resize(warp_u8, (lo_w, lo_h), interpolation=cv2.INTER_CUBIC).astype(
-                np.float32
-            )
-            - 128.0
-        ) / 48.0
-
-        freq = np.float32(page_rng.uniform(7.5, 11.5))
-        phase = np.float32(page_rng.uniform(0.0, math.tau))
-        coord = yy * freq + warp * np.float32(1.65) + phase
-        rings = 0.5 + 0.5 * np.sin(coord * np.float32(math.tau))
-        rings = np.power(rings, np.float32(1.35))
-
-        # Fibras finas horizontais da madeira.
-        fib_lo = np_rng.standard_normal(
-            size=(max(16, lo_h // 2), max(6, lo_w // 18)), dtype=np.float32
+        macro = _norm_f32(
+            cv2.resize(macro_raw, (lo_w, lo_h), interpolation=cv2.INTER_CUBIC)
         )
-        fib_u8 = np.clip(fib_lo * 32.0 + 128.0, 0, 255).astype(np.uint8)
-        fib = (
-            cv2.resize(fib_u8, (lo_w, lo_h), interpolation=cv2.INTER_LINEAR).astype(
-                np.float32
-            )
-            - 128.0
-        ) / 42.0
 
-        # Leve variacao de tabuas horizontais.
-        plank_y = np.sin(yy * np.float32(math.tau * 2.0 + page_rng.uniform(-0.3, 0.3)))
+        n_splits = page_rng.choice((2, 3))
+        splits = sorted(
+            int(round(page_rng.uniform(0.18, 0.84) * lo_h)) for _ in range(n_splits)
+        )
+        # Mantem espacamento minimo entre juncoes de tabua.
+        filtered_splits: list[int] = []
+        min_gap = max(16, int(round(lo_h * 0.14)))
+        for s_y in splits:
+            if not filtered_splits or (s_y - filtered_splits[-1]) >= min_gap:
+                filtered_splits.append(s_y)
+        plank_1d = np.empty((lo_h, 1), dtype=np.float32)
+        prev_y = 0
+        for s_y in filtered_splits:
+            plank_1d[prev_y:s_y, 0] = np.float32(page_rng.uniform(-0.07, 0.07))
+            prev_y = s_y
+        plank_1d[prev_y:, 0] = np.float32(page_rng.uniform(-0.07, 0.07))
+        for s_y in filtered_splits:
+            y0_s = max(0, s_y - 1)
+            y1_s = min(lo_h, s_y + 1)
+            plank_1d[y0_s:y1_s, 0] -= np.float32(0.06)
+        plank_1d = cv2.GaussianBlur(plank_1d, (1, 9), sigmaX=0.0, sigmaY=2.2)
+        plank_shift = np.broadcast_to(plank_1d, (lo_h, lo_w))
+
+        # Escala 2: fibras anisotropas medias com distorcao de dominio suave.
+        oct_a_raw = np_rng.standard_normal(
+            size=(max(28, lo_h // 5), max(5, lo_w // 52)), dtype=np.float32
+        )
+        oct_b_raw = np_rng.standard_normal(
+            size=(max(64, lo_h // 2), max(8, lo_w // 28)), dtype=np.float32
+        )
+        oct_a = _norm_f32(
+            cv2.resize(oct_a_raw, (lo_w, lo_h), interpolation=cv2.INTER_CUBIC)
+        )
+        oct_b = _norm_f32(
+            cv2.resize(oct_b_raw, (lo_w, lo_h), interpolation=cv2.INTER_LINEAR)
+        )
+        med_base = np.float32(0.62) * oct_a + np.float32(0.38) * oct_b
+        med_blur = cv2.GaussianBlur(med_base, (31, 3), sigmaX=9.5, sigmaY=0.7)
+        med_fibers = _norm_f32(
+            cv2.remap(
+                med_blur,
+                map_x,
+                map_y,
+                interpolation=cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_REFLECT_101,
+            )
+        )
+
+        # Escala 3: fibras finas e micro-poros sutis.
+        fine_raw = np_rng.standard_normal(
+            size=(lo_h, max(16, lo_w // 12)), dtype=np.float32
+        )
+        fine_up = cv2.resize(fine_raw, (lo_w, lo_h), interpolation=cv2.INTER_LINEAR)
+        fine = _norm_f32(cv2.GaussianBlur(fine_up, (9, 1), sigmaX=2.2, sigmaY=0.0))
+        pores = np.clip((-fine - np.float32(1.25)) * np.float32(0.45), 0.0, 1.0)
+
         tone = np.clip(
-            0.35 + 0.42 * rings + 0.16 * fib + 0.08 * plank_y + 0.06 * xx,
-            0.0,
-            1.0,
+            np.float32(0.50)
+            + np.float32(0.16) * macro
+            + np.float32(0.18) * med_fibers
+            + np.float32(0.08) * fine
+            - np.float32(0.08) * pores
+            + plank_shift,
+            np.float32(0.0),
+            np.float32(1.0),
         )
-        desk_lo = np.empty((lo_h, lo_w, 3), dtype=np.uint8)
-        # Paleta nogueira escura: (40, 29, 21) -> (92, 68, 48).
-        desk_lo[:, :, 0] = np.clip(np.rint(40.0 + tone * 52.0), 0, 255).astype(np.uint8)
-        desk_lo[:, :, 1] = np.clip(np.rint(29.0 + tone * 39.0), 0, 255).astype(np.uint8)
-        desk_lo[:, :, 2] = np.clip(np.rint(21.0 + tone * 27.0), 0, 255).astype(np.uint8)
+        # Paleta nogueira escura fosca (baixa saturacao, contraste contido).
+        desk_f[:, :, 0] = np.float32(36.0 + jr) + tone * np.float32(40.0)
+        desk_f[:, :, 1] = np.float32(29.0 + jg) + tone * np.float32(32.0)
+        desk_f[:, :, 2] = np.float32(24.0 + jb) + tone * np.float32(25.0)
+
+    # Gradiente direcional suave da mesa coerente com a luz da cena.
+    if light_dir is not None:
+        lx_d, ly_d = float(light_dir[0]), float(light_dir[1])
+        u_d = np.linspace(-1.0, 1.0, lo_w, dtype=np.float32)[None, :]
+        v_d = np.linspace(-1.0, 1.0, lo_h, dtype=np.float32)[:, None]
+        grad_d = np.clip(
+            np.float32(1.0)
+            + np.float32(0.075) * (u_d * np.float32(lx_d) + v_d * np.float32(ly_d)),
+            np.float32(0.88),
+            np.float32(1.10),
+        )
+        desk_f *= grad_d[:, :, None]
+
+    desk_lo = np.clip(np.rint(desk_f), 0, 255).astype(np.uint8)
+    # Desfoque optico sutil apenas no tampo da mesa (profundidade de campo natural).
+    desk_lo = cv2.GaussianBlur(desk_lo, (5, 5), sigmaX=1.15, sigmaY=1.15)
 
     if oversize:
         d_pil = Image.fromarray(desk_lo, mode="RGB")
@@ -997,7 +1091,7 @@ def _finalizar_pagina_foto_mesa(
     page_index: int = 0,
     desk_style: str = "dark_wood",
 ) -> Image.Image:
-    """Compoe acabamento 'Foto de Celular na Mesa' com homografia sutil, sombra projetada e luz direcional."""
+    """Compoe acabamento 'Foto de Celular na Mesa' com homografia sutil, sombra em 2 camadas e luz coerente."""
     if isinstance(pagina_rgb, np.ndarray):
         arr_in = np.asarray(pagina_rgb, dtype=np.uint8)
         if arr_in.ndim == 2:
@@ -1023,12 +1117,24 @@ def _finalizar_pagina_foto_mesa(
 
     page_rng = _derivar_page_rng_desk(rng, int(page_index))
     oversize = w >= _OPENCV_MAX_DIM or h >= _OPENCV_MAX_DIM
-    dpi_scale = max(36.0, float(dpi)) / float(DOCUMENT_EXPORT_DPI)
+    dpi_eff = max(36.0, float(dpi))
+    dpi_scale = dpi_eff / float(DOCUMENT_EXPORT_DPI)
+    px_per_mm = dpi_eff / float(MM_PER_INCH)
 
-    # 1. Fundo procedural de mesa escura.
-    desk_u8 = _gerar_fundo_mesa_procedural(w, h, page_rng, desk_style=desk_style)
+    # Vetor unico de luz direcional (superior-esquerda ou superior-direita).
+    if page_rng.random() < 0.5:
+        light_az = math.radians(page_rng.uniform(-148.0, -112.0))
+    else:
+        light_az = math.radians(page_rng.uniform(-68.0, -32.0))
+    lx = math.cos(light_az)
+    ly = math.sin(light_az)
 
-    # 2. Homografia sutil (inclinacao 1.2°-2.8° + trapezio realista com margens 5.8%-7.4%).
+    # 1. Fundo procedural de mesa com desfoque optico sutil e gradiente coerente.
+    desk_u8 = _gerar_fundo_mesa_procedural(
+        w, h, page_rng, desk_style=desk_style, light_dir=(lx, ly)
+    )
+
+    # 2. Homografia sutil (inclinacao 1.2°-2.6° + trapezio realista com margens 5.8%-7.4%).
     mx = float(w) * page_rng.uniform(0.058, 0.074)
     my = float(h) * page_rng.uniform(0.058, 0.074)
     base_corners = np.array(
@@ -1040,7 +1146,6 @@ def _finalizar_pagina_foto_mesa(
         ],
         dtype=np.float32,
     )
-    # Encurtamento de perspectiva (topo levemente mais estreito + leve assimetria lateral).
     keystone_x = float(w) * page_rng.uniform(0.014, 0.028)
     skew_x = float(w) * page_rng.uniform(-0.010, 0.010)
     tilt_y = float(h) * page_rng.uniform(-0.008, 0.008)
@@ -1061,19 +1166,10 @@ def _finalizar_pagina_foto_mesa(
     dst_pts[:, 0] = cx + dx_c * cos_t - dy_c * sin_t
     dst_pts[:, 1] = cy + dx_c * sin_t + dy_c * cos_t
 
-    # Garante margem segura visivel da mesa em todos os cantos.
     min_bx, max_bx = float(w) * 0.03, float(w) * 0.97
     min_by, max_by = float(h) * 0.03, float(h) * 0.97
     dst_pts[:, 0] = np.clip(dst_pts[:, 0], min_bx, max_bx)
     dst_pts[:, 1] = np.clip(dst_pts[:, 1], min_by, max_by)
-
-    # Direcao de luz superior coerente (esquerda ou direita).
-    light_az = math.radians(page_rng.uniform(-145.0, -35.0))
-    lx = math.cos(light_az)
-    ly = math.sin(light_az)
-    sh_mag = float(min(w, h)) * page_rng.uniform(0.011, 0.017)
-    dx_sh = -lx * sh_mag
-    dy_sh = -ly * sh_mag
 
     if not oversize:
         src_pts = np.array(
@@ -1094,59 +1190,154 @@ def _finalizar_pagina_foto_mesa(
             borderMode=cv2.BORDER_REPLICATE,
         )
 
-        # Mascara anti-aliased exata da folha em perspectiva.
+        # Mascara anti-aliased exata da folha projetada.
         sheet_mask = np.zeros((h, w), dtype=np.uint8)
         poly_hi = np.rint(dst_pts * 16.0).astype(np.int32)
         cv2.fillConvexPoly(sheet_mask, poly_hi, 255, lineType=cv2.LINE_AA, shift=4)
 
-        # 3. Sombra projetada difusa em baixa resolucao (1/4) para velocidade SIMD.
+        # 3. Sombra em 2 camadas em 1/4 da resolucao aplicada em Multiply sobre a mesa.
         sw = max(32, w // 4)
         sh = max(32, h // 4)
         sx_sh = float(sw) / float(w)
         sy_sh = float(sh) / float(h)
-        shadow_pts = np.empty_like(dst_pts)
-        shadow_pts[:, 0] = (dst_pts[:, 0] + dx_sh) * sx_sh
-        shadow_pts[:, 1] = (dst_pts[:, 1] + dy_sh) * sy_sh
-        sh_lo = np.zeros((sh, sw), dtype=np.uint8)
+        px_per_mm_lo = px_per_mm * (0.5 * (sx_sh + sy_sh))
+
+        # Camada 1: Oclusao de contato estreita e escura (~1.5-3.5 mm) colada ao perimetro.
+        centroid = dst_pts.mean(axis=0)
+        dirs_out = dst_pts - centroid
+        norms_out = np.hypot(dirs_out[:, 0], dirs_out[:, 1])[:, None]
+        norms_out = np.maximum(norms_out, np.float32(1e-3))
+        ao_expand_px = page_rng.uniform(0.55, 0.85) * px_per_mm
+        ao_off_px = page_rng.uniform(0.30, 0.55) * px_per_mm
+        ao_pts = dst_pts + (dirs_out / norms_out) * np.float32(ao_expand_px)
+        ao_pts[:, 0] = (ao_pts[:, 0] - np.float32(lx * ao_off_px)) * np.float32(sx_sh)
+        ao_pts[:, 1] = (ao_pts[:, 1] - np.float32(ly * ao_off_px)) * np.float32(sy_sh)
+        ao_lo = np.zeros((sh, sw), dtype=np.uint8)
         cv2.fillConvexPoly(
-            sh_lo,
-            np.rint(shadow_pts * 16.0).astype(np.int32),
+            ao_lo,
+            np.rint(ao_pts * 16.0).astype(np.int32),
             255,
             lineType=cv2.LINE_AA,
             shift=4,
         )
-        k_tight = max(5, int(round(11.0 * dpi_scale)) | 1)
-        k_wide = max(11, int(round(29.0 * dpi_scale)) | 1)
-        s_tight = cv2.GaussianBlur(sh_lo, (k_tight, k_tight), max(1.2, 3.2 * dpi_scale))
-        s_wide = cv2.GaussianBlur(sh_lo, (k_wide, k_wide), max(3.0, 9.5 * dpi_scale))
-        sh_comb = cv2.addWeighted(s_tight, 0.52, s_wide, 0.48, 0.0)
-        sh_full = cv2.resize(sh_comb, (w, h), interpolation=cv2.INTER_LINEAR)
+        ao_sigma_mm = page_rng.uniform(0.95, 1.45)
+        sigma_ao = max(0.75, ao_sigma_mm * px_per_mm_lo)
+        k_ao = max(3, int(round(sigma_ao * 4.5)) | 1)
+        ao_blur = cv2.GaussianBlur(ao_lo, (k_ao, k_ao), sigma_ao).astype(
+            np.float32
+        ) * np.float32(1.0 / 255.0)
 
-        # Escurece apenas a mesa pela sombra projetada (ate ~62%).
-        sh_mult = cv2.subtract(
+        # Camada 2: Sombra projetada difusa coerente com a direcao da luz.
+        cast_off_mm = page_rng.uniform(2.8, 4.4)
+        cast_mag = min(float(min(w, h)) * 0.022, cast_off_mm * px_per_mm)
+        cast_pts = np.empty_like(dst_pts)
+        cast_pts[:, 0] = (dst_pts[:, 0] - np.float32(lx * cast_mag)) * np.float32(sx_sh)
+        cast_pts[:, 1] = (dst_pts[:, 1] - np.float32(ly * cast_mag)) * np.float32(sy_sh)
+        cast_lo = np.zeros((sh, sw), dtype=np.uint8)
+        cv2.fillConvexPoly(
+            cast_lo,
+            np.rint(cast_pts * 16.0).astype(np.int32),
             255,
-            cv2.multiply(sh_full, 158.0 / 255.0),
+            lineType=cv2.LINE_AA,
+            shift=4,
         )
-        cv2.multiply(
-            desk_u8,
-            cv2.cvtColor(sh_mult, cv2.COLOR_GRAY2RGB),
-            dst=desk_u8,
-            scale=1.0 / 255.0,
-        )
+        cast_sigma_mm = page_rng.uniform(3.4, 5.2)
+        sigma_cast = max(2.0, cast_sigma_mm * px_per_mm_lo)
+        k_cast = max(9, int(round(sigma_cast * 4.5)) | 1)
+        cast_blur = cv2.GaussianBlur(cast_lo, (k_cast, k_cast), sigma_cast).astype(
+            np.float32
+        ) * np.float32(1.0 / 255.0)
 
-        # Compoe folha sobre a mesa preservando AA fino apenas na borda.
-        solid_mask = sheet_mask == 255
-        edge_mask = (sheet_mask > 0) & (~solid_mask)
-        np.copyto(desk_u8, sheet_warped, where=solid_mask[:, :, None])
-        if np.any(edge_mask):
-            a_e = sheet_mask[edge_mask].astype(np.uint16)[:, None]
+        # Combina camadas em mapa Multiply de 3 canais (leve tom frio ambiente na sombra).
+        ao_str = np.float32(page_rng.uniform(0.58, 0.68))
+        cast_str = np.float32(page_rng.uniform(0.32, 0.42))
+        trans = np.clip(
+            (np.float32(1.0) - ao_str * ao_blur)
+            * (np.float32(1.0) - cast_str * cast_blur),
+            np.float32(0.18),
+            np.float32(1.0),
+        )
+        sh_mult_lo = np.empty((sh, sw, 3), dtype=np.uint8)
+        sh_mult_lo[:, :, 0] = np.clip(
+            np.rint(trans * np.float32(255.0 * 0.99)), 0, 255
+        ).astype(np.uint8)
+        sh_mult_lo[:, :, 1] = np.clip(np.rint(trans * np.float32(255.0)), 0, 255).astype(
+            np.uint8
+        )
+        sh_mult_lo[:, :, 2] = np.clip(
+            np.rint(np.minimum(np.float32(1.0), trans * np.float32(1.015)) * np.float32(255.0)),
+            0,
+            255,
+        ).astype(np.uint8)
+        sh_mult_full = cv2.resize(sh_mult_lo, (w, h), interpolation=cv2.INTER_LINEAR)
+        cv2.multiply(desk_u8, sh_mult_full, dst=desk_u8, scale=1.0 / 255.0)
+        del sh_mult_full
+
+        # Composicao rapida SIMD da folha + blending AA exato apenas na borda.
+        solid_mask = cv2.compare(sheet_mask, 255, cv2.CMP_EQ)
+        cv2.copyTo(sheet_warped, solid_mask, desk_u8)
+        del solid_mask
+        edge_u8 = cv2.inRange(sheet_mask, 1, 254)
+        edge_pts = cv2.findNonZero(edge_u8)
+        del edge_u8
+        if edge_pts is not None:
+            edge_xy = edge_pts.reshape(-1, 2)
+            ex = edge_xy[:, 0]
+            ey = edge_xy[:, 1]
+            a_e = sheet_mask[ey, ex].astype(np.uint16)[:, None]
             inv_e = np.uint16(255) - a_e
-            blended_e = (
-                sheet_warped[edge_mask].astype(np.uint16) * a_e
-                + desk_u8[edge_mask].astype(np.uint16) * inv_e
-                + np.uint16(127)
-            ) // np.uint16(255)
-            desk_u8[edge_mask] = blended_e.astype(np.uint8)
+            desk_u8[ey, ex] = (
+                (
+                    sheet_warped[ey, ex].astype(np.uint16) * a_e
+                    + desk_u8[ey, ex].astype(np.uint16) * inv_e
+                    + np.uint16(127)
+                )
+                // np.uint16(255)
+            ).astype(np.uint8)
+        del sheet_warped
+
+        # Micro-sombra de espessura (1-2 px) nas bordas voltadas contra a luz.
+        rim_mask = np.zeros((h, w), dtype=np.uint8)
+        rim_thick = max(1, int(round(1.5 * dpi_scale)))
+        has_rim = False
+        for i in range(4):
+            p0 = dst_pts[i]
+            p1 = dst_pts[(i + 1) % 4]
+            ex_d = float(p1[0] - p0[0])
+            ey_d = float(p1[1] - p0[1])
+            elen = math.hypot(ex_d, ey_d)
+            if elen < 1e-3:
+                continue
+            # Vertices em sentido horario: normal externa = (ey, -ex).
+            nx = ey_d / elen
+            ny = -ex_d / elen
+            if nx * lx + ny * ly < -0.10:
+                cv2.line(
+                    rim_mask,
+                    (int(round(p0[0])), int(round(p0[1]))),
+                    (int(round(p1[0])), int(round(p1[1]))),
+                    255,
+                    thickness=rim_thick,
+                    lineType=cv2.LINE_AA,
+                )
+                has_rim = True
+        if has_rim:
+            cv2.bitwise_and(rim_mask, sheet_mask, dst=rim_mask)
+            rim_pts = cv2.findNonZero(rim_mask)
+            if rim_pts is not None:
+                rim_xy = rim_pts.reshape(-1, 2)
+                rx = rim_xy[:, 0]
+                ry = rim_xy[:, 1]
+                w_r = (
+                    rim_mask[ry, rx].astype(np.float32) * np.float32(0.14 / 255.0)
+                )[:, None]
+                desk_u8[ry, rx] = np.clip(
+                    np.rint(desk_u8[ry, rx].astype(np.float32) * (np.float32(1.0) - w_r)),
+                    0,
+                    255,
+                ).astype(np.uint8)
+        del rim_mask
+        del sheet_mask
     else:
         # Fallback simplificado para dimensoes acima do limite OpenCV.
         iw = max(1, int(round(float(w) - 2.0 * mx)))
@@ -1165,21 +1356,23 @@ def _finalizar_pagina_foto_mesa(
         finally:
             s_pil.close()
 
-    # 4. Gradiente de luz direcional (com leve temperatura quente/fria) + vinheta sutil de lente.
+    # 4. Luz direcional coerente + atenuacao nos cantos opostos + vinheta discreta unificada.
     lo_l = min(96, max(16, min(w, h) // 8))
     u = np.linspace(-1.0, 1.0, lo_l, dtype=np.float32)[None, :]
     v = np.linspace(-1.0, 1.0, lo_l, dtype=np.float32)[:, None]
     proj = u * np.float32(lx) + v * np.float32(ly)
-    dir_str = np.float32(page_rng.uniform(0.055, 0.095))
-    vig_str = np.float32(page_rng.uniform(0.045, 0.085))
+    dir_str = np.float32(page_rng.uniform(0.045, 0.078))
+    opp_att = (np.maximum(np.float32(0.0), -proj) ** 2) * np.float32(
+        page_rng.uniform(0.014, 0.028)
+    )
+    vig_str = np.float32(page_rng.uniform(0.040, 0.072))
     r2 = np.float32(0.5) * (u * u + v * v)
     light_f = np.clip(
-        np.float32(0.99) + dir_str * proj - vig_str * r2,
+        np.float32(0.995) + dir_str * proj - opp_att - vig_str * r2,
         np.float32(0.76),
-        np.float32(1.06),
+        np.float32(1.05),
     )
-    # Temperatura sutil: levemente mais quente na direcao da luz.
-    warm_shift = proj * np.float32(0.018)
+    warm_shift = proj * np.float32(0.014)
     light_lo = np.empty((lo_l, lo_l, 3), dtype=np.uint8)
     light_lo[:, :, 0] = np.clip(
         np.rint(light_f * (np.float32(1.0) + warm_shift) * np.float32(240.0)), 140, 255
@@ -1194,6 +1387,7 @@ def _finalizar_pagina_foto_mesa(
     if not oversize:
         light_full = cv2.resize(light_lo, (w, h), interpolation=cv2.INTER_LINEAR)
         cv2.multiply(desk_u8, light_full, dst=desk_u8, scale=1.0 / 240.0)
+        del light_full
     else:
         l_pil = Image.fromarray(light_lo, mode="RGB")
         try:
@@ -1210,22 +1404,30 @@ def _finalizar_pagina_foto_mesa(
         finally:
             l_pil.close()
 
-    # 5. Ruido fino de sensor fotografico (meia resolucao SIMD).
+    # 5. Micro-grao unificado de sensor fotografico via LUT gaussiana rapida (folha + mesa).
     np_rng = np.random.default_rng(page_rng.randrange(0, 2**32))
-    nh = max(8, h // 2)
-    nw = max(8, w // 2)
-    sigma_s = np.float32(max(1.2, 2.0 * dpi_scale))
-    n_lo = np.clip(
-        np.rint(128.0 + np_rng.standard_normal(size=(nh, nw), dtype=np.float32) * sigma_s),
+    nh = max(8, h // 3)
+    nw = max(8, w // 3)
+    sigma_s = np.float32(max(1.1, 1.75 * dpi_scale))
+    grain_lut = np.clip(
+        np.rint(np.float32(128.0) + _STD_NORM_QUANTILES_F32 * sigma_s),
         0,
         255,
     ).astype(np.uint8)
+    raw_n = np.frombuffer(np_rng.bytes(nh * nw), dtype=np.uint8).reshape(nh, nw)
+    n_lo = cv2.LUT(raw_n, grain_lut)
     if not oversize:
         n_full = cv2.resize(n_lo, (w, h), interpolation=cv2.INTER_LINEAR)
         pos_n = cv2.subtract(n_full, 128)
         neg_n = cv2.subtract(128, n_full)
-        cv2.add(desk_u8, cv2.cvtColor(pos_n, cv2.COLOR_GRAY2RGB), dst=desk_u8)
-        cv2.subtract(desk_u8, cv2.cvtColor(neg_n, cv2.COLOR_GRAY2RGB), dst=desk_u8)
+        del n_full
+        buf_rgb = cv2.cvtColor(pos_n, cv2.COLOR_GRAY2RGB)
+        del pos_n
+        cv2.add(desk_u8, buf_rgb, dst=desk_u8)
+        cv2.cvtColor(neg_n, cv2.COLOR_GRAY2RGB, dst=buf_rgb)
+        del neg_n
+        cv2.subtract(desk_u8, buf_rgb, dst=desk_u8)
+        del buf_rgb
     else:
         n_pil = Image.fromarray(n_lo, mode="L")
         try:

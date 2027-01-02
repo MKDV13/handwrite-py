@@ -852,4 +852,13 @@ export default {
     "missingChars.demoReadonlyToast": "O perfil Demo é somente leitura. Crie seu próprio perfil para desenhar os caracteres ausentes.",
     "missingChars.exportWarningToast": "{count} caractere(s) ausente(s) no perfil ficaram em branco: {chars}",
     "missingChars.drawMissingAction": "Desenhar faltantes",
+
+    "autosave.recoveryTitle": "Rascunho não salvo encontrado",
+    "autosave.recoveryMessageContinuous": "O HandwritePy encontrou um rascunho automático salvo em {time}.\nProjeto: {project} · {chars} caracteres.\n\nDeseja restaurar este rascunho?",
+    "autosave.recoveryMessageRegions": "O HandwritePy encontrou um rascunho automático salvo em {time}.\nProjeto: {project} · {regions} região(ões) · {chars} caracteres.\n\nDeseja restaurar este rascunho?",
+    "autosave.restoreBtn": "Restaurar rascunho",
+    "autosave.discardBtn": "Descartar",
+    "autosave.restoredToast": "Rascunho restaurado! Pressione Ctrl+S para salvar oficialmente.",
+    "autosave.discardedToast": "Rascunho descartado.",
+    "autosave.restoreErrorToast": "Não foi possível restaurar o rascunho automático.",
   };

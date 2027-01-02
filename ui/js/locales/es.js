@@ -852,4 +852,13 @@ export default {
     "missingChars.demoReadonlyToast": "El perfil Demo es de solo lectura. Crea tu propio perfil para dibujar los caracteres faltantes.",
     "missingChars.exportWarningToast": "{count} carácter(es) faltante(s) quedaron en blanco: {chars}",
     "missingChars.drawMissingAction": "Dibujar faltantes",
+
+    "autosave.recoveryTitle": "Borrador sin guardar encontrado",
+    "autosave.recoveryMessageContinuous": "HandwritePy encontró un borrador automático guardado a las {time}.\nProyecto: {project} · {chars} caracteres.\n\n¿Deseas restaurar este borrador?",
+    "autosave.recoveryMessageRegions": "HandwritePy encontró un borrador automático guardado a las {time}.\nProyecto: {project} · {regions} región(es) · {chars} caracteres.\n\n¿Deseas restaurar este borrador?",
+    "autosave.restoreBtn": "Restaurar borrador",
+    "autosave.discardBtn": "Descartar",
+    "autosave.restoredToast": "¡Borrador restaurado! Pulsa Ctrl+S para guardar oficialmente.",
+    "autosave.discardedToast": "Borrador descartado.",
+    "autosave.restoreErrorToast": "No se pudo restaurar el borrador automático.",
   };

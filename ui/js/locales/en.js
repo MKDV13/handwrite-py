@@ -852,4 +852,13 @@ export default {
     "missingChars.demoReadonlyToast": "The Demo profile is read-only. Create your own profile to draw missing characters.",
     "missingChars.exportWarningToast": "{count} missing character(s) were left blank: {chars}",
     "missingChars.drawMissingAction": "Draw missing",
+
+    "autosave.recoveryTitle": "Unsaved draft found",
+    "autosave.recoveryMessageContinuous": "HandwritePy found an automatic draft saved at {time}.\nProject: {project} · {chars} characters.\n\nWould you like to restore this draft?",
+    "autosave.recoveryMessageRegions": "HandwritePy found an automatic draft saved at {time}.\nProject: {project} · {regions} region(s) · {chars} characters.\n\nWould you like to restore this draft?",
+    "autosave.restoreBtn": "Restore draft",
+    "autosave.discardBtn": "Discard",
+    "autosave.restoredToast": "Draft restored! Press Ctrl+S to save officially.",
+    "autosave.discardedToast": "Draft discarded.",
+    "autosave.restoreErrorToast": "Could not restore the automatic draft.",
   };

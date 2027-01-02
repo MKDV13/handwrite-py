@@ -29,6 +29,7 @@ import warnings
 import webbrowser  # noqa: F401
 import weakref
 from collections.abc import Iterable, Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -828,6 +829,7 @@ class HandwriteBridge(
 
         self._state_lock = threading.RLock()
         self._pdf_doc_mutation_lock = threading.RLock()
+        self._autosave_lock = threading.Lock()
         self._window = window
         self._native_drop_enabled: bool = False
         self._dirty_state: bool = False
@@ -1098,6 +1100,8 @@ class HandwriteBridge(
         cleanup_res: dict[str, Any] = {"cleaned": False}
         with contextlib.suppress(Exception):
             cleanup_res = self._cleanup_dropped_temp_files()
+        with contextlib.suppress(Exception):
+            self.clear_autosave_draft()
         with contextlib.suppress(Exception):
             self._clear_memory_caches_if_loaded()
         return _ok(
@@ -1840,6 +1844,320 @@ class HandwriteBridge(
                 },
             )
 
+    def _autosave_dir(self) -> Path:
+        return self._base_dir / "autosave"
+
+    def _autosave_paths(self) -> tuple[Path, Path]:
+        autosave_dir = self._autosave_dir()
+        return autosave_dir / "recovery.hwpy", autosave_dir / "recovery_meta.json"
+
+    @staticmethod
+    def _count_project_chars(state: dict[str, Any]) -> int:
+        mode = str(state.get("mode") or "continuous").strip().lower()
+        if mode == "pdf_regions":
+            regions = state.get("regions")
+            if not isinstance(regions, (list, tuple)):
+                return 0
+            return sum(
+                len(str(item.get("text") or ""))
+                for item in regions
+                if isinstance(item, dict)
+            )
+        segments = state.get("segments")
+        if isinstance(segments, (list, tuple)):
+            total = 0
+            for seg in segments:
+                if isinstance(seg, (list, tuple)) and seg:
+                    total += len(str(seg[0]))
+                elif isinstance(seg, dict):
+                    total += len(str(seg.get("text") or ""))
+            return total
+        return len(str(state.get("texto") or ""))
+
+    def _clear_autosave_files_locked(self) -> int:
+        autosave_dir = self._autosave_dir()
+        removed = 0
+        targets: list[Path] = list(self._autosave_paths())
+        if autosave_dir.is_dir():
+            with contextlib.suppress(OSError):
+                for entry in autosave_dir.iterdir():
+                    if entry.is_file() and entry.suffix.lower() == ".tmp":
+                        targets.append(entry)
+        seen: set[str] = set()
+        for target in targets:
+            key = str(target)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                if target.is_file():
+                    target.unlink()
+                    removed += 1
+            except OSError:
+                continue
+        return removed
+
+    def _sanitize_autosave_meta(
+        self,
+        raw_meta: Any,
+        project_state: dict[str, Any],
+    ) -> dict[str, Any]:
+        meta_dict = raw_meta if isinstance(raw_meta, dict) else {}
+        saved_at_raw = meta_dict.get("saved_at")
+        saved_at = (
+            str(saved_at_raw).strip()
+            if saved_at_raw is not None and str(saved_at_raw).strip()
+            else datetime.now().astimezone().isoformat(timespec="seconds")
+        )
+        src_path_raw = meta_dict.get("source_project_path")
+        src_path: str | None = None
+        if src_path_raw is not None and str(src_path_raw).strip():
+            cand = str(src_path_raw).strip()
+            if not is_unc_path(cand):
+                src_path = cand
+        src_name_raw = meta_dict.get("source_project_name")
+        if src_name_raw is not None and str(src_name_raw).strip():
+            src_name: str | None = str(src_name_raw).strip()
+        elif src_path is not None:
+            src_name = Path(src_path).name
+        else:
+            src_name = None
+        mode = (
+            "pdf_regions"
+            if str(project_state.get("mode") or "continuous").strip().lower()
+            == "pdf_regions"
+            else "continuous"
+        )
+        regions = project_state.get("regions")
+        region_count = len(regions) if isinstance(regions, (list, tuple)) else 0
+        return {
+            "saved_at": saved_at,
+            "source_project_path": src_path,
+            "source_project_name": src_name,
+            "mode": mode,
+            "region_count": region_count,
+            "char_count": self._count_project_chars(project_state),
+        }
+
+    def _prepare_project_state_for_save(self, state: Any) -> Any:
+        if not isinstance(state, dict):
+            return state
+        state_to_save: dict[str, Any] = dict(state)
+        state_to_save["profile"] = self._normalize_profile_id(
+            state_to_save.get("profile")
+        )
+        raw_figs = state_to_save.get("figures")
+        with self._state_lock:
+            figures_snap = dict(self._figures)
+        if raw_figs is None:
+            state_to_save["figures"] = [
+                {k: v for k, v in entry.items() if k != "thumb_data_url"}
+                for entry in figures_snap.values()
+            ]
+        elif isinstance(raw_figs, list):
+            hydrated: list[Any] = []
+            for item in raw_figs:
+                if isinstance(item, dict) and (
+                    item.get("data_b64") or item.get("content_b64")
+                ):
+                    hydrated.append(item)
+                elif (
+                    isinstance(item, dict)
+                    and str(item.get("id") or "") in figures_snap
+                ):
+                    hydrated.append(
+                        {
+                            k: v
+                            for k, v in figures_snap[str(item["id"])].items()
+                            if k != "thumb_data_url"
+                        }
+                    )
+                elif isinstance(item, str) and item in figures_snap:
+                    hydrated.append(
+                        {
+                            k: v
+                            for k, v in figures_snap[item].items()
+                            if k != "thumb_data_url"
+                        }
+                    )
+                else:
+                    hydrated.append(item)
+            state_to_save["figures"] = hydrated
+        mode_val = str(state_to_save.get("mode") or "continuous").strip().lower()
+        clear_pdf_doc = bool(state_to_save.pop("clear_pdf_document", False))
+        if clear_pdf_doc:
+            state_to_save["pdf_document"] = None
+        elif (
+            "pdf_document" in state_to_save
+            and state_to_save.get("pdf_document") is None
+            and mode_val != "pdf_regions"
+        ):
+            state_to_save["pdf_document"] = None
+        else:
+            pdf_document = self._build_pdf_document_state_for_save(
+                state_to_save.get("pdf_document")
+            )
+            if (
+                mode_val == "continuous"
+                and not state_to_save.get("regions")
+                and isinstance(pdf_document, dict)
+                and pdf_document.get("path")
+            ):
+                with self._state_lock:
+                    drop_temp_dir = self._drop_temp_dir
+                if drop_temp_dir is not None:
+                    pdf_path = Path(str(pdf_document["path"])).resolve()
+                    drop_root = drop_temp_dir.resolve()
+                    if pdf_path.is_relative_to(drop_root):
+                        pdf_document = None
+            state_to_save["pdf_document"] = pdf_document
+        return state_to_save
+
+    def save_autosave_draft(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Grava rascunho de recuperacao atomicamente em autosave/ sem tocar no .hwpy real."""
+        if self._shutdown_event.is_set():
+            return _ok({"saved": False, "skipped": True, "meta": None})
+        if not self._autosave_lock.acquire(blocking=False):
+            return _ok({"saved": False, "skipped": True, "meta": None})
+        try:
+            if not isinstance(payload, dict):
+                raise ValueError("Payload de auto-save deve ser um dicionario.")
+            if isinstance(payload.get("state"), dict):
+                raw_state = dict(payload["state"])
+                raw_src_path = payload.get("source_project_path")
+                raw_src_name = payload.get("source_project_name")
+            else:
+                raw_state = dict(payload)
+                raw_src_path = raw_state.pop("source_project_path", None)
+                raw_src_name = raw_state.pop("source_project_name", None)
+
+            source_project_path: str | None = None
+            if raw_src_path is not None and str(raw_src_path).strip():
+                source_project_path = reject_unc_path(
+                    str(raw_src_path).strip(), "Caminho de projeto de origem"
+                )
+            source_project_name = (
+                str(raw_src_name).strip()
+                if raw_src_name is not None and str(raw_src_name).strip()
+                else (Path(source_project_path).name if source_project_path else None)
+            )
+
+            state_to_save = self._prepare_project_state_for_save(raw_state)
+            draft_path, meta_path = self._autosave_paths()
+            draft_path.parent.mkdir(parents=True, exist_ok=True)
+            _resolve_lazy_export("save_project")(draft_path, state_to_save)
+            normalized = _resolve_lazy_export("_normalizar_estado_projeto")(
+                state_to_save
+            )
+            meta = self._sanitize_autosave_meta(
+                {
+                    "saved_at": datetime.now().astimezone().isoformat(
+                        timespec="seconds"
+                    ),
+                    "source_project_path": source_project_path,
+                    "source_project_name": source_project_name,
+                },
+                normalized,
+            )
+            atomic_write_json(meta_path, meta, allow_nan=False)
+            return _ok({"saved": True, "skipped": False, "meta": meta})
+        except Exception as exc:
+            return _err(
+                exc,
+                {"saved": False, "skipped": False, "meta": None},
+                context="project",
+            )
+        finally:
+            self._autosave_lock.release()
+
+    def get_autosave_draft_info(self) -> dict[str, Any]:
+        """Verifica se ha rascunho integro em autosave/; limpa residuos se corrompido."""
+        with self._autosave_lock:
+            draft_path, meta_path = self._autosave_paths()
+            autosave_dir = self._autosave_dir()
+            if not draft_path.is_file() or not meta_path.is_file():
+                if autosave_dir.is_dir():
+                    self._clear_autosave_files_locked()
+                return _ok({"has_draft": False, "meta": None})
+            try:
+                raw_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if not isinstance(raw_meta, dict):
+                    raise ValueError("Metadados de auto-save invalidos.")
+                saved_at_raw = raw_meta.get("saved_at")
+                if not isinstance(saved_at_raw, str) or not saved_at_raw.strip():
+                    raise ValueError("Campo 'saved_at' ausente nos metadados de auto-save.")
+                mode_raw = raw_meta.get("mode")
+                if not isinstance(mode_raw, str) or mode_raw.strip().lower() not in (
+                    "continuous",
+                    "pdf_regions",
+                ):
+                    raise ValueError("Campo 'mode' invalido nos metadados de auto-save.")
+                state = _resolve_lazy_export("load_project")(draft_path)
+                meta = self._sanitize_autosave_meta(raw_meta, state)
+                return _ok({"has_draft": True, "meta": meta})
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                json.JSONDecodeError,
+                RecursionError,
+            ):
+                self._clear_autosave_files_locked()
+                return _ok({"has_draft": False, "meta": None})
+
+    def restore_autosave_draft(self) -> dict[str, Any]:
+        """Carrega e hidrata o estado completo de autosave/recovery.hwpy sem alterar o .hwpy real."""
+        with self._autosave_lock:
+            try:
+                draft_path, meta_path = self._autosave_paths()
+                if not draft_path.is_file():
+                    raise FileNotFoundError(
+                        f"Rascunho de auto-save nao encontrado: {draft_path}"
+                    )
+                state = _resolve_lazy_export("load_project")(draft_path)
+                raw_meta: dict[str, Any] = {}
+                if meta_path.is_file():
+                    try:
+                        parsed_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                        if isinstance(parsed_meta, dict):
+                            raw_meta = parsed_meta
+                    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                        raw_meta = {}
+                meta = self._sanitize_autosave_meta(raw_meta, state)
+                prepared_figures = self._prepare_session_figures(
+                    state.get("figures", [])
+                )
+                pdf_doc_info = self._hydrate_pdf_document_from_project(state)
+                with self._state_lock:
+                    self._figures = prepared_figures
+                    self._dirty_state = True
+                raw_profile = str(state.get("profile") or "").strip()
+                matched = (
+                    self._match_available_profile(raw_profile) if raw_profile else None
+                )
+                return _ok(
+                    {
+                        "state": state,
+                        "figures_meta": self._list_figures_meta(),
+                        "pdf_document_info": pdf_doc_info,
+                        "source_project_path": meta["source_project_path"],
+                        "source_project_name": meta["source_project_name"],
+                        "meta": meta,
+                        "resolved_profile": matched["caminho"] if matched else None,
+                        "resolved_profile_id": matched["id"] if matched else None,
+                        "profile_missing": bool(raw_profile and matched is None),
+                    }
+                )
+            except Exception as exc:
+                self._clear_autosave_files_locked()
+                return _err(exc, {"state": None}, context="project")
+
+    def clear_autosave_draft(self) -> dict[str, Any]:
+        """Remove rascunho de auto-save e arquivos .tmp residuais de forma idempotente."""
+        with self._autosave_lock:
+            removed = self._clear_autosave_files_locked()
+            return _ok({"cleared": True, "removed": removed})
+
     def save_project(
         self,
         state: dict[str, Any],
@@ -1868,80 +2186,7 @@ class HandwriteBridge(
                 else:
                     raise ValueError("Informe o caminho para salvar o projeto .hwpy.")
 
-            if isinstance(state, dict):
-                state_to_save: Any = dict(state)
-                state_to_save["profile"] = self._normalize_profile_id(
-                    state_to_save.get("profile")
-                )
-                raw_figs = state_to_save.get("figures")
-                with self._state_lock:
-                    figures_snap = dict(self._figures)
-                if raw_figs is None:
-                    state_to_save["figures"] = [
-                        {k: v for k, v in entry.items() if k != "thumb_data_url"}
-                        for entry in figures_snap.values()
-                    ]
-                elif isinstance(raw_figs, list):
-                    hydrated: list[Any] = []
-                    for item in raw_figs:
-                        if isinstance(item, dict) and (
-                            item.get("data_b64") or item.get("content_b64")
-                        ):
-                            hydrated.append(item)
-                        elif (
-                            isinstance(item, dict)
-                            and str(item.get("id") or "") in figures_snap
-                        ):
-                            hydrated.append(
-                                {
-                                    k: v
-                                    for k, v in figures_snap[str(item["id"])].items()
-                                    if k != "thumb_data_url"
-                                }
-                            )
-                        elif isinstance(item, str) and item in figures_snap:
-                            hydrated.append(
-                                {
-                                    k: v
-                                    for k, v in figures_snap[item].items()
-                                    if k != "thumb_data_url"
-                                }
-                            )
-                        else:
-                            hydrated.append(item)
-                    state_to_save["figures"] = hydrated
-                mode_val = (
-                    str(state_to_save.get("mode") or "continuous").strip().lower()
-                )
-                clear_pdf_doc = bool(state_to_save.pop("clear_pdf_document", False))
-                if clear_pdf_doc:
-                    state_to_save["pdf_document"] = None
-                elif (
-                    "pdf_document" in state_to_save
-                    and state_to_save.get("pdf_document") is None
-                    and mode_val != "pdf_regions"
-                ):
-                    state_to_save["pdf_document"] = None
-                else:
-                    pdf_document = self._build_pdf_document_state_for_save(
-                        state_to_save.get("pdf_document")
-                    )
-                    if (
-                        mode_val == "continuous"
-                        and not state_to_save.get("regions")
-                        and isinstance(pdf_document, dict)
-                        and pdf_document.get("path")
-                    ):
-                        with self._state_lock:
-                            drop_temp_dir = self._drop_temp_dir
-                        if drop_temp_dir is not None:
-                            pdf_path = Path(str(pdf_document["path"])).resolve()
-                            drop_root = drop_temp_dir.resolve()
-                            if pdf_path.is_relative_to(drop_root):
-                                pdf_document = None
-                    state_to_save["pdf_document"] = pdf_document
-            else:
-                state_to_save = state
+            state_to_save = self._prepare_project_state_for_save(state)
 
             destino_str = reject_unc_path(destino_str, "Caminho de projeto")
             saved_path = _resolve_lazy_export("save_project")(destino_str, state_to_save)
@@ -1949,6 +2194,8 @@ class HandwriteBridge(
             recent = self._record_recent_project(saved_path)
             with self._state_lock:
                 self._dirty_state = False
+            with contextlib.suppress(Exception):
+                self.clear_autosave_draft()
             return _ok({"path": str(saved_path), "recent_projects": recent})
         except Exception as exc:
             return _err(exc, {"path": None}, context="project")

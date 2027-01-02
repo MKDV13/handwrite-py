@@ -852,4 +852,13 @@ export default {
     "missingChars.demoReadonlyToast": "Демо-профиль доступен только для чтения. Создайте свой профиль, чтобы нарисовать недостающие символы.",
     "missingChars.exportWarningToast": "Отсутствующие символы ({count}) оставлены пустыми: {chars}",
     "missingChars.drawMissingAction": "Нарисовать недостающие",
+
+    "autosave.recoveryTitle": "Найден несохранённый черновик",
+    "autosave.recoveryMessageContinuous": "HandwritePy нашёл автосохранённый черновик от {time}.\nПроект: {project} · {chars} симв.\n\nВосстановить этот черновик?",
+    "autosave.recoveryMessageRegions": "HandwritePy нашёл автосохранённый черновик от {time}.\nПроект: {project} · областей: {regions} · {chars} симв.\n\nВосстановить этот черновик?",
+    "autosave.restoreBtn": "Восстановить черновик",
+    "autosave.discardBtn": "Удалить",
+    "autosave.restoredToast": "Черновик восстановлен! Нажмите Ctrl+S, чтобы сохранить проект.",
+    "autosave.discardedToast": "Черновик удалён.",
+    "autosave.restoreErrorToast": "Не удалось восстановить автосохранённый черновик.",
   };

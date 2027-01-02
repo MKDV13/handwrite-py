@@ -12,6 +12,8 @@ export function createProjectIo(context) {
     updateProjectBadge,
     setDirtyState,
     onRecentProjectsChanged,
+    onProjectSaved = null,
+    onProjectLoaded = null,
     onExportMissingChars = null,
     runWithProgress = null,
     pdfRegions,
@@ -47,6 +49,7 @@ export function createProjectIo(context) {
       loaded.figures_meta || null,
       loaded.pdf_document_info || null
     );
+    onProjectLoaded?.();
     showToast(
       t("toast.projectLoaded", {
         name: loaded.path.split(/[\\/]/).pop(),
@@ -87,6 +90,7 @@ export function createProjectIo(context) {
       loaded.figures_meta || null,
       loaded.pdf_document_info || null
     );
+    onProjectLoaded?.();
     showToast(
       t("toast.projectLoaded", {
         name: loaded.path.split(/[\\/]/).pop(),
@@ -140,6 +144,7 @@ export function createProjectIo(context) {
         state.dirty = false;
         updateProjectBadge();
       }
+      onProjectSaved?.();
       if (Array.isArray(res.recent_projects)) {
         onRecentProjectsChanged?.(res.recent_projects);
       }

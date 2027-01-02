@@ -47,6 +47,7 @@ const AUTO_PREVIEW_TEXT_LONG_MS = 650;
 const AUTO_PREVIEW_LONG_TEXT_CHARS = 1200;
 const AUTO_PREVIEW_CONTROL_MS = 180;
 const UPDATING_PILL_DELAY_MS = 120;
+const AUTOSAVE_INTERVAL_MS = 30000;
 
 const STORAGE_SIDEBAR_COLLAPSED_KEY = "handwrite_sidebar_collapsed";
 const STORAGE_ACCORDIONS_KEY = "handwrite_inspector_accordions";
@@ -389,6 +390,10 @@ async function initApp() {
     lastMissingChars: [],
   };
   let isSavingProject = false;
+  let editRevision = 0;
+  let lastAutosavedRevision = 0;
+  let isAutosaving = false;
+  let autosaveTimerId = null;
   let previewRequestId = 0;
   let previewTimer = null;
   let currentContinuousPageIndex = 0;
@@ -1128,9 +1133,156 @@ async function initApp() {
   }
 
   function markDirty() {
+    editRevision += 1;
     if (!state.dirty) {
       setDirtyState(true);
     }
+  }
+
+  function syncAutosaveCleanRevision() {
+    lastAutosavedRevision = editRevision;
+  }
+
+  function clearAutosaveDraftSilent() {
+    if (typeof api.clear_autosave_draft === "function") {
+      api.clear_autosave_draft().catch(() => {});
+    }
+  }
+
+  async function runAutosaveDraft() {
+    if (
+      !hasBooted ||
+      typeof api.save_autosave_draft !== "function" ||
+      !state.dirty ||
+      editRevision === lastAutosavedRevision ||
+      isAutosaving ||
+      isSavingProject ||
+      progressActive ||
+      Boolean(btnExportPdf?.disabled)
+    ) {
+      return;
+    }
+    const targetRevision = editRevision;
+    isAutosaving = true;
+    try {
+      const sourcePath = state.currentProjectPath || null;
+      const sourceName = sourcePath
+        ? String(sourcePath).split(/[\\/]/).pop()
+        : state.currentProjectDisplayName || null;
+      const res = await api.save_autosave_draft({
+        state: buildProjectState(),
+        source_project_path: sourcePath,
+        source_project_name: sourceName,
+      });
+      if (res?.ok && res.saved) {
+        lastAutosavedRevision = targetRevision;
+      }
+    } catch {
+      // Silent autosave: never interrupt typing with modal or toast
+    } finally {
+      isAutosaving = false;
+    }
+  }
+
+  function formatAutosaveTimestamp(isoStr) {
+    if (!isoStr) return "";
+    const parsed = new Date(isoStr);
+    if (Number.isNaN(parsed.getTime())) {
+      return String(isoStr);
+    }
+    try {
+      return parsed.toLocaleString(getLanguage(), {
+        dateStyle: "short",
+        timeStyle: "short",
+      });
+    } catch {
+      return String(isoStr);
+    }
+  }
+
+  async function checkAndOfferAutosaveRecovery() {
+    if (typeof api.get_autosave_draft_info !== "function") return false;
+    let info;
+    try {
+      info = await api.get_autosave_draft_info();
+    } catch {
+      return false;
+    }
+    if (!info?.ok || !info.has_draft) return false;
+
+    const meta = info.meta || {};
+    const projectLabel =
+      meta.source_project_name ||
+      (meta.source_project_path
+        ? String(meta.source_project_path).split(/[\\/]/).pop()
+        : null) ||
+      t("topbar.noProject");
+    const timeLabel = formatAutosaveTimestamp(meta.saved_at);
+    const charCount = Math.max(0, Number(meta.char_count) || 0);
+    const regionCount = Math.max(0, Number(meta.region_count) || 0);
+    const message =
+      meta.mode === "pdf_regions"
+        ? t("autosave.recoveryMessageRegions", {
+            project: projectLabel,
+            time: timeLabel,
+            regions: regionCount,
+            chars: charCount,
+          })
+        : t("autosave.recoveryMessageContinuous", {
+            project: projectLabel,
+            time: timeLabel,
+            chars: charCount,
+          });
+
+    const shouldRestore = await confirmAction(
+      t("autosave.recoveryTitle"),
+      message,
+      {
+        confirmLabel: t("autosave.restoreBtn"),
+        cancelLabel: t("autosave.discardBtn"),
+      }
+    );
+
+    if (shouldRestore) {
+      if (typeof api.restore_autosave_draft !== "function") return false;
+      try {
+        const restored = await api.restore_autosave_draft();
+        if (!restored?.ok || !restored.state) {
+          showToast(
+            formatBackendError(restored, "autosave.restoreErrorToast"),
+            "error"
+          );
+          return false;
+        }
+        await applyLoadedProject(
+          restored.state,
+          restored.source_project_path || null,
+          restored.source_project_path
+            ? null
+            : restored.source_project_name || null,
+          restored.figures_meta || null,
+          restored.pdf_document_info || null
+        );
+        editRevision += 1;
+        lastAutosavedRevision = editRevision;
+        setDirtyState(true);
+        showToast(t("autosave.restoredToast"), "success");
+        return true;
+      } catch (err) {
+        showToast(err?.message || t("autosave.restoreErrorToast"), "error");
+        return false;
+      }
+    }
+
+    try {
+      if (typeof api.clear_autosave_draft === "function") {
+        await api.clear_autosave_draft();
+      }
+    } catch {
+      // Ignore cleanup errors on discard
+    }
+    showToast(t("autosave.discardedToast"), "info");
+    return false;
   }
 
   function formatCm(mm) {
@@ -1438,6 +1590,8 @@ async function initApp() {
       closeTemplatesModal({ restoreFocus: false });
       const title = res.template?.title || templateId;
       await applyLoadedProject(res.state, null, title, [], null);
+      syncAutosaveCleanRevision();
+      clearAutosaveDraftSilent();
       switchView("write");
       showToast(t("templates.appliedToast", { name: title }), "success");
     } catch (err) {
@@ -1820,6 +1974,9 @@ async function initApp() {
       chooseAction(title, message, { ...options, variant: "danger" }),
     promptInput,
     onChange: () => markDirty(),
+    onAutosaveMilestone: () => {
+      runAutosaveDraft();
+    },
     onPageMetrics: (metrics) => {
       state.lastPdfPageMetrics = metrics;
       updatePageSizeInfo();
@@ -2486,6 +2643,7 @@ async function initApp() {
     }
     markDirty();
     scheduleAutoPreview("text");
+    runAutosaveDraft();
 
     if (importedFigs.length > 0) {
       showToast(
@@ -2859,6 +3017,13 @@ async function initApp() {
       state.recentProjects = Array.isArray(projects) ? projects : [];
       renderRecentProjectsList();
     },
+    onProjectSaved: () => {
+      syncAutosaveCleanRevision();
+    },
+    onProjectLoaded: () => {
+      syncAutosaveCleanRevision();
+      clearAutosaveDraftSilent();
+    },
     onExportMissingChars: (res) => notifyExportMissingChars(res),
     runWithProgress,
     pdfRegions,
@@ -2898,6 +3063,7 @@ async function initApp() {
       state.currentProjectPath = result.path;
       state.currentProjectDisplayName = null;
       setDirtyState(false);
+      syncAutosaveCleanRevision();
       if (Array.isArray(result.recent_projects)) {
         state.recentProjects = result.recent_projects;
         renderRecentProjectsList();
@@ -4317,15 +4483,23 @@ async function initApp() {
   updateVersionUI();
 
   hasBooted = true;
-  if (state.writeMode === "pdf_regions") {
-    pdfRegions.activate();
-  } else if (
-    !state.currentProjectPath &&
-    !state.dirty &&
-    state.writeMode === "continuous" &&
-    !editor.getPlainText().trim()
-  ) {
-    applyDemoBootText({ render: true });
+  const restoredDraft = await checkAndOfferAutosaveRecovery();
+  if (!restoredDraft) {
+    if (state.writeMode === "pdf_regions") {
+      pdfRegions.activate();
+    } else if (
+      !state.currentProjectPath &&
+      !state.dirty &&
+      state.writeMode === "continuous" &&
+      !editor.getPlainText().trim()
+    ) {
+      applyDemoBootText({ render: true });
+    }
+  }
+  if (autosaveTimerId === null) {
+    autosaveTimerId = setInterval(() => {
+      runAutosaveDraft();
+    }, AUTOSAVE_INTERVAL_MS);
   }
 
   await updates.loadCapabilities();

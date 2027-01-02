@@ -164,6 +164,7 @@ export function createPdfRegionsEditor({
   chooseAction = null,
   promptInput = null,
   onChange,
+  onAutosaveMilestone = null,
   onPageMetrics = null,
   getRenderSettings,
   isModeActive,
@@ -3466,6 +3467,7 @@ export function createPdfRegionsEditor({
       selectedId = samePage.length > 0 ? samePage[0].id : null;
 
       onChange?.();
+      onAutosaveMilestone?.();
       syncAllUi({ forceSyncInputs: true });
       await renderCurrentPagePreview({ forceFit: false });
       showToast(
@@ -3605,6 +3607,7 @@ export function createPdfRegionsEditor({
       autofillBusyAction = null;
       closeJsonModal({ force: true });
       onChange?.();
+      onAutosaveMilestone?.();
       syncAllUi({ forceSyncInputs: true });
       await renderCurrentPagePreview({ forceFit: false });
 
@@ -3681,6 +3684,7 @@ export function createPdfRegionsEditor({
       const count = Number(res.adjusted_count || 0);
 
       onChange?.();
+      onAutosaveMilestone?.();
       syncAllUi({ forceSyncInputs: true });
       await renderCurrentPagePreview({ forceFit: false });
 
@@ -3827,6 +3831,7 @@ export function createPdfRegionsEditor({
       const pageRegs = getPageRegions(currentPage);
       selectedId = pageRegs.length > 0 ? pageRegs[0].id : null;
       onChange?.();
+      onAutosaveMilestone?.();
       syncAllUi({ forceSyncInputs: true });
       refreshThumbnails();
       showToast(

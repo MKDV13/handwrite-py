@@ -852,4 +852,13 @@ export default {
     "missingChars.demoReadonlyToast": "Le profil Démo est en lecture seule. Créez votre propre profil pour dessiner les caractères manquants.",
     "missingChars.exportWarningToast": "{count} caractère(s) manquant(s) laissé(s) en blanc : {chars}",
     "missingChars.drawMissingAction": "Dessiner les manquants",
+
+    "autosave.recoveryTitle": "Brouillon non enregistré trouvé",
+    "autosave.recoveryMessageContinuous": "HandwritePy a trouvé un brouillon automatique enregistré à {time}.\nProjet : {project} · {chars} caractères.\n\nSouhaitez-vous restaurer ce brouillon ?",
+    "autosave.recoveryMessageRegions": "HandwritePy a trouvé un brouillon automatique enregistré à {time}.\nProjet : {project} · {regions} zone(s) · {chars} caractères.\n\nSouhaitez-vous restaurer ce brouillon ?",
+    "autosave.restoreBtn": "Restaurer le brouillon",
+    "autosave.discardBtn": "Ignorer",
+    "autosave.restoredToast": "Brouillon restauré ! Appuyez sur Ctrl+S pour enregistrer officiellement.",
+    "autosave.discardedToast": "Brouillon supprimé.",
+    "autosave.restoreErrorToast": "Impossible de restaurer le brouillon automatique.",
   };

@@ -683,3 +683,222 @@ def test_coexistence_map_rejected_and_dark_header_table_detected(
         # Todas no corpo da tabela (ignora cabecalho y < 162 mm e rotulos x < 45 mm)
         assert reg["y"] * 297.0 >= 160.0
         assert reg["x"] * 210.0 >= 43.0
+
+
+def _desenhar_tabela_zebra_sem_borda(
+    c: canvas.Canvas,
+    *,
+    y_top_mm: float = 35.0,
+    row_h_mm: float = 12.0,
+    row_bg_rgb: dict[int, tuple[int, int, int]] | None = None,
+    omit_horizontal_borders: set[int] | None = None,
+) -> tuple[float, float, float, float]:
+    """Desenha tabela com cabecalho escuro, rotulos A-F, sombreado zebra e bordas opcionais."""
+    x0 = mm_to_pt(20.0)
+    col_widths = [mm_to_pt(25.0), mm_to_pt(70.0), mm_to_pt(70.0)]
+    total_w = sum(col_widths)
+    row_h = mm_to_pt(row_h_mm)
+    num_rows = 7  # 1 cabecalho + 6 linhas (A..F)
+    y_top = PAGE_H_PT - mm_to_pt(y_top_mm)
+    y_bot = y_top - num_rows * row_h
+
+    # Fundos zebra por linha (desenhados antes das bordas e do texto)
+    if row_bg_rgb:
+        for r_idx, (rr, gg, bb) in row_bg_rgb.items():
+            yr_top = y_top - r_idx * row_h
+            c.setFillColorRGB(rr / 255.0, gg / 255.0, bb / 255.0)
+            c.rect(x0, yr_top - row_h, total_w, row_h, fill=1, stroke=0)
+
+    # Cabecalho escuro (azul-marinho)
+    c.setFillColorRGB(0.10, 0.22, 0.42)
+    c.rect(x0, y_top - row_h, total_w, row_h, fill=1, stroke=0)
+
+    # Linhas horizontais (omitindo bordas indicadas)
+    omitted = omit_horizontal_borders or set()
+    c.setStrokeColorRGB(0.15, 0.15, 0.15)
+    c.setLineWidth(0.90)
+    for r in range(num_rows + 1):
+        if r in omitted:
+            continue
+        yr = y_top - r * row_h
+        c.line(x0, yr, x0 + total_w, yr)
+
+    # Linhas verticais
+    cx = x0
+    for cw in col_widths:
+        c.line(cx, y_top, cx, y_bot)
+        cx += cw
+    c.line(cx, y_top, cx, y_bot)
+
+    # Texto branco no cabecalho
+    c.setFillColorRGB(1.0, 1.0, 1.0)
+    c.setFont("Helvetica-Bold", 11)
+    headers = ["Item", "Resposta 1", "Resposta 2"]
+    cx = x0
+    for text, cw in zip(headers, col_widths, strict=True):
+        c.drawCentredString(cx + cw / 2.0, y_top - row_h * 0.65, text)
+        cx += cw
+
+    # Coluna lateral A-F
+    c.setFillColorRGB(0.0, 0.0, 0.0)
+    c.setFont("Helvetica-Bold", 11)
+    for r_idx, lbl in enumerate(("A", "B", "C", "D", "E", "F"), start=1):
+        yr = y_top - r_idx * row_h
+        c.drawCentredString(x0 + col_widths[0] / 2.0, yr - row_h * 0.65, lbl)
+
+    return (
+        20.0,
+        y_top_mm,
+        20.0 + 165.0,
+        y_top_mm + num_rows * row_h_mm,
+    )
+
+
+def test_detect_table_borderless_zebra_shading_split(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "tabela_zebra_sem_borda.pdf"
+    c = canvas.Canvas(str(pdf_path), pagesize=(PAGE_W_PT, PAGE_H_PT), pageCompression=1)
+    # Sem borda horizontal entre C (r=3) e D (r=4): apenas transicao branco -> RGB(240,244,248)
+    _desenhar_tabela_zebra_sem_borda(
+        c,
+        y_top_mm=35.0,
+        row_h_mm=12.0,
+        row_bg_rgb={3: (255, 255, 255), 4: (240, 244, 248)},
+        omit_horizontal_borders={4},
+    )
+    c.showPage()
+    c.save()
+
+    result = detect_pdf_regions(
+        pdf_path,
+        dpi=150,
+        include_acroform=False,
+        include_tables=True,
+        include_lines=False,
+    )
+    regions = result["regions"]
+    meta = result["regions_meta"]
+
+    assert len(regions) == 12
+    assert [r["id"] for r in regions] == [f"Q{i}" for i in range(1, 13)]
+
+    heights_mm = [r["h"] * 297.0 for r in regions]
+    assert max(heights_mm) / min(heights_mm) < 1.35
+    for reg, h_mm in zip(regions, heights_mm, strict=True):
+        assert meta[reg["id"]]["kind"] == "table_cell"
+        assert abs(h_mm - 12.0) <= 2.5
+        # Ignora cabecalho (y < 47 mm) e coluna de rotulos (x < 45 mm)
+        assert reg["y"] * 297.0 >= 45.0
+        assert reg["x"] * 210.0 >= 43.0
+
+    # Ordem de leitura: 6 linhas x 2 colunas, incluindo separacao C -> D
+    for row in range(6):
+        left = regions[row * 2]
+        right = regions[row * 2 + 1]
+        assert abs(left["y"] - right["y"]) < 0.01
+        assert left["x"] < right["x"]
+        if row > 0:
+            prev_left = regions[(row - 1) * 2]
+            assert left["y"] > prev_left["y"]
+
+    # Zero sobreposicao significativa entre celulas detectadas
+    for i in range(len(regions)):
+        for j in range(i + 1, len(regions)):
+            iou, containment = _metricas_sobreposicao(regions[i], regions[j])
+            assert iou < 0.1
+            assert containment < 0.1
+
+
+def test_detect_table_borderless_zebra_light_gray_reverse_and_map_rejection(
+    tmp_path: Path,
+) -> None:
+    pdf_path = tmp_path / "mapa_e_tabela_zebra_reversa.pdf"
+    c = canvas.Canvas(str(pdf_path), pagesize=(PAGE_W_PT, PAGE_H_PT), pageCompression=1)
+    _, _, _, map_y_bot_mm = _desenhar_mapa_grade_sintetico(c, y_top_mm=20.0)
+    # Transicao reversa sem borda entre C (cinza-claro 236) e D (branco 255)
+    _desenhar_tabela_zebra_sem_borda(
+        c,
+        y_top_mm=150.0,
+        row_h_mm=12.0,
+        row_bg_rgb={3: (236, 236, 236), 4: (255, 255, 255)},
+        omit_horizontal_borders={4},
+    )
+    c.showPage()
+    c.save()
+
+    result = detect_pdf_regions(
+        pdf_path,
+        dpi=150,
+        include_acroform=False,
+        include_tables=True,
+        include_lines=True,
+    )
+    regions = result["regions"]
+    meta = result["regions_meta"]
+
+    assert len(regions) == 12
+    heights_mm = [r["h"] * 297.0 for r in regions]
+    assert max(heights_mm) / min(heights_mm) < 1.35
+    for reg, h_mm in zip(regions, heights_mm, strict=True):
+        assert meta[reg["id"]]["kind"] == "table_cell"
+        assert abs(h_mm - 12.0) <= 2.5
+        # Nenhuma regiao na area do mapa
+        assert reg["y"] * 297.0 > map_y_bot_mm + 5.0
+        # Todas no corpo da tabela (ignora cabecalho y < 162 mm e rotulos x < 45 mm)
+        assert reg["y"] * 297.0 >= 160.0
+        assert reg["x"] * 210.0 >= 43.0
+
+
+def test_normal_table_multiline_text_standard_height_not_split(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "tabela_multilinha_normal.pdf"
+    c = canvas.Canvas(str(pdf_path), pagesize=(PAGE_W_PT, PAGE_H_PT), pageCompression=1)
+
+    x0 = mm_to_pt(20.0)
+    col_widths = [mm_to_pt(40.0), mm_to_pt(62.5), mm_to_pt(62.5)]
+    total_w = sum(col_widths)
+    row_h_mm = 18.0
+    row_h = mm_to_pt(row_h_mm)
+    num_rows = 5  # cabecalho + 4 linhas normais com rotulo de 2 linhas
+    y_top = PAGE_H_PT - mm_to_pt(35.0)
+    y_bot = y_top - num_rows * row_h
+
+    c.setStrokeColorRGB(0.15, 0.15, 0.15)
+    c.setLineWidth(0.90)
+    for r in range(num_rows + 1):
+        yr = y_top - r * row_h
+        c.line(x0, yr, x0 + total_w, yr)
+    cx = x0
+    for cw in col_widths:
+        c.line(cx, y_top, cx, y_bot)
+        cx += cw
+    c.line(cx, y_top, cx, y_bot)
+
+    c.setFillColorRGB(0.0, 0.0, 0.0)
+    c.setFont("Helvetica-Bold", 11)
+    cx = x0
+    for text, cw in zip(("Item", "Resposta 1", "Resposta 2"), col_widths, strict=True):
+        c.drawCentredString(cx + cw / 2.0, y_top - row_h * 0.62, text)
+        cx += cw
+
+    c.setFont("Helvetica", 10)
+    for r_idx, lbl in enumerate(("A", "B", "C", "D"), start=1):
+        yr = y_top - r_idx * row_h
+        c.drawCentredString(x0 + col_widths[0] / 2.0, yr - row_h * 0.36, f"Item {lbl}")
+        c.drawCentredString(x0 + col_widths[0] / 2.0, yr - row_h * 0.72, f"Detalhe {r_idx}")
+
+    c.showPage()
+    c.save()
+
+    result = detect_pdf_regions(
+        pdf_path,
+        dpi=150,
+        include_acroform=False,
+        include_tables=True,
+        include_lines=False,
+    )
+    regions = result["regions"]
+    meta = result["regions_meta"]
+
+    assert len(regions) == 8
+    for reg in regions:
+        assert meta[reg["id"]]["kind"] == "table_cell"
+        assert abs(reg["h"] * 297.0 - row_h_mm) <= 2.5

@@ -329,11 +329,12 @@ def _celula_possui_texto(
     if inner.size == 0:
         return True
 
-    white_thr = min(232.0, float(page_white) - 18.0)
+    white_thr = min(228.0, float(page_white) - 22.0)
+    bg_p85_thr = min(232.0, float(page_white) - 18.0)
     bg_p85 = float(np.percentile(inner, 85))
     bg_p50 = float(np.percentile(inner, 50))
     bg_p20 = float(np.percentile(inner, 20))
-    if bg_p50 < white_thr or bg_p85 < min(238.0, float(page_white) - 12.0):
+    if bg_p50 < white_thr or bg_p85 < bg_p85_thr:
         return True
     if (bg_p85 - bg_p20) >= 20.0:
         return True
@@ -344,7 +345,11 @@ def _celula_possui_texto(
         chroma = inner_rgb.max(axis=2).astype(np.int16) - inner_rgb.min(axis=2).astype(
             np.int16
         )
-        non_white = non_white | ((chroma >= 20) & (inner <= 245))
+        is_uniform_light = (bg_p85 - bg_p20) < 8.0 and bg_p50 >= min(
+            230.0, float(page_white) - 20.0
+        )
+        chroma_thr = 26 if is_uniform_light else 20
+        non_white = non_white | ((chroma >= chroma_thr) & (inner <= 245))
     if (float(np.count_nonzero(non_white)) / float(inner.size)) >= 0.06:
         return True
 
@@ -434,13 +439,304 @@ def _agrupar_coordenadas_1d(values: list[int], tol: float) -> list[int]:
     return [int(round(float(np.median(cluster)))) for cluster in clusters]
 
 
+def _agrupar_celulas_em_faixas_horizontais(
+    cells: list[tuple[int, int, int, int]],
+    base_h: float,
+) -> list[list[tuple[int, int, int, int]]]:
+    """Agrupa celulas que compartilham o mesmo topo e base em faixas horizontais."""
+    band_tol = max(4.0, 0.15 * base_h)
+    ordered = sorted(cells, key=lambda c: (c[1], c[1] + c[3], c[0]))
+    bands: list[list[tuple[int, int, int, int]]] = []
+    for cell in ordered:
+        _, cy, _, ch = cell
+        cy1 = cy + ch
+        placed = False
+        for band in bands:
+            ref_y0 = float(np.median([b[1] for b in band]))
+            ref_y1 = float(np.median([b[1] + b[3] for b in band]))
+            if abs(float(cy) - ref_y0) <= band_tol and abs(float(cy1) - ref_y1) <= band_tol:
+                band.append(cell)
+                placed = True
+                break
+        if not placed:
+            bands.append([cell])
+    for band in bands:
+        band.sort(key=lambda c: c[0])
+    return bands
+
+
+def _celula_faixa_parece_vazia(
+    gray: np.ndarray,
+    cell: tuple[int, int, int, int],
+    band_y0: int,
+    band_y1: int,
+    page_white: float,
+    *,
+    max_dark_frac: float = 0.015,
+) -> bool:
+    """Verifica rapidamente se uma celula na faixa tem fundo claro e pouca tinta."""
+    cx, _, cw, _ = cell
+    pad_x = max(4, min(12, cw // 10))
+    rx0 = cx + pad_x
+    rx1 = cx + cw - pad_x
+    pad_y = max(3, min(8, (band_y1 - band_y0) // 20))
+    ry0 = band_y0 + pad_y
+    ry1 = band_y1 - pad_y
+    if rx1 <= rx0 + 4 or ry1 <= ry0 + 2:
+        return False
+    inner_g = gray[ry0:ry1, rx0:rx1]
+    if inner_g.size == 0:
+        return False
+    bg_ref = float(np.percentile(inner_g, 85))
+    min_light = min(225.0, float(page_white) - 25.0)
+    if bg_ref < min_light:
+        return False
+    dark_frac = float(
+        np.mean(((bg_ref - inner_g.astype(np.float32)) >= 35.0) | (inner_g < 140))
+    )
+    return dark_frac < max_dark_frac
+
+
+def _detectar_degraus_fundo_faixa(
+    gray: np.ndarray,
+    arr_rgb: np.ndarray | None,
+    band_cells: list[tuple[int, int, int, int]],
+    band_y0: int,
+    band_y1: int,
+    base_h: float,
+    min_sub_h: int,
+    page_white: float,
+    *,
+    min_step: float = 3.0,
+    min_horiz_cov: float = 0.75,
+) -> list[int]:
+    """Detecta transicoes horizontais sustentadas de cor/luminancia (efeito zebra sem borda)."""
+    band_h = band_y1 - band_y0
+    if band_h < 2 * min_sub_h:
+        return []
+
+    slices_gray: list[np.ndarray] = []
+    slices_pix: list[np.ndarray] = []
+
+    def _coletar(max_dark_frac: float) -> None:
+        for cx, cy, cw, ch in band_cells:
+            if not _celula_faixa_parece_vazia(
+                gray, (cx, cy, cw, ch), band_y0, band_y1, page_white, max_dark_frac=max_dark_frac
+            ):
+                continue
+            pad_x = max(4, min(12, cw // 10))
+            rx0 = cx + pad_x
+            rx1 = cx + cw - pad_x
+            if rx1 <= rx0 + 4:
+                continue
+            g_crop = gray[band_y0:band_y1, rx0:rx1].astype(np.float32)
+            slices_gray.append(g_crop)
+            if arr_rgb is not None:
+                slices_pix.append(arr_rgb[band_y0:band_y1, rx0:rx1, :].astype(np.float32))
+            else:
+                slices_pix.append(g_crop[:, :, None])
+
+    _coletar(0.015)
+    if not slices_gray:
+        _coletar(0.08)
+    if not slices_gray:
+        return []
+
+    gray_band = np.concatenate(slices_gray, axis=1)
+    pix_band = np.concatenate(slices_pix, axis=1)
+    prof = np.median(pix_band, axis=1)
+    gray_prof = np.median(gray_band, axis=1)
+
+    win = max(4, min(6, int(round(0.08 * base_h))))
+    ext_win = max(win + 2, min(12, int(round(0.20 * base_h))))
+    min_light = min(225.0, float(page_white) - 25.0)
+    max_run_len = max(5, int(round(0.15 * base_h)))
+    k = max(2, int(round(float(band_h) / base_h)))
+    expected_rs = [m * (float(band_h) / float(k)) for m in range(1, k)]
+
+    r_start = max(min_sub_h, win + 1)
+    r_end = min(band_h - min_sub_h, band_h - win - 1)
+    if r_end < r_start:
+        return []
+
+    candidates: list[tuple[int, float, float]] = []
+    for r in range(r_start, r_end + 1):
+        g_above = float(np.median(gray_prof[r - win : r]))
+        g_below = float(np.median(gray_prof[r + 1 : r + 1 + win]))
+        if g_above < min_light or g_below < min_light:
+            continue
+
+        above_slice = prof[r - win : r]
+        below_slice = prof[r + 1 : r + 1 + win]
+        above_med = np.median(above_slice, axis=0)
+        below_med = np.median(below_slice, axis=0)
+        diff_vec = below_med - above_med
+        ch_dom = int(np.argmax(np.abs(diff_vec)))
+        step_mag = float(abs(diff_vec[ch_dom]))
+        if step_mag < min_step:
+            continue
+        sign = 1.0 if diff_vec[ch_dom] > 0.0 else -1.0
+
+        above_dev = float(np.max(np.abs(above_slice - above_med)))
+        below_dev = float(np.max(np.abs(below_slice - below_med)))
+        dev_thr = max(1.5, 0.30 * step_mag)
+        if above_dev > dev_thr or below_dev > dev_thr:
+            continue
+
+        ext_above = float(np.median(prof[max(0, r - ext_win) : r, ch_dom]))
+        ext_below = float(np.median(prof[r + 1 : min(band_h, r + 1 + ext_win), ch_dom]))
+        if sign * (ext_below - ext_above) < 0.70 * step_mag:
+            continue
+
+        imm_jump = sign * float(prof[r + 1, ch_dom] - prof[r - 1, ch_dom])
+        if imm_jump < 0.65 * step_mag:
+            continue
+
+        col_above = np.median(pix_band[r - win : r, :, ch_dom], axis=0)
+        col_below = np.median(pix_band[r + 1 : r + 1 + win, :, ch_dom], axis=0)
+        col_step = sign * (col_below - col_above)
+        horiz_cov = float(np.mean(col_step >= max(2.0, 0.50 * step_mag)))
+        if horiz_cov < min_horiz_cov:
+            continue
+
+        above_iqr = float(np.percentile(col_above, 85) - np.percentile(col_above, 15))
+        below_iqr = float(np.percentile(col_below, 85) - np.percentile(col_below, 15))
+        iqr_thr = max(3.0, 0.50 * step_mag)
+        if above_iqr > iqr_thr or below_iqr > iqr_thr:
+            continue
+
+        score = step_mag * horiz_cov - 0.5 * (above_dev + below_dev)
+        candidates.append((r, score, step_mag))
+
+    if not candidates:
+        return []
+
+    runs: list[list[tuple[int, float, float]]] = [[candidates[0]]]
+    for item in candidates[1:]:
+        if item[0] <= runs[-1][-1][0] + 2:
+            runs[-1].append(item)
+        else:
+            runs.append([item])
+
+    peaks: list[tuple[float, int]] = []
+    for run in runs:
+        if len(run) > max_run_len:
+            continue
+        best_r, best_score, _ = max(
+            run,
+            key=lambda entry: (
+                entry[1],
+                -min(abs(float(entry[0]) - er) for er in expected_rs),
+            ),
+        )
+        peaks.append((best_score, band_y0 + best_r))
+
+    if not peaks:
+        return []
+
+    peaks.sort(key=lambda p: p[0], reverse=True)
+    selected: list[int] = []
+    for _, split_y in peaks:
+        if (split_y - band_y0) < min_sub_h or (band_y1 - split_y) < min_sub_h:
+            continue
+        if all(abs(split_y - prev_y) >= min_sub_h for prev_y in selected):
+            selected.append(split_y)
+    selected.sort()
+    return selected
+
+
+def _detectar_cortes_rotulos_faixa(
+    gray: np.ndarray,
+    label_cell: tuple[int, int, int, int],
+    band_y0: int,
+    band_y1: int,
+    k: int,
+    base_h: float,
+) -> list[tuple[int, int, int]] | None:
+    """Detecta k blocos verticais de rotulos separados por faixas limpas em torno de y0 + m*h/k."""
+    band_h = band_y1 - band_y0
+    if k < 2 or abs(float(band_h) - k * base_h) > 0.25 * base_h:
+        return None
+
+    lx, _, lw, _ = label_cell
+    pad_x = max(3, min(10, lw // 10))
+    pad_y = max(3, min(6, int(round(0.08 * base_h))))
+    rx0 = lx + pad_x
+    rx1 = lx + lw - pad_x
+    y_roi_0 = band_y0 + pad_y
+    y_roi_1 = band_y1 - pad_y
+    if rx1 <= rx0 + 4 or (y_roi_1 - y_roi_0) < 10:
+        return None
+
+    roi = gray[y_roi_0:y_roi_1, rx0:rx1]
+    if roi.size == 0 or roi.shape[1] < 4 or roi.shape[0] < 10:
+        return None
+
+    row_bg = np.percentile(roi, 90, axis=1, keepdims=True)
+    ink_mask = ((row_bg - roi.astype(np.float32)) >= 35.0) | (roi < 140)
+    row_ink = np.count_nonzero(ink_mask, axis=1)
+    min_row_ink = max(2, int(round(roi.shape[1] * 0.015)))
+    row_has_ink = row_ink >= min_row_ink
+
+    n_rows = roi.shape[0]
+    slot_h = float(band_h) / float(k)
+    clear_half = max(2, int(round(0.08 * slot_h)))
+    expected_ys: list[float] = []
+    for m in range(1, k):
+        y_exp = float(band_y0) + m * slot_h
+        expected_ys.append(y_exp)
+        loc = int(round(y_exp)) - y_roi_0
+        c0 = max(0, loc - clear_half)
+        c1 = min(n_rows, loc + clear_half + 1)
+        if c1 > c0 and bool(np.any(row_has_ink[c0:c1])):
+            return None
+
+    blocks: list[tuple[int, int, float]] = []
+    for m in range(k):
+        s_y0 = int(round(float(band_y0) + m * slot_h))
+        s_y1 = int(round(float(band_y0) + (m + 1) * slot_h))
+        l0 = max(0, s_y0 - y_roi_0)
+        l1 = min(n_rows, s_y1 - y_roi_0)
+        if l1 <= l0:
+            return None
+        ink_rows = np.flatnonzero(row_has_ink[l0:l1])
+        if ink_rows.size == 0:
+            return None
+        if int(np.count_nonzero(ink_mask[l0:l1, :])) < 8:
+            return None
+        top_abs = y_roi_0 + l0 + int(ink_rows[0])
+        bot_abs = y_roi_0 + l0 + int(ink_rows[-1])
+        if (bot_abs - top_abs + 1) < 4:
+            return None
+        blocks.append((top_abs, bot_abs, 0.5 * float(top_abs + bot_abs)))
+
+    min_gap = max(5, int(round(0.18 * slot_h)))
+    splits: list[tuple[int, int, int]] = []
+    for m in range(1, k):
+        prev_bot = blocks[m - 1][1]
+        cur_top = blocks[m][0]
+        gap = cur_top - prev_bot
+        if gap < min_gap:
+            return None
+        dy = blocks[m][2] - blocks[m - 1][2]
+        if dy < 0.65 * base_h or dy > 1.35 * base_h:
+            return None
+        y_split = int(round(expected_ys[m - 1]))
+        y_split = max(prev_bot + 2, min(cur_top - 2, y_split))
+        splits.append((y_split, prev_bot, cur_top))
+    return splits
+
+
 def _refinar_divisorias_horizontais_componente(
     gray: np.ndarray,
     comp_cells: list[tuple[int, int, int, int]],
     px_per_mm: float,
     dpi: int,
+    *,
+    arr_rgb: np.ndarray | None = None,
+    page_white: float = 255.0,
 ) -> list[tuple[int, int, int, int]]:
-    """Divide celulas fundidas verticalmente quando ha divisoria horizontal de baixo contraste."""
+    """Divide celulas fundidas verticalmente por traco fino, degrau de fundo ou rotulos."""
     if len(comp_cells) < 2:
         return list(comp_cells)
 
@@ -457,21 +753,21 @@ def _refinar_divisorias_horizontais_componente(
     bh_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, bh_len))
     max_line_thick = max(5, int(round(px_per_mm * 1.5)))
 
-    refined: list[tuple[int, int, int, int]] = []
+    after_bh: list[tuple[int, int, int, int]] = []
     for x, y, w, h in comp_cells:
         anomalous_h = float(h) >= 1.65 * base_h
         has_aligned_div = any(
             (y + min_sub_h) <= y_div <= (y + h - min_sub_h) for y_div in known_y_edges
         )
         if not anomalous_h and not has_aligned_div:
-            refined.append((x, y, w, h))
+            after_bh.append((x, y, w, h))
             continue
 
         pad_x = max(3, min(10, w // 10))
         rx0 = x + pad_x
         rx1 = x + w - pad_x
         if rx1 <= rx0 + 4 or (y + h) <= y + 2 * min_sub_h:
-            refined.append((x, y, w, h))
+            after_bh.append((x, y, w, h))
             continue
 
         roi = gray[y : y + h, rx0:rx1]
@@ -492,7 +788,7 @@ def _refinar_divisorias_horizontais_componente(
                 qualifying.append((r, row_med, 0))
 
         if not qualifying:
-            refined.append((x, y, w, h))
+            after_bh.append((x, y, w, h))
             continue
 
         runs: list[list[tuple[int, float, int]]] = [[qualifying[0]]]
@@ -520,7 +816,7 @@ def _refinar_divisorias_horizontais_componente(
             peaks.append((score, y + best_r))
 
         if not peaks:
-            refined.append((x, y, w, h))
+            after_bh.append((x, y, w, h))
             continue
 
         peaks.sort(key=lambda p: p[0], reverse=True)
@@ -532,7 +828,7 @@ def _refinar_divisorias_horizontais_componente(
                 selected.append(split_y)
 
         if not selected:
-            refined.append((x, y, w, h))
+            after_bh.append((x, y, w, h))
             continue
 
         selected.sort()
@@ -548,9 +844,130 @@ def _refinar_divisorias_horizontais_componente(
             sub_cells.append((x, cur_y, w, tail_h))
 
         if sub_cells:
-            refined.extend(sub_cells)
+            after_bh.extend(sub_cells)
         else:
-            refined.append((x, y, w, h))
+            after_bh.append((x, y, w, h))
+
+    if len(after_bh) < 2:
+        return after_bh
+
+    # Estagio 2: faixas fundidas sem borda horizontal (degrau zebra + rotulos empilhados).
+    base_h = _estimar_altura_base_linhas([c[3] for c in after_bh], px_per_mm)
+    min_sub_h = max(int(round(4.5 * px_per_mm)), int(round(0.60 * base_h)))
+    comp_min_x = min(c[0] for c in after_bh)
+    col_tol = max(8.0, 0.25 * float(np.median([c[2] for c in after_bh])))
+    bands = _agrupar_celulas_em_faixas_horizontais(after_bh, base_h)
+
+    refined: list[tuple[int, int, int, int]] = []
+    for band_cells in bands:
+        band_y0 = max(c[1] for c in band_cells)
+        band_y1 = min(c[1] + c[3] for c in band_cells)
+        band_h = band_y1 - band_y0
+        if float(band_h) < 1.65 * base_h or band_h < 2 * min_sub_h:
+            refined.extend(band_cells)
+            continue
+
+        k = max(2, int(round(float(band_h) / base_h)))
+        slot_h = float(band_h) / float(k)
+
+        step_ys = _detectar_degraus_fundo_faixa(
+            gray,
+            arr_rgb,
+            band_cells,
+            band_y0,
+            band_y1,
+            base_h,
+            min_sub_h,
+            page_white,
+        )
+
+        label_splits: list[tuple[int, int, int]] | None = None
+        left_cell = band_cells[0]
+        is_leftmost = float(left_cell[0]) <= float(comp_min_x) + col_tol
+        has_empty_other = any(
+            _celula_faixa_parece_vazia(gray, c, band_y0, band_y1, page_white, max_dark_frac=0.08)
+            for c in band_cells[1:]
+        )
+        if is_leftmost and has_empty_other:
+            band_set = set(band_cells)
+            other_left_has_text = any(
+                c not in band_set
+                and float(c[0]) <= float(comp_min_x) + col_tol
+                and _celula_possui_texto(
+                    gray, c[0], c[1], c[2], c[3], arr_rgb=arr_rgb, page_white=page_white
+                )
+                for c in after_bh
+            )
+            if step_ys or other_left_has_text:
+                label_splits = _detectar_cortes_rotulos_faixa(
+                    gray, left_cell, band_y0, band_y1, k, base_h
+                )
+
+        band_splits: list[int] = []
+        if step_ys:
+            band_splits = list(step_ys)
+            if label_splits:
+                for y_exp, _, _ in label_splits:
+                    if (y_exp - band_y0) < min_sub_h or (band_y1 - y_exp) < min_sub_h:
+                        continue
+                    if all(abs(y_exp - sy) > 0.25 * slot_h for sy in band_splits) and all(
+                        abs(y_exp - sy) >= min_sub_h for sy in band_splits
+                    ):
+                        band_splits.append(y_exp)
+        elif label_splits:
+            subtle_ys = _detectar_degraus_fundo_faixa(
+                gray,
+                arr_rgb,
+                band_cells,
+                band_y0,
+                band_y1,
+                base_h,
+                min_sub_h,
+                page_white,
+                min_step=2.0,
+                min_horiz_cov=0.70,
+            )
+            for y_exp, gap_top, gap_bot in label_splits:
+                chosen = y_exp
+                near_subtle = [
+                    sy
+                    for sy in subtle_ys
+                    if gap_top <= sy <= gap_bot and abs(sy - y_exp) <= 0.25 * slot_h
+                ]
+                if near_subtle:
+                    chosen = min(near_subtle, key=lambda sy: abs(sy - y_exp))
+                if (chosen - band_y0) < min_sub_h or (band_y1 - chosen) < min_sub_h:
+                    continue
+                if all(abs(chosen - prev_y) >= min_sub_h for prev_y in band_splits):
+                    band_splits.append(chosen)
+
+        band_splits.sort()
+        if not band_splits:
+            refined.extend(band_cells)
+            continue
+
+        valid_split = True
+        prev_y = band_y0
+        for sy in band_splits:
+            sub_h = sy - prev_y
+            if sub_h < min_sub_h or (float(sub_h) / px_per_mm) < 4.5:
+                valid_split = False
+                break
+            prev_y = sy
+        tail_h = band_y1 - prev_y
+        if tail_h < min_sub_h or (float(tail_h) / px_per_mm) < 4.5:
+            valid_split = False
+
+        if not valid_split:
+            refined.extend(band_cells)
+            continue
+
+        for cx, cy, cw, ch in band_cells:
+            cur_y = cy
+            for sy in band_splits:
+                refined.append((cx, cur_y, cw, sy - cur_y))
+                cur_y = sy
+            refined.append((cx, cur_y, cw, (cy + ch) - cur_y))
 
     return refined
 
@@ -584,7 +1001,7 @@ def _celula_tem_preenchimento_grafico(
     if inner_gray.size == 0:
         return False
 
-    white_thr = min(230.0, float(page_white) - 18.0)
+    white_thr = min(228.0, float(page_white) - 20.0)
     k_mid = max(5, int(round(dpi * 0.033)) | 1)
     k_solid = max(7, int(round(dpi * 0.046)) | 1)
     min_blob_px = max(25, int(round((dpi / 25.4) ** 2 * 1.0)))
@@ -595,7 +1012,9 @@ def _celula_tem_preenchimento_grafico(
         chroma = inner_rgb.max(axis=2).astype(np.int16) - inner_rgb.min(axis=2).astype(
             np.int16
         )
-        chroma_mask = (chroma >= 20) & (inner_gray <= 245)
+        chroma_mask = ((chroma >= 20) & (inner_gray <= 230)) | (
+            (chroma >= 28) & (inner_gray <= 245)
+        )
 
     mid_mask = (inner_gray >= 70) & (inner_gray <= white_thr)
     if chroma_mask is not None:
@@ -783,7 +1202,12 @@ def _detectar_celulas_tabela_pagina(
     candidates: list[dict[str, Any]] = []
     for parent_id, comp_cells in cells_by_parent.items():
         refined_cells = _refinar_divisorias_horizontais_componente(
-            gray, comp_cells, px_per_mm, dpi
+            gray,
+            comp_cells,
+            px_per_mm,
+            dpi,
+            arr_rgb=arr_rgb,
+            page_white=page_white,
         )
         parent_bbox = parent_bboxes[parent_id]
         if _grade_eh_mapa_ou_ilustracao(

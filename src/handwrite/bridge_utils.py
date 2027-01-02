@@ -39,6 +39,7 @@ from handwrite.bridge import (
 )
 
 import handwrite.bridge as _bridge
+from handwrite.errors import get_default_filename, make_error
 
 MAX_RECENT_PROJECTS = 5
 MAX_GLOBAL_PRESETS_PER_SCOPE = 50
@@ -788,6 +789,12 @@ class BridgeUtilsMixin:
         with self._state_lock:
             return bool(self._closing_approved)
 
+    def _current_ui_language(self) -> str:
+        """Retorna o idioma normalizado atual das preferencias de interface."""
+        return _normalize_ui_language(
+            self._load_ui_preferences().get("language"), strict=False
+        )
+
     def get_close_confirm_strings(self, lang: str | None = None) -> dict[str, str]:
         """Retorna titulo e mensagem localizados para confirmacao nativa de saida."""
         raw_lang = (
@@ -953,13 +960,15 @@ class BridgeUtilsMixin:
                     if os.path.normcase(os.path.normpath(item["path"])) != target_key
                 ]
                 self._save_ui_preferences({"recent_projects": updated})
-                return _err(
-                    f"Arquivo de projeto nao encontrado: {p.name}",
-                    {"missing": True, "recent_projects": updated, "state": None},
+                return make_error(
+                    "file_not_found",
+                    fallback_msg=f"Arquivo de projeto nao encontrado: {p.name}",
+                    extra={"missing": True, "recent_projects": updated, "state": None},
+                    name=p.name,
                 )
             return self.load_project(str(p.resolve()))
         except Exception as exc:
-            return _err(exc, {"state": None})
+            return _err(exc, {"state": None}, context="project")
 
     def clear_recent_projects(self) -> dict[str, Any]:
         """Limpa o historico de projetos recentes."""
@@ -1277,9 +1286,13 @@ class BridgeUtilsMixin:
         except Exception as exc:
             return _err(exc, {"path": None})
 
-    def save_project_dialog(self, default_name: str = "projeto.hwpy") -> dict[str, Any]:
+    def save_project_dialog(self, default_name: str | None = None) -> dict[str, Any]:
         try:
-            nome = str(default_name or "projeto.hwpy").strip() or "projeto.hwpy"
+            nome = (
+                str(default_name).strip()
+                if default_name is not None and str(default_name).strip()
+                else get_default_filename("project", self._current_ui_language())
+            )
             escolhido = self._open_file_dialog(
                 "save",
                 file_types=("Projeto HandwritePy (*.hwpy)",),
@@ -1295,9 +1308,13 @@ class BridgeUtilsMixin:
         except Exception as exc:
             return _err(exc, {"path": None})
 
-    def save_pdf_dialog(self, default_name: str = "documento.pdf") -> dict[str, Any]:
+    def save_pdf_dialog(self, default_name: str | None = None) -> dict[str, Any]:
         try:
-            nome = str(default_name or "documento.pdf").strip() or "documento.pdf"
+            nome = (
+                str(default_name).strip()
+                if default_name is not None and str(default_name).strip()
+                else get_default_filename("pdf_export", self._current_ui_language())
+            )
             saida_dir = self._base_dir / "saida"
             fallback = saida_dir if saida_dir.is_dir() else self._base_dir
             escolhido = self._open_file_dialog(

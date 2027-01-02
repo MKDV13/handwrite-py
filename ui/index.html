@@ -1096,7 +1096,39 @@
               <div class="preview-footer">
                 <span id="preview-status-time">—</span>
                 <span id="preview-pan-hint" class="preview-pan-hint" data-i18n="preview.panHintContinuous">Ctrl+Scroll zoom · Arraste ou Espaço+arraste para mover</span>
-                <span id="preview-missing-badge" class="badge-warning is-hidden"></span>
+                <div class="missing-chars-wrap">
+                  <button
+                    id="preview-missing-badge"
+                    class="badge-warning badge-warning-interactive is-hidden"
+                    type="button"
+                    aria-haspopup="true"
+                    aria-expanded="false"
+                    aria-controls="missing-chars-popover"
+                    data-i18n-title="missingChars.badgeHintTitle"
+                    title="Clique para ver e desenhar os caracteres ausentes"
+                  ></button>
+                  <div
+                    id="missing-chars-popover"
+                    class="missing-chars-popover is-hidden"
+                    role="dialog"
+                    aria-label="Caracteres ausentes no perfil"
+                    data-i18n-aria-label="missingChars.popoverAria"
+                    hidden
+                  >
+                    <div class="missing-chars-popover-header">
+                      <span class="missing-chars-popover-title" data-i18n="missingChars.popoverTitle">Caracteres ausentes</span>
+                      <button
+                        id="btn-close-missing-popover"
+                        class="region-item-delete"
+                        type="button"
+                        aria-label="Fechar lista de caracteres ausentes"
+                        data-i18n-aria-label="missingChars.closeAria"
+                      >×</button>
+                    </div>
+                    <p class="missing-chars-popover-hint" data-i18n="missingChars.popoverHint">Clique em um caractere para desenhar no Pad Digital.</p>
+                    <div id="missing-chars-list" class="missing-chars-list" role="list"></div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1206,6 +1238,16 @@
               </div>
             </div>
 
+            <div
+              id="inspector-loading-state"
+              class="inspector-loading-state is-hidden"
+              role="status"
+              aria-live="polite"
+              hidden
+            >
+              <span class="spinner" aria-hidden="true"></span>
+              <span data-i18n="profiles.loadingGlyphs">Carregando glifos do perfil...</span>
+            </div>
             <div id="inspector-glyph-grid" class="glyph-grid"></div>
             <div id="inspector-missing-grid" class="missing-grid is-hidden"></div>
           </div>
@@ -1944,6 +1986,34 @@
           <span id="dnd-zone-paper-title" class="dnd-zone-title" data-i18n="dnd.zonePaperTitle">Usar como papel de fundo</span>
           <span id="dnd-zone-paper-desc" class="dnd-zone-desc" data-i18n="dnd.zonePaperDesc">Define como folha personalizada da página</span>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Progresso Real de Operação -->
+  <div
+    id="operation-progress-modal"
+    class="modal-backdrop operation-progress-modal is-hidden"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="operation-progress-title"
+    hidden
+  >
+    <div class="modal-card modal-card-progress">
+      <h3 id="operation-progress-title" class="modal-title" data-i18n="progress.title">Processando...</h3>
+      <div class="operation-progress-track">
+        <div
+          id="operation-progress-bar"
+          class="operation-progress-bar is-indeterminate"
+          role="progressbar"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="0"
+        ></div>
+      </div>
+      <div id="operation-progress-text" class="operation-progress-text" role="status" aria-live="polite"></div>
+      <div class="modal-actions">
+        <button id="btn-cancel-operation" class="btn" type="button" data-i18n="progress.cancelBtn">Cancelar</button>
       </div>
     </div>
   </div>

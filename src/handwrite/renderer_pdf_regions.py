@@ -9,6 +9,7 @@ import math
 import random
 import re
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -1029,6 +1030,7 @@ def renderizar_lista_pdf_regioes(
     scan_effect_scope: str = "ink_only",
     page_adjustments: dict[str, dict[str, Any]] | None = None,
     cancel_event: threading.Event | None = None,
+    progress_cb: Callable[[int, int, str], Any] | None = None,
     pen_instrument: str = "ballpoint",
     finish_mode: str | None = None,
     transparent_ink: bool = False,
@@ -1164,7 +1166,8 @@ def renderizar_lista_pdf_regioes(
             else:
                 target_pages = list(range(page_count))
 
-            for p_idx in target_pages:
+            total_target_pages = len(target_pages)
+            for step_idx, p_idx in enumerate(target_pages, start=1):
                 if cancel_event is not None and cancel_event.is_set():
                     cancelled = True
                     break
@@ -1320,6 +1323,8 @@ def renderizar_lista_pdf_regioes(
                         break
                     page_sizes_pt.append(pg_size)
                     if not keep_pages_in_memory:
+                        if progress_cb is not None:
+                            progress_cb(step_idx, total_target_pages, "rendering")
                         continue
 
                 # Caminho B: Rasterizacao em 1 passagem (previa, print_600, standard_300, web, full_page).
@@ -1894,6 +1899,8 @@ def renderizar_lista_pdf_regioes(
                                 page_rgb.close()
                 if cancelled:
                     break
+                if progress_cb is not None:
+                    progress_cb(step_idx, total_target_pages, "rendering")
 
             if cancelled or (cancel_event is not None and cancel_event.is_set()):
                 for pg in rendered_pages:
@@ -1903,6 +1910,12 @@ def renderizar_lista_pdf_regioes(
                 return _cancelled_regions_result(page_count)
 
             if out_pdf_writer is not None and pdf_out is not None:
+                if cancel_event is not None and cancel_event.is_set():
+                    for pg in rendered_pages:
+                        with contextlib.suppress(Exception):
+                            pg.close()
+                    rendered_pages.clear()
+                    return _cancelled_regions_result(page_count)
                 _salvar_pdf_pypdf_atomico(out_pdf_writer, pdf_out)
                 pdf_out_str = str(pdf_out)
     except Exception:
@@ -1973,6 +1986,7 @@ def renderizar_sprites_pdf_regioes(
     pen_instrument: str = "ballpoint",
     finish_mode: str | None = None,
     cancel_event: threading.Event | None = None,
+    progress_cb: Callable[[int, int, str], Any] | None = None,
 ) -> dict[str, Any]:
     """Renderiza regioes preenchidas como sprites RGBA recortados e deterministas."""
     dpi_eff = _validate_strict_int(dpi, "dpi")
@@ -1992,7 +2006,10 @@ def renderizar_sprites_pdf_regioes(
             region["pen_instrument"] = normalizar_pen_instrument(raw_instrument)
     used_filenames: set[str] = set()
     sprites: list[dict[str, Any]] = []
+    ausentes_total: set[str] = set()
     skipped_empty = 0
+    active_total = sum(1 for reg in regions if str(reg.get("text") or "").strip())
+    done_sprites = 0
     try:
         for idx, reg in enumerate(regions):
             if cancel_event is not None and cancel_event.is_set():
@@ -2001,6 +2018,7 @@ def renderizar_sprites_pdf_regioes(
                 return {
                     "sprites": [],
                     "skipped_empty": skipped_empty,
+                    "caracteres_ausentes": [],
                     "cancelled": True,
                 }
             if not str(reg.get("text") or "").strip():
@@ -2047,10 +2065,15 @@ def renderizar_sprites_pdf_regioes(
                     return {
                         "sprites": [],
                         "skipped_empty": skipped_empty,
+                        "caracteres_ausentes": [],
                         "cancelled": True,
                     }
+                ausentes_total.update(rendered.get("caracteres_ausentes") or [])
                 if not pages:
                     skipped_empty += 1
+                    done_sprites += 1
+                    if progress_cb is not None:
+                        progress_cb(done_sprites, active_total, "rendering")
                     continue
                 page_image = pages[0]
                 alpha = page_image.getchannel("A")
@@ -2104,9 +2127,13 @@ def renderizar_sprites_pdf_regioes(
             finally:
                 for page in pages:
                     page.close()
+            done_sprites += 1
+            if progress_cb is not None:
+                progress_cb(done_sprites, active_total, "rendering")
         return {
             "sprites": sprites,
             "skipped_empty": skipped_empty,
+            "caracteres_ausentes": sorted(ausentes_total),
             "source_pdf": (
                 Path(filename).name
                 if filename

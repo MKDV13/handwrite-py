@@ -2,6 +2,7 @@ import { createDigitalCapture } from "./digital_pad.js";
 import { createEditor } from "./editor.js";
 import {
   detectBrowserLanguage,
+  formatBackendError,
   getLanguage,
   normalizeLanguage,
   setLanguage,
@@ -257,10 +258,20 @@ function isTemplatesModalOpen() {
   );
 }
 
+function isOperationProgressOpen() {
+  const progressModal = document.getElementById("operation-progress-modal");
+  return Boolean(
+    progressModal &&
+      !progressModal.hidden &&
+      !progressModal.classList.contains("is-hidden")
+  );
+}
+
 function isAnyModalOpen() {
   if (modalController.isAnyModalOpen()) return true;
   if (isShortcutsModalOpen()) return true;
   if (isTemplatesModalOpen()) return true;
+  if (isOperationProgressOpen()) return true;
   const autofillModal = document.getElementById("modal-autofill-json");
   if (autofillModal && !autofillModal.classList.contains("is-hidden")) return true;
   const replicateModal = document.getElementById("replicate-regions-modal");
@@ -317,7 +328,7 @@ async function initApp() {
     return;
   }
   if (!initRes?.ok) {
-    showToast(initRes?.error || t("toast.initError"), "error");
+    showToast(formatBackendError(initRes, "toast.initError"), "error");
     return;
   }
 
@@ -364,6 +375,7 @@ async function initApp() {
     contentLanguageExplicit: false,
     figures: [],
     writeMode: "continuous",
+    lastMissingChars: [],
   };
   let isSavingProject = false;
   let previewRequestId = 0;
@@ -489,6 +501,15 @@ async function initApp() {
   const chkExportTransparentPng = document.getElementById(
     "chk-export-transparent-png"
   );
+  const previewMissingBadgeEl = document.getElementById("preview-missing-badge");
+  const missingCharsPopoverEl = document.getElementById("missing-chars-popover");
+  const missingCharsListEl = document.getElementById("missing-chars-list");
+  const btnCloseMissingPopover = document.getElementById("btn-close-missing-popover");
+  const operationProgressModalEl = document.getElementById("operation-progress-modal");
+  const operationProgressTitleEl = document.getElementById("operation-progress-title");
+  const operationProgressBarEl = document.getElementById("operation-progress-bar");
+  const operationProgressTextEl = document.getElementById("operation-progress-text");
+  const btnCancelOperation = document.getElementById("btn-cancel-operation");
 
   const langButtons = Array.from(
     document.querySelectorAll(".segmented-btn[data-lang]")
@@ -629,6 +650,284 @@ async function initApp() {
   }
 
   let recentProjectsOpen = false;
+  let missingPopoverOpen = false;
+  let progressActive = false;
+  let progressCancelling = false;
+  let progressPollTimer = null;
+  let progressShowTimer = null;
+  let progressPollInFlight = false;
+  let progressActiveKind = "";
+
+  function getProgressTitleForKind(kind) {
+    const key = `progress.title.${kind}`;
+    const translated = t(key);
+    return translated !== key ? translated : t("progress.title");
+  }
+
+  function formatProgressCounter(snap) {
+    if (!snap) return t("progress.preparing");
+    if (snap.cancelled) return t("progress.cancelling");
+    const cur = Math.max(0, Number(snap.current) || 0);
+    const tot = Math.max(0, Number(snap.total) || 0);
+    const stage = String(snap.stage || "");
+    if (tot > 0 && cur > 0) {
+      if (snap.kind === "import_scan" || stage === "extracting") {
+        return t("progress.sheetOf", { current: cur, total: tot });
+      }
+      if (snap.kind === "export_sprites") {
+        return t("progress.regionOf", { current: cur, total: tot });
+      }
+      return t("progress.pageOf", { current: cur, total: tot });
+    }
+    if (cur > 0) {
+      return t("progress.pageCurrent", { current: cur });
+    }
+    return t("progress.preparing");
+  }
+
+  function applyProgressSnapshot(snap) {
+    if (!operationProgressBarEl || !operationProgressTextEl) return;
+    const cur = Math.max(0, Number(snap?.current) || 0);
+    const tot = Math.max(0, Number(snap?.total) || 0);
+    if (tot > 0 && cur > 0 && !snap?.cancelled) {
+      const pct = Math.min(100, Math.max(0, Math.round((cur / tot) * 100)));
+      operationProgressBarEl.classList.remove("is-indeterminate");
+      operationProgressBarEl.style.width = `${pct}%`;
+      operationProgressBarEl.setAttribute("aria-valuenow", String(pct));
+    } else {
+      operationProgressBarEl.classList.add("is-indeterminate");
+      operationProgressBarEl.style.width = "40%";
+      operationProgressBarEl.setAttribute("aria-valuenow", "0");
+    }
+    operationProgressTextEl.textContent = formatProgressCounter(snap);
+  }
+
+  function showProgressModal(kind) {
+    if (!operationProgressModalEl) return;
+    if (operationProgressTitleEl) {
+      operationProgressTitleEl.textContent = getProgressTitleForKind(kind);
+    }
+    if (btnCancelOperation) {
+      btnCancelOperation.disabled = false;
+      btnCancelOperation.textContent = t("progress.cancelBtn");
+    }
+    operationProgressModalEl.hidden = false;
+    operationProgressModalEl.classList.remove("is-hidden");
+  }
+
+  function hideProgressModal() {
+    if (!operationProgressModalEl) return;
+    operationProgressModalEl.hidden = true;
+    operationProgressModalEl.classList.add("is-hidden");
+    if (btnCancelOperation) {
+      btnCancelOperation.disabled = false;
+      btnCancelOperation.textContent = t("progress.cancelBtn");
+    }
+  }
+
+  async function runWithProgress(kind, asyncFn) {
+    const canPoll = typeof api.get_operation_progress === "function";
+    if (!canPoll) {
+      return asyncFn();
+    }
+    progressActive = true;
+    progressCancelling = false;
+    progressActiveKind = String(kind || "");
+    progressPollInFlight = false;
+    let finished = false;
+    applyProgressSnapshot({ active: true, kind: progressActiveKind, current: 0, total: 0, stage: "preparing" });
+
+    progressShowTimer = setTimeout(() => {
+      progressShowTimer = null;
+      if (!finished) {
+        showProgressModal(progressActiveKind);
+      }
+    }, 120);
+
+    progressPollTimer = setInterval(async () => {
+      if (finished || progressPollInFlight) return;
+      progressPollInFlight = true;
+      try {
+        const snap = await api.get_operation_progress();
+        if (!finished && snap && snap.active) {
+          applyProgressSnapshot(snap);
+        }
+      } catch {
+        // Ignore transient polling failures
+      } finally {
+        progressPollInFlight = false;
+      }
+    }, 150);
+
+    try {
+      return await asyncFn();
+    } finally {
+      finished = true;
+      progressActive = false;
+      progressCancelling = false;
+      progressActiveKind = "";
+      if (progressShowTimer !== null) {
+        clearTimeout(progressShowTimer);
+        progressShowTimer = null;
+      }
+      if (progressPollTimer !== null) {
+        clearInterval(progressPollTimer);
+        progressPollTimer = null;
+      }
+      hideProgressModal();
+    }
+  }
+
+  btnCancelOperation?.addEventListener("click", async () => {
+    if (!progressActive || progressCancelling) return;
+    progressCancelling = true;
+    btnCancelOperation.disabled = true;
+    btnCancelOperation.textContent = t("progress.cancelling");
+    if (operationProgressTextEl) {
+      operationProgressTextEl.textContent = t("progress.cancelling");
+    }
+    try {
+      if (typeof api.cancel_active_operation === "function") {
+        await api.cancel_active_operation();
+      }
+    } catch {
+      // Keep UI safe
+    }
+  });
+
+  function setMissingPopoverOpen(open, { restoreFocus = false } = {}) {
+    const next = Boolean(open && state.lastMissingChars.length > 0);
+    missingPopoverOpen = next;
+    if (missingCharsPopoverEl) {
+      missingCharsPopoverEl.hidden = !next;
+      missingCharsPopoverEl.classList.toggle("is-hidden", !next);
+    }
+    if (previewMissingBadgeEl) {
+      previewMissingBadgeEl.setAttribute("aria-expanded", String(next));
+      if (!next && restoreFocus) {
+        previewMissingBadgeEl.focus();
+      }
+    }
+    if (next) {
+      renderMissingCharsChips();
+    }
+  }
+
+  function renderMissingCharsChips() {
+    if (!missingCharsListEl) return;
+    missingCharsListEl.replaceChildren();
+    for (const ch of state.lastMissingChars) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "missing-char-chip";
+      chip.setAttribute("role", "listitem");
+      chip.dataset.char = ch;
+      const code = ch.codePointAt(0);
+      chip.title = `U+${code.toString(16).toUpperCase().padStart(4, "0")}`;
+      chip.textContent = ch;
+      chip.addEventListener("click", () => {
+        openMissingCharInDigitalPad(ch);
+      });
+      missingCharsListEl.appendChild(chip);
+    }
+  }
+
+  function updateMissingChars(rawList) {
+    const unique = [];
+    const seen = new Set();
+    for (const ch of Array.isArray(rawList) ? rawList : []) {
+      const s = String(ch || "");
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        unique.push(s);
+      }
+    }
+    unique.sort();
+    state.lastMissingChars = unique;
+    if (previewMissingBadgeEl) {
+      if (unique.length > 0) {
+        const sample = unique.slice(0, 8).join(" ");
+        const suffix = unique.length > 8 ? "…" : "";
+        previewMissingBadgeEl.textContent = t("preview.missingChars", {
+          count: unique.length,
+          chars: `${sample}${suffix}`,
+        });
+        previewMissingBadgeEl.title = `${t("missingChars.badgeHintTitle")} (${unique.join(" ")})`;
+        previewMissingBadgeEl.classList.remove("is-hidden");
+      } else {
+        previewMissingBadgeEl.classList.add("is-hidden");
+        setMissingPopoverOpen(false);
+      }
+    }
+    if (missingPopoverOpen) {
+      renderMissingCharsChips();
+    }
+  }
+
+  function openMissingCharInDigitalPad(ch, overrideProfilePath = null) {
+    if (!ch) return;
+    setMissingPopoverOpen(false);
+    const targetPath = overrideProfilePath || state.activeProfile;
+    const profObj = state.profiles.find((p) => p.caminho === targetPath) || null;
+    if (!profObj || profObj.readonly) {
+      showToast(t("missingChars.demoReadonlyToast"), "warning", {
+        durationMs: 7000,
+        actionLabel: t("profiles.demoCreateCta"),
+        onAction: () => {
+          switchView("profiles");
+          inspector.openNewProfileModal(async (created) => {
+            if (created?.caminho) {
+              selectActiveProfile(created.caminho, true, { markProjectDirty: false });
+              digitalCapture.openForChar({
+                profilePath: created.caminho,
+                char: ch,
+                readonly: false,
+              });
+            }
+          });
+        },
+      });
+      return;
+    }
+    digitalCapture.openForChar({
+      profilePath: profObj.caminho,
+      char: ch,
+      readonly: false,
+    });
+  }
+
+  function notifyExportMissingChars(res) {
+    const missing = Array.isArray(res?.ausentes) ? res.ausentes : [];
+    if (missing.length === 0) return;
+    updateMissingChars(missing);
+    const sample = missing.slice(0, 8).join(" ");
+    const suffix = missing.length > 8 ? ` (+${missing.length - 8})` : "";
+    showToast(
+      t("missingChars.exportWarningToast", {
+        count: missing.length,
+        chars: `${sample}${suffix}`,
+      }),
+      "warning",
+      {
+        durationMs: 7000,
+        actionLabel: t("missingChars.drawMissingAction"),
+        onAction: () => {
+          if (state.activeView === "write" && state.lastMissingChars.length > 0 && previewMissingBadgeEl && !previewMissingBadgeEl.classList.contains("is-hidden")) {
+            setMissingPopoverOpen(true);
+          } else {
+            openMissingCharInDigitalPad(missing[0]);
+          }
+        },
+      }
+    );
+  }
+
+  previewMissingBadgeEl?.addEventListener("click", () => {
+    setMissingPopoverOpen(!missingPopoverOpen);
+  });
+  btnCloseMissingPopover?.addEventListener("click", () => {
+    setMissingPopoverOpen(false, { restoreFocus: true });
+  });
 
   function abbreviateFolderPath(filePath) {
     const clean = String(filePath || "");
@@ -1064,6 +1363,9 @@ async function initApp() {
     if (recentProjectsOpen) {
       setRecentProjectsOpen(false);
     }
+    if (missingPopoverOpen) {
+      setMissingPopoverOpen(false);
+    }
     editor.closeLatexPopover();
     const candidate = triggerEl || document.activeElement;
     shortcutsReturnFocusEl =
@@ -1116,7 +1418,7 @@ async function initApp() {
     try {
       const res = await api.get_template(templateId, getLanguage());
       if (!res?.ok || !res.state) {
-        showToast(res?.error || t("templates.loadError"), "error");
+        showToast(formatBackendError(res, "templates.loadError"), "error");
         return;
       }
       isDemoBootTextActive = false;
@@ -1187,7 +1489,7 @@ async function initApp() {
       const res = await api.list_templates(getLanguage());
       if (reqId !== templatesRequestId) return;
       if (!res?.ok) {
-        setTemplatesStatusMessage(res?.error || t("templates.loadError"));
+        setTemplatesStatusMessage(formatBackendError(res, "templates.loadError"));
         return;
       }
       renderTemplateCards(res.templates || []);
@@ -1204,6 +1506,9 @@ async function initApp() {
     }
     if (recentProjectsOpen) {
       setRecentProjectsOpen(false);
+    }
+    if (missingPopoverOpen) {
+      setMissingPopoverOpen(false);
     }
     editor.closeLatexPopover();
     const candidate = triggerEl || document.activeElement;
@@ -1320,6 +1625,15 @@ async function initApp() {
     updatePreviewPanHint();
     editor.refreshLabels();
     preview.refreshLabels();
+    updateMissingChars(state.lastMissingChars);
+    if (progressActive && operationProgressTitleEl) {
+      operationProgressTitleEl.textContent = getProgressTitleForKind(progressActiveKind);
+    }
+    if (btnCancelOperation) {
+      btnCancelOperation.textContent = progressCancelling
+        ? t("progress.cancelling")
+        : t("progress.cancelBtn");
+    }
     inspector.setProfiles(state.profiles, state.activeProfile);
     inspector.refreshLabels();
     sheets.setProfiles(state.profiles, state.activeProfile);
@@ -1503,6 +1817,9 @@ async function initApp() {
         endPreviewUpdating(token);
       }
     },
+    onMissingCharsChanged: (list) => updateMissingChars(list),
+    onExportMissingChars: (res) => notifyExportMissingChars(res),
+    runWithProgress,
     onInvalidHex: () => showToast(t("toast.invalidHex"), "warning"),
     getRenderSettings: () => {
       const microRatio = sliderMicroVariation
@@ -1614,7 +1931,7 @@ async function initApp() {
           cleanLang
         );
         if (!res?.ok) {
-          showToast(res?.error || t("common.error"), "error");
+          showToast(formatBackendError(res, "common.error"), "error");
           return;
         }
         if (res.changed) {
@@ -1636,6 +1953,7 @@ async function initApp() {
       demoCallout: document.getElementById("inspector-demo-callout"),
       demoCreateProfileBtn: document.getElementById("btn-demo-create-profile"),
       newProfileBtn: document.getElementById("btn-new-profile"),
+      loadingState: document.getElementById("inspector-loading-state"),
       covTextStats: document.getElementById("cov-text-stats"),
       covTextBar: document.getElementById("cov-text-bar"),
       covEnStats: document.getElementById("cov-en-stats"),
@@ -1724,12 +2042,31 @@ async function initApp() {
     },
     onGlyphSaved: async (profilePath, _char, options = {}) => {
       const fromGuided = options?.source === "guided";
+      continuousPageCache.clear();
+      continuousCacheKey = "";
       await refreshProfiles(profilePath, {
         reloadDigitalQueue: !fromGuided,
         jumpToIncomplete: false,
       });
       if (state.activeView === "profiles" || profilePath === state.activeProfile) {
         await inspector.loadGlyphs(profilePath);
+      }
+    },
+    onModalClosed: async (info = {}) => {
+      if (info?.saved && state.activeView === "write") {
+        continuousPageCache.clear();
+        continuousCacheKey = "";
+        if (state.writeMode === "pdf_regions") {
+          if (pdfRegions.hasDocument()) {
+            await pdfRegions.renderCurrentPagePreview({ forceFit: false });
+          }
+        } else if (editor.getPlainText().trim()) {
+          await requestContinuousPage(currentContinuousPageIndex, {
+            forceFit: false,
+            resetCache: true,
+            showOverlay: false,
+          });
+        }
       }
     },
     isOtherModalOpen: () => {
@@ -1778,6 +2115,7 @@ async function initApp() {
     },
     api: getApi,
     showToast,
+    runWithProgress,
     onGuideLanguageChange: (lang) => setContentLanguage(lang, true),
     onOpenNewProfile: () => {
       inspector.openNewProfileModal(async (created) => {
@@ -2021,7 +2359,7 @@ async function initApp() {
         try {
           const res = await api.remove_figure(fig.id);
           if (!res?.ok) {
-            showToast(res?.error || t("common.error"), "error");
+            showToast(formatBackendError(res, "common.error"), "error");
             return;
           }
           state.figures = Array.isArray(res.figures) ? res.figures : [];
@@ -2062,7 +2400,7 @@ async function initApp() {
   async function applyImportedDocumentResult(res) {
     if (!res || res.cancelled) return;
     if (!res.ok) {
-      showToast(res.error || t("importDoc.error"), "error");
+      showToast(formatBackendError(res, "importDoc.error"), "error");
       return;
     }
 
@@ -2151,7 +2489,7 @@ async function initApp() {
         "document"
       );
       if (!staged?.ok || !staged.path) {
-        showToast(staged?.error || t("importDoc.error"), "error");
+        showToast(formatBackendError(staged, "importDoc.error"), "error");
         return;
       }
       const res = await api.import_document(staged.path, true);
@@ -2178,7 +2516,7 @@ async function initApp() {
       const res = await api.attach_figure();
       if (res?.cancelled) return;
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       state.figures = Array.isArray(res.figures) ? res.figures : [];
@@ -2252,7 +2590,7 @@ async function initApp() {
       if (res?.cancelled) return;
       if (!res?.ok) {
         if (!silent) {
-          showToast(res?.error || t("common.error"), "error");
+          showToast(formatBackendError(res, "common.error"), "error");
         }
         return;
       }
@@ -2280,6 +2618,7 @@ async function initApp() {
         missing: ausentes,
         forceFit,
       });
+      updateMissingChars(ausentes);
       if (res.truncated && resetCache && !silent) {
         showToast(
           t("preview.truncatedToast", { max: res.max_pages || PREVIEW_MAX_PAGES }),
@@ -2480,6 +2819,8 @@ async function initApp() {
       state.recentProjects = Array.isArray(projects) ? projects : [];
       renderRecentProjectsList();
     },
+    onExportMissingChars: (res) => notifyExportMissingChars(res),
+    runWithProgress,
     pdfRegions,
     btnSaveProject,
     btnExportPdf,
@@ -2973,6 +3314,9 @@ async function initApp() {
     if (recentProjectsOpen) {
       setRecentProjectsOpen(false);
     }
+    if (missingPopoverOpen) {
+      setMissingPopoverOpen(false);
+    }
     editor.closeLatexPopover();
     state.activeView = name;
     updateDropOverlayHint();
@@ -3039,7 +3383,7 @@ async function initApp() {
     try {
       const res = await api.clear_recent_projects();
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       state.recentProjects = [];
@@ -3197,10 +3541,22 @@ async function initApp() {
     ) {
       setRecentProjectsOpen(false);
     }
+    if (
+      missingPopoverOpen &&
+      !missingCharsPopoverEl?.contains(target) &&
+      !previewMissingBadgeEl?.contains(target)
+    ) {
+      setMissingPopoverOpen(false);
+    }
   });
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
+    if (missingPopoverOpen) {
+      e.preventDefault();
+      setMissingPopoverOpen(false, { restoreFocus: true });
+      return;
+    }
     if (quickPrefsOpen) {
       e.preventDefault();
       setQuickPrefsOpen(false, { restoreFocus: true });
@@ -3238,41 +3594,12 @@ async function initApp() {
   btnSaveProject.addEventListener("click", handleSaveProject);
   btnImportDoc?.addEventListener("click", handleImportDocumentClick);
   btnExportPdf.addEventListener("click", handleExportPdf);
-  btnExportPngs?.addEventListener("click", async () => {
-    if (state.writeMode === "pdf_regions" && !pdfRegions.hasDocument()) {
-      showToast(t("toast.pdfRegionsNeedDoc"), "warning");
-      return;
-    }
-    btnExportPngs.disabled = true;
-    try {
-      const pick = await api.pick_export_folder();
-      if (!pick?.ok) {
-        showToast(pick?.error || t("common.error"), "error");
-        return;
-      }
-      if (pick.cancelled || !pick.path) return;
-      const payload = {
-        ...buildProjectState(),
-        transparent_ink: Boolean(chkExportTransparentPng?.checked),
-      };
-      const res = await api.export_images_folder(payload, pick.path);
-      if (!res?.ok) {
-        if (!res?.cancelled) {
-          showToast(res?.error || t("common.error"), "error");
-        }
-        return;
-      }
-      showToast(
-        t("comics.pngsExportedToast", { count: res.num_pages }),
-        (res.overflow_ids || []).length > 0 ? "warning" : "success"
-      );
-      if (res.dir) await api.open_in_os(res.dir);
-    } catch (err) {
-      showToast(err?.message || t("common.error"), "error");
-    } finally {
-      btnExportPngs.disabled = false;
-    }
-  });
+  btnExportPngs?.addEventListener("click", () =>
+    projectIo.handleExportPngs(
+      btnExportPngs,
+      Boolean(chkExportTransparentPng?.checked)
+    )
+  );
   btnExportCbz?.addEventListener("click", () => handleExportCbz(btnExportCbz));
   btnModeContinuous?.addEventListener("click", () => {
     if (state.writeMode === "continuous") return;
@@ -3406,7 +3733,7 @@ async function initApp() {
           cleanLang
         );
         if (!res?.ok) {
-          showToast(res?.error || t("common.error"), "error");
+          showToast(formatBackendError(res, "common.error"), "error");
           return;
         }
         if (res.changed) {
@@ -3487,7 +3814,7 @@ async function initApp() {
     try {
       const res = await api.save_global_preset("continuous", payload);
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       state.continuousPresets = Array.isArray(res.presets) ? res.presets : [];
@@ -3507,7 +3834,7 @@ async function initApp() {
     try {
       const res = await api.delete_global_preset("continuous", selectedName);
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       state.continuousPresets = Array.isArray(res.presets) ? res.presets : [];
@@ -3644,7 +3971,7 @@ async function initApp() {
     try {
       const res = await api.pick_paper_file();
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       if (!res.cancelled && res.path) {
@@ -3715,7 +4042,7 @@ async function initApp() {
     if (!state.baseDir) return;
     try {
       const res = await api.open_in_os(state.baseDir);
-      if (!res?.ok) showToast(res?.error || t("common.error"), "error");
+      if (!res?.ok) showToast(formatBackendError(res, "common.error"), "error");
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
     }
@@ -3724,7 +4051,7 @@ async function initApp() {
   btnOpenProfilesDir.addEventListener("click", async () => {
     try {
       const res = await api.open_profiles_folder();
-      if (!res?.ok) showToast(res?.error || t("common.error"), "error");
+      if (!res?.ok) showToast(formatBackendError(res, "common.error"), "error");
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
     }
@@ -3739,8 +4066,8 @@ async function initApp() {
           showToast(t("toast.shortcutCreated"), "success");
         } else {
           showToast(
-            res?.error
-              ? t("toast.shortcutError", { error: res.error })
+            res?.error || res?.error_code
+              ? t("toast.shortcutError", { error: formatBackendError(res, "common.error") })
               : t("common.error"),
             "error"
           );

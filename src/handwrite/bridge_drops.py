@@ -281,6 +281,7 @@ class BridgeDropsMixin:
                 return _err(
                     f"Extensao nao suportada para projeto: {safe_name}",
                     {"state": None},
+                    code="project_invalid",
                 )
             raw = _decode_dropped_base64(content_b64)
             with self._track_operation():
@@ -310,7 +311,7 @@ class BridgeDropsMixin:
                 }
             )
         except Exception as exc:
-            return _err(exc, {"state": None})
+            return _err(exc, {"state": None}, context="project")
 
     def receive_dropped_files(
         self,
@@ -499,6 +500,7 @@ class BridgeDropsMixin:
                         "path": None,
                         "rejected": rejected,
                     },
+                    code="doc_invalid",
                 )
 
             return _ok(

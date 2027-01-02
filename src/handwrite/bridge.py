@@ -36,6 +36,12 @@ from urllib.parse import unquote, urlparse
 from PIL import Image
 
 from handwrite import __version__  # noqa: F401
+from handwrite.errors import (
+    OperationCancelledError,
+    get_default_filename,
+    make_error,
+    map_exception_to_error,
+)
 from handwrite.profiles import (
     _WINDOWS_RESERVED_NAMES,
     _is_readonly_profile,
@@ -670,11 +676,51 @@ def _ok(data: dict[str, Any] | None = None) -> dict[str, Any]:
     return out
 
 
-def _err(exc: Exception | str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
-    out: dict[str, Any] = {"ok": False, "error": str(exc)}
-    if extra:
-        out.update(extra)
-    return out
+def _normalize_ausentes(raw: Iterable[str] | None) -> tuple[list[str], int]:
+    """Retorna lista ordenada e sem duplicatas de caracteres ausentes e sua contagem."""
+    if not raw:
+        return [], 0
+    unique_sorted = sorted({str(ch) for ch in raw if ch})
+    return unique_sorted, len(unique_sorted)
+
+
+def _err(
+    exc: BaseException | str,
+    extra: dict[str, Any] | None = None,
+    *,
+    code: str | None = None,
+    error_code: str | None = None,
+    default_code: str = "unexpected",
+    context: str | None = None,
+    cancelled: bool = False,
+    **params: Any,
+) -> dict[str, Any]:
+    explicit_code = code or error_code
+    if explicit_code is None and isinstance(extra, dict):
+        explicit_code = extra.get("error_code")
+    if explicit_code is not None:
+        return make_error(
+            explicit_code,
+            fallback_msg=str(exc) if exc is not None else None,
+            cancelled=cancelled,
+            extra=extra,
+            **params,
+        )
+    if isinstance(exc, BaseException):
+        return map_exception_to_error(
+            exc,
+            default_code=default_code,
+            context=context,
+            extra=extra,
+            **params,
+        )
+    return map_exception_to_error(
+        ValueError(str(exc)),
+        default_code=default_code,
+        context=context,
+        extra=extra,
+        **params,
+    )
 
 
 def _dialog_constant(webview_mod: Any, name_old: str, name_new: str) -> Any:
@@ -815,7 +861,85 @@ class HandwriteBridge(
         self._continuous_preview_cancel: threading.Event | None = None
         self._regions_preview_gen: int = 0
         self._regions_preview_cancel: threading.Event | None = None
+        self._op_progress_lock = threading.Lock()
+        self._op_cancel_event = threading.Event()
+        self._op_progress: dict[str, Any] = {
+            "active": False,
+            "kind": "",
+            "current": 0,
+            "total": 0,
+            "stage": "",
+            "cancellable": True,
+            "cancelled": False,
+        }
         self._cleanup_orphaned_drop_temp_dirs()
+
+    def _begin_progress(
+        self,
+        kind: str,
+        total: int = 0,
+        cancellable: bool = True,
+        stage: str = "",
+    ) -> threading.Event:
+        """Inicia estado thread-safe de progresso para polling leve pelo frontend."""
+        with self._op_progress_lock:
+            self._op_cancel_event = threading.Event()
+            if self._shutdown_event.is_set():
+                self._op_cancel_event.set()
+            self._op_progress = {
+                "active": True,
+                "kind": str(kind or ""),
+                "current": 0,
+                "total": max(0, int(total)),
+                "stage": str(stage or ""),
+                "cancellable": bool(cancellable),
+                "cancelled": bool(self._op_cancel_event.is_set()),
+            }
+            return self._op_cancel_event
+
+    def _update_progress(
+        self,
+        current: int,
+        total: int | None = None,
+        stage: str = "",
+    ) -> None:
+        """Atualiza contador e estagio da operacao ativa sem bloquear a UI."""
+        with self._op_progress_lock:
+            if not self._op_progress.get("active"):
+                return
+            self._op_progress["current"] = max(0, int(current))
+            if total is not None:
+                self._op_progress["total"] = max(0, int(total))
+            if stage:
+                self._op_progress["stage"] = str(stage)
+
+    def _end_progress(self) -> None:
+        """Finaliza o rastreamento de progresso garantindo active=False."""
+        with self._op_progress_lock:
+            self._op_progress = {
+                "active": False,
+                "kind": "",
+                "current": 0,
+                "total": 0,
+                "stage": "",
+                "cancellable": True,
+                "cancelled": False,
+            }
+
+    def get_operation_progress(self) -> dict[str, Any]:
+        """Retorna snapshot thread-safe do progresso da operacao longa ativa."""
+        with self._op_progress_lock:
+            return dict(self._op_progress)
+
+    def cancel_active_operation(self) -> dict[str, Any]:
+        """Sinaliza cancelamento cooperativo para a operacao longa em andamento."""
+        with self._op_progress_lock:
+            active = bool(self._op_progress.get("active"))
+            kind = str(self._op_progress.get("kind") or "")
+            self._op_cancel_event.set()
+            if active:
+                self._op_progress["cancelled"] = True
+        return _ok({"cancelled": True, "active": active, "kind": kind})
 
     @contextlib.contextmanager
     def _track_operation(
@@ -936,6 +1060,10 @@ class HandwriteBridge(
     def shutdown(self, *_args: Any, timeout: float = 5.0) -> dict[str, Any]:
         """Coordena encerramento cooperativo: cancela operacoes, aguarda e limpa temporarios/caches."""
         self._shutdown_event.set()
+        with self._op_progress_lock:
+            self._op_cancel_event.set()
+            if self._op_progress.get("active"):
+                self._op_progress["cancelled"] = True
         with self._state_lock:
             timer = self._shutdown_timer
             self._shutdown_timer = None
@@ -1227,6 +1355,7 @@ class HandwriteBridge(
                     "num_pages": 0,
                     "truncated": False,
                     "ausentes": [],
+                    "ausentes_count": 0,
                     "elapsed_ms": elapsed_ms,
                 },
             )
@@ -1245,6 +1374,7 @@ class HandwriteBridge(
                     "num_pages": 0,
                     "truncated": False,
                     "ausentes": [],
+                    "ausentes_count": 0,
                     "elapsed_ms": elapsed_ms,
                 }
             )
@@ -1349,10 +1479,10 @@ class HandwriteBridge(
             ):
                 return _cancelled_response()
 
-            ausentes = (
+            ausentes, ausentes_count = _normalize_ausentes(
                 ausentes_fallback
                 if ausentes_fallback is not None
-                else list(info_out.get("caracteres_ausentes", []))
+                else info_out.get("caracteres_ausentes", [])
             )
             total_pages = int(
                 info_out.get("total_pages", info_out.get("num_paginas", len(pages_urls)))
@@ -1370,7 +1500,8 @@ class HandwriteBridge(
                     "num_pages": total_pages,
                     "truncated": bool(info_out.get("truncated", False)),
                     "max_pages": int(params["max_paginas"]),
-                    "ausentes": list(ausentes),
+                    "ausentes": ausentes,
+                    "ausentes_count": ausentes_count,
                     "dpi": PREVIEW_CONTINUOUS_DPI,
                     "image_width": out_w,
                     "image_height": out_h,
@@ -1392,6 +1523,7 @@ class HandwriteBridge(
                     "num_pages": 0,
                     "truncated": False,
                     "ausentes": [],
+                    "ausentes_count": 0,
                     "elapsed_ms": elapsed_ms,
                 },
             )
@@ -1450,14 +1582,14 @@ class HandwriteBridge(
                 perfil = create_profile(self._base_dir, nome)
             return _ok({"profile": perfil})
         except Exception as exc:
-            return _err(exc, {"profile": None})
+            return _err(exc, {"profile": None}, context="profile")
 
     def list_glyphs(self, profile: str) -> dict[str, Any]:
         try:
             pdir = self._resolve_profile_dir(profile)
             return _ok(list_glyphs(pdir))
         except Exception as exc:
-            return _err(exc)
+            return _err(exc, context="profile")
 
     def update_glyph_offset(
         self,
@@ -1474,7 +1606,7 @@ class HandwriteBridge(
             self._invalidate_glyph_cache_if_loaded(pdir)
             return _ok({"variation": updated})
         except Exception as exc:
-            return _err(exc)
+            return _err(exc, context="glyph")
 
     def delete_glyph_variation(
         self,
@@ -1489,7 +1621,7 @@ class HandwriteBridge(
             self._invalidate_glyph_cache_if_loaded(pdir)
             return _ok(res)
         except Exception as exc:
-            return _err(exc)
+            return _err(exc, context="glyph")
 
     def list_digital_charset(
         self,
@@ -1527,7 +1659,7 @@ class HandwriteBridge(
             self._invalidate_glyph_cache_if_loaded(pdir)
             return _ok({"glyph": saved, "profile_dir": str(pdir)})
         except Exception as exc:
-            return _err(exc)
+            return _err(exc, context="glyph")
 
     # ------------------------------------------------------------------
     # Texto de IA e projetos .hwpy
@@ -1656,6 +1788,7 @@ class HandwriteBridge(
                     "source_type": None,
                     "filename": None,
                 },
+                context="doc",
             )
 
     def import_document_dialog(
@@ -1718,7 +1851,9 @@ class HandwriteBridge(
                     escolhido = self._open_file_dialog(
                         "save",
                         file_types=("Projeto HandwritePy (*.hwpy)",),
-                        save_filename="projeto.hwpy",
+                        save_filename=get_default_filename(
+                            "project", self._current_ui_language()
+                        ),
                         directory=self._get_dialog_dir("last_open_dir", self._base_dir),
                     )
                     destino_str = _extract_single_path(escolhido)
@@ -1815,7 +1950,7 @@ class HandwriteBridge(
                 self._dirty_state = False
             return _ok({"path": str(saved_path), "recent_projects": recent})
         except Exception as exc:
-            return _err(exc, {"path": None})
+            return _err(exc, {"path": None}, context="project")
 
     def load_project(self, path: str | None = None) -> dict[str, Any]:
         try:
@@ -1865,7 +2000,7 @@ class HandwriteBridge(
                 }
             )
         except Exception as exc:
-            return _err(exc, {"state": None})
+            return _err(exc, {"state": None}, context="project")
 
     # ------------------------------------------------------------------
     # Folha-guia, extracao e dialogos de sistema
@@ -1886,18 +2021,21 @@ class HandwriteBridge(
             elif tipo_norm.startswith(("fr-", "fr_")):
                 tipo_norm = "fr"
 
+            guide_stem = Path(
+                get_default_filename("guide_sheet", self._current_ui_language())
+            ).stem
             if tipo_norm in ("matematica", "math"):
                 pdf_nome, layout_nome = (
-                    "folha_guia_matematica.pdf",
+                    f"{guide_stem}_matematica.pdf",
                     "layout_matematica.json",
                 )
             elif tipo_norm in ("pt", "en", "es", "ru", "fr", "all"):
                 pdf_nome, layout_nome = (
-                    f"folha_guia_{tipo_norm}.pdf",
+                    f"{guide_stem}_{tipo_norm}.pdf",
                     f"layout_{tipo_norm}.json",
                 )
             else:
-                pdf_nome, layout_nome = "folha_guia_texto.pdf", "layout_texto.json"
+                pdf_nome, layout_nome = f"{guide_stem}_texto.pdf", "layout_texto.json"
 
             pdf_path = saida_dir / pdf_nome
             layout_path = saida_dir / layout_nome
@@ -1942,7 +2080,10 @@ class HandwriteBridge(
                 except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                     meta_antes = {}
             if _is_readonly_profile(pdir, meta_antes):
-                raise PermissionError("Perfil somente-leitura nao aceita importacao.")
+                return make_error(
+                    "profile_readonly",
+                    fallback_msg="Perfil somente-leitura nao aceita importacao.",
+                )
 
             origens_raw = [files] if isinstance(files, str) else list(files)
             if not origens_raw:
@@ -1998,237 +2139,285 @@ class HandwriteBridge(
                 _resolve_lazy_export("validar_layout")(layout_file)
 
             has_pdfs = any(src.suffix.lower() == ".pdf" for src in origens)
-            with contextlib.ExitStack() as stack:
-                stack.enter_context(
-                    self._track_operation(protected_paths=origens_raw)
-                )
-                if has_pdfs:
-                    tmp_dir = stack.enter_context(
-                        tempfile.TemporaryDirectory(prefix="handwrite_scan_")
+            op_cancel = self._begin_progress(
+                "import_scan",
+                total=len(origens),
+                cancellable=True,
+                stage="preparing",
+            )
+            try:
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(
+                        self._track_operation(
+                            cancel_event=op_cancel,
+                            protected_paths=origens_raw,
+                        )
                     )
-                    tmp_path = Path(tmp_dir)
-                    imagens_para_processar: list[Path] = []
-                    page_counter = 0
-                    for src in origens:
-                        if src.suffix.lower() == ".pdf":
-                            import pypdfium2
-                            from handwrite.paper import pdfium_lock
+                    if has_pdfs:
+                        tmp_dir = stack.enter_context(
+                            tempfile.TemporaryDirectory(prefix="handwrite_scan_")
+                        )
+                        tmp_path = Path(tmp_dir)
+                        imagens_para_processar: list[Path] = []
+                        page_counter = 0
+                        for src in origens:
+                            if op_cancel.is_set():
+                                raise OperationCancelledError("Importacao cancelada.")
+                            if src.suffix.lower() == ".pdf":
+                                import pypdfium2
+                                from handwrite.paper import pdfium_lock
 
-                            with pdfium_lock():
-                                try:
-                                    doc = pypdfium2.PdfDocument(str(src))
-                                except Exception as exc:
-                                    if "password" in str(exc).lower():
-                                        raise ValueError(
-                                            f"O arquivo PDF '{src.name}' esta protegido por senha e nao pode ser importado."
-                                        ) from exc
-                                    raise ValueError(
-                                        f"Arquivo PDF invalido: {exc}"
-                                    ) from exc
-                                try:
-                                    if len(doc) == 0:
-                                        raise ValueError(
-                                            f"O arquivo PDF '{src.name}' nao possui paginas."
-                                        )
-                                    if len(doc) > _resolve_lazy_export("DOCUMENT_MAX_PAGES"):
-                                        raise ValueError(
-                                            f"O arquivo PDF '{src.name}' excede o limite de "
-                                            f"{_resolve_lazy_export('DOCUMENT_MAX_PAGES')} paginas."
-                                        )
-                                    for page_idx in range(len(doc)):
-                                        page_counter += 1
-                                        if page_counter > _resolve_lazy_export("DOCUMENT_MAX_PAGES"):
+                                with pdfium_lock():
+                                    try:
+                                        doc = pypdfium2.PdfDocument(str(src))
+                                    except Exception as exc:
+                                        if "password" in str(exc).lower():
                                             raise ValueError(
-                                                "Total de paginas excede o limite de "
-                                                f"{_resolve_lazy_export('DOCUMENT_MAX_PAGES')}."
+                                                f"O arquivo PDF '{src.name}' esta protegido por senha e nao pode ser importado."
+                                            ) from exc
+                                        raise ValueError(
+                                            f"Arquivo PDF invalido: {exc}"
+                                        ) from exc
+                                    try:
+                                        if len(doc) == 0:
+                                            raise ValueError(
+                                                f"O arquivo PDF '{src.name}' nao possui paginas."
                                             )
-                                        page = doc[page_idx]
-                                        try:
-                                            page_w, page_h = page.get_size()
-                                            scale = _resolve_lazy_export("calcular_escala_raster_pdf")(
-                                                page_w, page_h, 300
+                                        if len(doc) > _resolve_lazy_export("DOCUMENT_MAX_PAGES"):
+                                            raise ValueError(
+                                                f"O arquivo PDF '{src.name}' excede o limite de "
+                                                f"{_resolve_lazy_export('DOCUMENT_MAX_PAGES')} paginas."
                                             )
-                                            bitmap = page.render(
-                                                scale=scale,
-                                                rev_byteorder=True,
-                                                fill_color=(255, 255, 255, 255),
-                                            )
+                                        for page_idx in range(len(doc)):
+                                            if op_cancel.is_set():
+                                                raise OperationCancelledError(
+                                                    "Importacao cancelada."
+                                                )
+                                            page_counter += 1
+                                            if page_counter > _resolve_lazy_export("DOCUMENT_MAX_PAGES"):
+                                                raise ValueError(
+                                                    "Total de paginas excede o limite de "
+                                                    f"{_resolve_lazy_export('DOCUMENT_MAX_PAGES')}."
+                                                )
+                                            page = doc[page_idx]
                                             try:
-                                                if (
-                                                    bitmap.width * bitmap.height
-                                                    > _resolve_lazy_export("DOCUMENT_MAX_PIXELS")
-                                                    or max(bitmap.width, bitmap.height)
-                                                    > _resolve_lazy_export("DOCUMENT_MAX_RASTER_DIM")
-                                                ):
-                                                    raise ValueError(
-                                                        f"Pagina {page_counter} de '{src.name}' excede os limites de rasterizacao."
-                                                    )
-                                                pil_image = bitmap.to_pil()
+                                                page_w, page_h = page.get_size()
+                                                scale = _resolve_lazy_export("calcular_escala_raster_pdf")(
+                                                    page_w, page_h, 300
+                                                )
+                                                bitmap = page.render(
+                                                    scale=scale,
+                                                    rev_byteorder=True,
+                                                    fill_color=(255, 255, 255, 255),
+                                                )
                                                 try:
-                                                    rgb_image = pil_image.convert("RGB")
+                                                    if (
+                                                        bitmap.width * bitmap.height
+                                                        > _resolve_lazy_export("DOCUMENT_MAX_PIXELS")
+                                                        or max(bitmap.width, bitmap.height)
+                                                        > _resolve_lazy_export("DOCUMENT_MAX_RASTER_DIM")
+                                                    ):
+                                                        raise ValueError(
+                                                            f"Pagina {page_counter} de '{src.name}' excede os limites de rasterizacao."
+                                                        )
+                                                    pil_image = bitmap.to_pil()
                                                     try:
-                                                        img_out = (
-                                                            tmp_path
-                                                            / f"pdf_pagina_{page_counter:03d}.png"
-                                                        )
-                                                        rgb_image.save(str(img_out))
-                                                        imagens_para_processar.append(
-                                                            img_out
-                                                        )
+                                                        rgb_image = pil_image.convert("RGB")
+                                                        try:
+                                                            img_out = (
+                                                                tmp_path
+                                                                / f"pdf_pagina_{page_counter:03d}.png"
+                                                            )
+                                                            rgb_image.save(str(img_out))
+                                                            imagens_para_processar.append(
+                                                                img_out
+                                                            )
+                                                        finally:
+                                                            rgb_image.close()
                                                     finally:
-                                                        rgb_image.close()
+                                                        pil_image.close()
                                                 finally:
-                                                    pil_image.close()
+                                                    bitmap.close()
                                             finally:
-                                                bitmap.close()
-                                        finally:
-                                            page.close()
-                                finally:
-                                    doc.close()
-                        else:
-                            imagens_para_processar.append(src)
-                else:
-                    imagens_para_processar = list(origens)
+                                                page.close()
+                                            self._update_progress(
+                                                page_counter,
+                                                max(page_counter, len(doc)),
+                                                "preparing",
+                                            )
+                                    finally:
+                                        doc.close()
+                            else:
+                                imagens_para_processar.append(src)
+                    else:
+                        imagens_para_processar = list(origens)
 
-                if not auto_mode:
+                    self._update_progress(0, len(imagens_para_processar), "extracting")
+                    progress_fn = lambda cur, tot, stg="extracting": self._update_progress(cur, tot, stg)  # noqa: E731
+
+                    if not auto_mode:
+                        metadados = _resolve_lazy_export("extrair_glifos")(
+                            imagens=imagens_para_processar,
+                            layout_path=layout_file,
+                            saida_dir=pdir,
+                            acumular=bool(acumular),
+                            exigir_todas_paginas=True,
+                            progress_cb=progress_fn,
+                            cancel_event=op_cancel,
+                        )
+                        glifos_dict = metadados.get("glifos", {})
+                        self._invalidate_glyph_cache_if_loaded(pdir)
+                        return _ok(
+                            {
+                                "profile_dir": str(pdir),
+                                "caracteres_unicos": len(glifos_dict),
+                                "total_variacoes": sum(
+                                    len(v) for v in glifos_dict.values()
+                                ),
+                                "auto_detected": False,
+                            }
+                        )
+
+                    detected: list[dict[str, Any]] = []
+                    oriented_paths: list[Path] = []
+                    orient_tmp_path: Path | None = None
+                    for idx, img_path in enumerate(imagens_para_processar, start=1):
+                        if op_cancel.is_set():
+                            raise OperationCancelledError("Importacao cancelada.")
+                        omr: dict[str, Any] | None = None
+                        oriented_bgr = None
+                        try:
+                            img_bgr = _resolve_lazy_export("_ler_imagem_bgr")(img_path)
+                            orient_res = _resolve_lazy_export("orientar_e_detectar_omr")(
+                                img_bgr
+                            )
+                            if orient_res is not None:
+                                oriented_bgr, omr = orient_res
+                        except Exception:
+                            omr = None
+                        if omr is None or oriented_bgr is None:
+                            return make_error(
+                                "scan_no_markers",
+                                fallback_msg=(
+                                    f"Nao foi possivel identificar a folha-guia automaticamente (pagina {idx}). "
+                                    "Verifique a qualidade do scan ou, para folhas antigas sem marcador, "
+                                    "selecione o arquivo layout*.json manualmente."
+                                ),
+                                extra={
+                                    "auto_detect_failed": True,
+                                    "omr_error_code": "detection_failed",
+                                },
+                            )
+                        rot_deg = int(omr.get("rotation_deg", 0))
+                        if rot_deg != 0:
+                            import cv2
+
+                            if orient_tmp_path is None:
+                                orient_tmp_path = Path(
+                                    stack.enter_context(
+                                        tempfile.TemporaryDirectory(
+                                            prefix="handwrite_orient_"
+                                        )
+                                    )
+                                )
+                            rot_out = orient_tmp_path / f"oriented_{idx:03d}.png"
+                            ok_enc, enc_buf = cv2.imencode(".png", oriented_bgr)
+                            if not ok_enc:
+                                raise ValueError(
+                                    f"Falha ao codificar imagem orientada (pagina {idx})."
+                                )
+                            enc_buf.tofile(str(rot_out))
+                            oriented_paths.append(rot_out)
+                        else:
+                            oriented_paths.append(img_path)
+                        detected.append(omr)
+                        self._update_progress(idx, len(imagens_para_processar), "preparing")
+
+                    tipos_detectados = {str(d["sheet_type"]) for d in detected}
+                    if len(tipos_detectados) > 1:
+                        tipos_fmt = ", ".join(sorted(tipos_detectados))
+                        return make_error(
+                            "scan_no_markers",
+                            fallback_msg=(
+                                f"Foram detectados tipos de folha diferentes no mesmo envio ({tipos_fmt}). "
+                                "Envie paginas de um unico tipo por vez ou selecione o arquivo layout*.json manualmente."
+                            ),
+                            extra={
+                                "auto_detect_failed": True,
+                                "omr_error_code": "mixed_types",
+                            },
+                        )
+
+                    sheet_type = str(detected[0]["sheet_type"])
+                    layout_mem = _resolve_lazy_export("build_layout_for_sheet_type")(
+                        sheet_type
+                    )
+                    expected_pages = int(layout_mem["num_pages"])
+                    page_indices = [int(d["page_index"]) for d in detected]
+
+                    if len(set(page_indices)) != len(page_indices):
+                        return make_error(
+                            "scan_no_markers",
+                            fallback_msg=(
+                                "Foram detectadas paginas duplicadas no envio automatico. "
+                                "Verifique as imagens selecionadas ou selecione o arquivo layout*.json manualmente."
+                            ),
+                            extra={
+                                "auto_detect_failed": True,
+                                "omr_error_code": "duplicate_pages",
+                            },
+                        )
+
+                    if set(page_indices) != set(range(1, expected_pages + 1)):
+                        return make_error(
+                            "scan_no_markers",
+                            fallback_msg=(
+                                f"As paginas detectadas ({sorted(page_indices)}) nao correspondem ao esperado para '{sheet_type}' (1 a {expected_pages}). "
+                                "Envie todas as paginas ou selecione o arquivo layout*.json manualmente."
+                            ),
+                            extra={
+                                "auto_detect_failed": True,
+                                "omr_error_code": "incomplete_pages",
+                            },
+                        )
+
+                    imagens_ordenadas = [
+                        img_p
+                        for _, img_p in sorted(
+                            zip(page_indices, oriented_paths, strict=False),
+                            key=lambda item: item[0],
+                        )
+                    ]
+                    self._update_progress(0, len(imagens_ordenadas), "extracting")
                     metadados = _resolve_lazy_export("extrair_glifos")(
-                        imagens=imagens_para_processar,
-                        layout_path=layout_file,
+                        imagens=imagens_ordenadas,
+                        layout_path=None,
                         saida_dir=pdir,
                         acumular=bool(acumular),
                         exigir_todas_paginas=True,
+                        layout=layout_mem,
+                        progress_cb=progress_fn,
+                        cancel_event=op_cancel,
                     )
+
                     glifos_dict = metadados.get("glifos", {})
                     self._invalidate_glyph_cache_if_loaded(pdir)
                     return _ok(
                         {
                             "profile_dir": str(pdir),
                             "caracteres_unicos": len(glifos_dict),
-                            "total_variacoes": sum(
-                                len(v) for v in glifos_dict.values()
-                            ),
-                            "auto_detected": False,
+                            "total_variacoes": sum(len(v) for v in glifos_dict.values()),
+                            "auto_detected": True,
+                            "detected_sheet_type": sheet_type,
+                            "detected_pages": sorted(page_indices),
                         }
                     )
-
-                detected: list[dict[str, Any]] = []
-                oriented_paths: list[Path] = []
-                orient_tmp_path: Path | None = None
-                for idx, img_path in enumerate(imagens_para_processar, start=1):
-                    omr: dict[str, Any] | None = None
-                    oriented_bgr = None
-                    try:
-                        img_bgr = _resolve_lazy_export("_ler_imagem_bgr")(img_path)
-                        orient_res = _resolve_lazy_export("orientar_e_detectar_omr")(
-                            img_bgr
-                        )
-                        if orient_res is not None:
-                            oriented_bgr, omr = orient_res
-                    except Exception:
-                        omr = None
-                    if omr is None or oriented_bgr is None:
-                        return _err(
-                            f"Nao foi possivel identificar a folha-guia automaticamente (pagina {idx}). "
-                            "Verifique a qualidade do scan ou, para folhas antigas sem marcador, "
-                            "selecione o arquivo layout*.json manualmente.",
-                            {
-                                "auto_detect_failed": True,
-                                "omr_error_code": "detection_failed",
-                            },
-                        )
-                    rot_deg = int(omr.get("rotation_deg", 0))
-                    if rot_deg != 0:
-                        import cv2
-
-                        if orient_tmp_path is None:
-                            orient_tmp_path = Path(
-                                stack.enter_context(
-                                    tempfile.TemporaryDirectory(
-                                        prefix="handwrite_orient_"
-                                    )
-                                )
-                            )
-                        rot_out = orient_tmp_path / f"oriented_{idx:03d}.png"
-                        ok_enc, enc_buf = cv2.imencode(".png", oriented_bgr)
-                        if not ok_enc:
-                            raise ValueError(
-                                f"Falha ao codificar imagem orientada (pagina {idx})."
-                            )
-                        enc_buf.tofile(str(rot_out))
-                        oriented_paths.append(rot_out)
-                    else:
-                        oriented_paths.append(img_path)
-                    detected.append(omr)
-
-                tipos_detectados = {str(d["sheet_type"]) for d in detected}
-                if len(tipos_detectados) > 1:
-                    tipos_fmt = ", ".join(sorted(tipos_detectados))
-                    return _err(
-                        f"Foram detectados tipos de folha diferentes no mesmo envio ({tipos_fmt}). "
-                        "Envie paginas de um unico tipo por vez ou selecione o arquivo layout*.json manualmente.",
-                        {
-                            "auto_detect_failed": True,
-                            "omr_error_code": "mixed_types",
-                        },
-                    )
-
-                sheet_type = str(detected[0]["sheet_type"])
-                layout_mem = _resolve_lazy_export("build_layout_for_sheet_type")(
-                    sheet_type
-                )
-                expected_pages = int(layout_mem["num_pages"])
-                page_indices = [int(d["page_index"]) for d in detected]
-
-                if len(set(page_indices)) != len(page_indices):
-                    return _err(
-                        "Foram detectadas paginas duplicadas no envio automatico. "
-                        "Verifique as imagens selecionadas ou selecione o arquivo layout*.json manualmente.",
-                        {
-                            "auto_detect_failed": True,
-                            "omr_error_code": "duplicate_pages",
-                        },
-                    )
-
-                if set(page_indices) != set(range(1, expected_pages + 1)):
-                    return _err(
-                        f"As paginas detectadas ({sorted(page_indices)}) nao correspondem ao esperado para '{sheet_type}' (1 a {expected_pages}). "
-                        "Envie todas as paginas ou selecione o arquivo layout*.json manualmente.",
-                        {
-                            "auto_detect_failed": True,
-                            "omr_error_code": "incomplete_pages",
-                        },
-                    )
-
-                imagens_ordenadas = [
-                    img_p
-                    for _, img_p in sorted(
-                        zip(page_indices, oriented_paths, strict=False),
-                        key=lambda item: item[0],
-                    )
-                ]
-                metadados = _resolve_lazy_export("extrair_glifos")(
-                    imagens=imagens_ordenadas,
-                    layout_path=None,
-                    saida_dir=pdir,
-                    acumular=bool(acumular),
-                    exigir_todas_paginas=True,
-                    layout=layout_mem,
-                )
-
-                glifos_dict = metadados.get("glifos", {})
-                self._invalidate_glyph_cache_if_loaded(pdir)
-                return _ok(
-                    {
-                        "profile_dir": str(pdir),
-                        "caracteres_unicos": len(glifos_dict),
-                        "total_variacoes": sum(len(v) for v in glifos_dict.values()),
-                        "auto_detected": True,
-                        "detected_sheet_type": sheet_type,
-                        "detected_pages": sorted(page_indices),
-                    }
-                )
+            finally:
+                self._end_progress()
+        except OperationCancelledError:
+            return make_error("operation_cancelled", cancelled=True)
         except Exception as exc:
-            return _err(exc)
+            return _err(exc, default_code="scan_failed", context="scan")
 
     def _resolve_desktop_dir(self) -> Path:
         known_desktop = _windows_known_desktop_dir()

@@ -60,6 +60,54 @@ export function translatePaperPreset(canonicalKey) {
   return translated === key ? canonicalKey : translated;
 }
 
+export function formatBackendError(res, fallbackKey = "common.error") {
+  if (res && typeof res === "object") {
+    const rawCode = String(res.error_code || "").trim();
+    const code = rawCode.startsWith("errors.")
+      ? rawCode.slice("errors.".length)
+      : rawCode;
+    if (code) {
+      const key = `errors.${code}`;
+      const params =
+        res.error_params && typeof res.error_params === "object"
+          ? res.error_params
+          : {};
+      const translated = t(key, params);
+      if (translated !== key) {
+        return translated;
+      }
+    }
+    if (typeof res.error === "string" && res.error.trim()) {
+      return res.error;
+    }
+  } else if (typeof res === "string" && res.trim()) {
+    return res;
+  }
+  return t(fallbackKey);
+}
+
+const BUILTIN_REGION_PRESET_IDS = new Set([
+  "balloon_speech",
+  "balloon_whisper",
+  "sfx_halo",
+  "caption_box",
+]);
+
+export function translateRegionPreset(preset) {
+  if (!preset || typeof preset !== "object") return "";
+  const builtinId = String(
+    preset.builtin_id || (preset.builtin ? preset.id : "") || ""
+  ).trim();
+  if (builtinId && (preset.builtin || BUILTIN_REGION_PRESET_IDS.has(builtinId))) {
+    const key = `regionPresets.${builtinId}`;
+    const translated = t(key);
+    if (translated !== key) {
+      return translated;
+    }
+  }
+  return String(preset.name || preset.id || "");
+}
+
 export function applyTranslations(root = document) {
   root.querySelectorAll("[data-i18n]").forEach((el) => {
     const key = el.getAttribute("data-i18n");

@@ -301,7 +301,11 @@ class BridgeFiguresMixin:
                 }
             )
         except Exception as exc:
-            return _err(exc, {"figure": None, "figures": self._list_figures_meta()})
+            return _err(
+                exc,
+                {"figure": None, "figures": self._list_figures_meta()},
+                context="image",
+            )
 
     def attach_figure_base64(
         self,
@@ -324,7 +328,11 @@ class BridgeFiguresMixin:
                 }
             )
         except Exception as exc:
-            return _err(exc, {"figure": None, "figures": self._list_figures_meta()})
+            return _err(
+                exc,
+                {"figure": None, "figures": self._list_figures_meta()},
+                context="image",
+            )
 
     def list_figures(self) -> dict[str, Any]:
         """Lista metadados e miniaturas das figuras anexadas na sessao."""

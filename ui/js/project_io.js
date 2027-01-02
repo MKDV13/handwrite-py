@@ -1,3 +1,5 @@
+import { formatBackendError } from "./i18n.js";
+
 export function createProjectIo(context) {
   const {
     state,
@@ -10,6 +12,8 @@ export function createProjectIo(context) {
     updateProjectBadge,
     setDirtyState,
     onRecentProjectsChanged,
+    onExportMissingChars = null,
+    runWithProgress = null,
     pdfRegions,
     btnSaveProject,
     btnExportPdf,
@@ -29,7 +33,7 @@ export function createProjectIo(context) {
     if (!(await confirmDiscardUnsavedChanges())) return false;
     const loaded = await api.load_project(path);
     if (!loaded?.ok) {
-      showToast(loaded?.error || t("common.error"), "error");
+      showToast(formatBackendError(loaded, "common.error"), "error");
       return false;
     }
     if (Array.isArray(loaded.recent_projects)) {
@@ -67,7 +71,7 @@ export function createProjectIo(context) {
       showToast(
         loaded?.missing
           ? t("recent.missingFileToast", { name: baseName })
-          : loaded?.error || t("common.error"),
+          : formatBackendError(loaded, "common.error"),
         "error"
       );
       return false;
@@ -95,7 +99,7 @@ export function createProjectIo(context) {
     try {
       const pick = await api.pick_project_file();
       if (!pick?.ok) {
-        showToast(pick?.error || t("common.error"), "error");
+        showToast(formatBackendError(pick, "common.error"), "error");
         return;
       }
       if (pick.cancelled || !pick.path) return;
@@ -113,9 +117,9 @@ export function createProjectIo(context) {
     try {
       let targetPath = state.currentProjectPath;
       if (!targetPath) {
-        const dlg = await api.save_project_dialog("projeto.hwpy");
+        const dlg = await api.save_project_dialog();
         if (!dlg?.ok) {
-          showToast(dlg?.error || t("common.error"), "error");
+          showToast(formatBackendError(dlg, "common.error"), "error");
           return false;
         }
         if (dlg.cancelled || !dlg.path) return false;
@@ -124,7 +128,7 @@ export function createProjectIo(context) {
 
       const res = await api.save_project(buildProjectState(), targetPath);
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return false;
       }
       state.currentProjectPath = res.path;
@@ -160,17 +164,22 @@ export function createProjectIo(context) {
     if (btnExportPdf.disabled) return;
     btnExportPdf.disabled = true;
     try {
-      const dlg = await api.save_pdf_dialog("documento.pdf");
+      const dlg = await api.save_pdf_dialog();
       if (!dlg?.ok) {
-        showToast(dlg?.error || t("common.error"), "error");
+        showToast(formatBackendError(dlg, "common.error"), "error");
         return;
       }
       if (dlg.cancelled || !dlg.path) return;
 
-      const res = await api.export_pdf(buildProjectState(), dlg.path);
+      const invokeExport = () => api.export_pdf(buildProjectState(), dlg.path);
+      const res = runWithProgress
+        ? await runWithProgress("export_pdf", invokeExport)
+        : await invokeExport();
       if (!res?.ok) {
-        if (!res?.cancelled) {
-          showToast(res?.error || t("common.error"), "error");
+        if (res?.cancelled || res?.error_code === "operation_cancelled") {
+          showToast(formatBackendError(res, "errors.operation_cancelled"), "info");
+        } else {
+          showToast(formatBackendError(res, "common.error"), "error");
         }
         return;
       }
@@ -189,6 +198,7 @@ export function createProjectIo(context) {
           "success"
         );
       }
+      onExportMissingChars?.(res);
       await api.open_in_os(res.pdf);
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
@@ -197,7 +207,7 @@ export function createProjectIo(context) {
     }
   }
 
-  async function handleExportPngs(btnEl = null) {
+  async function handleExportPngs(btnEl = null, transparentInk = false) {
     if (state.writeMode === "pdf_regions" && !pdfRegions.hasDocument()) {
       showToast(t("toast.pdfRegionsNeedDoc"), "warning");
       return;
@@ -206,14 +216,23 @@ export function createProjectIo(context) {
     try {
       const pick = await api.pick_export_folder();
       if (!pick?.ok) {
-        showToast(pick?.error || t("common.error"), "error");
+        showToast(formatBackendError(pick, "common.error"), "error");
         return;
       }
       if (pick.cancelled || !pick.path) return;
-      const res = await api.export_images_folder(buildProjectState(), pick.path);
+      const payload = {
+        ...buildProjectState(),
+        transparent_ink: Boolean(transparentInk),
+      };
+      const invokeExport = () => api.export_images_folder(payload, pick.path);
+      const res = runWithProgress
+        ? await runWithProgress("export_pngs", invokeExport)
+        : await invokeExport();
       if (!res?.ok) {
-        if (!res?.cancelled) {
-          showToast(res?.error || t("common.error"), "error");
+        if (res?.cancelled || res?.error_code === "operation_cancelled") {
+          showToast(formatBackendError(res, "errors.operation_cancelled"), "info");
+        } else {
+          showToast(formatBackendError(res, "common.error"), "error");
         }
         return;
       }
@@ -221,6 +240,7 @@ export function createProjectIo(context) {
         t("comics.pngsExportedToast", { count: res.num_pages }),
         (res.overflow_ids || []).length > 0 ? "warning" : "success"
       );
+      onExportMissingChars?.(res);
       if (res.dir) await api.open_in_os(res.dir);
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
@@ -236,16 +256,21 @@ export function createProjectIo(context) {
     }
     if (btnEl) btnEl.disabled = true;
     try {
-      const dlg = await api.save_cbz_dialog("quadrinho.cbz");
+      const dlg = await api.save_cbz_dialog();
       if (!dlg?.ok) {
-        showToast(dlg?.error || t("common.error"), "error");
+        showToast(formatBackendError(dlg, "common.error"), "error");
         return;
       }
       if (dlg.cancelled || !dlg.path) return;
-      const res = await api.export_cbz(buildProjectState(), dlg.path);
+      const invokeExport = () => api.export_cbz(buildProjectState(), dlg.path);
+      const res = runWithProgress
+        ? await runWithProgress("export_cbz", invokeExport)
+        : await invokeExport();
       if (!res?.ok) {
-        if (!res?.cancelled) {
-          showToast(res?.error || t("common.error"), "error");
+        if (res?.cancelled || res?.error_code === "operation_cancelled") {
+          showToast(formatBackendError(res, "errors.operation_cancelled"), "info");
+        } else {
+          showToast(formatBackendError(res, "common.error"), "error");
         }
         return;
       }
@@ -253,6 +278,7 @@ export function createProjectIo(context) {
         t("comics.cbzExportedToast", { pages: res.num_pages }),
         (res.overflow_ids || []).length > 0 ? "warning" : "success"
       );
+      onExportMissingChars?.(res);
       if (res.parent_dir) await api.open_in_os(res.parent_dir);
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");

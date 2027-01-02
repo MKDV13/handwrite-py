@@ -1,4 +1,4 @@
-import { t } from "./i18n.js";
+import { formatBackendError, t } from "./i18n.js";
 
 const SPECIAL_GLYPH_LABELS = {
   "\uE001": "2L (",
@@ -162,6 +162,16 @@ export function createInspector({
   let searchQuery = "";
   let glyphsRequestId = 0;
   let onNewProfileCreatedCallback = null;
+
+  function setLoadingState(loading) {
+    const busy = Boolean(loading);
+    if (elements.loadingState) {
+      elements.loadingState.hidden = !busy;
+      elements.loadingState.classList.toggle("is-hidden", !busy);
+    }
+    elements.glyphGrid?.setAttribute("aria-busy", String(busy));
+    elements.missingGrid?.setAttribute("aria-busy", String(busy));
+  }
 
   function getMissingLabel(ch) {
     return currentData?.ausentes_labels?.[ch] || SPECIAL_GLYPH_LABELS[ch] || ch;
@@ -519,7 +529,7 @@ export function createInspector({
         deltaPx
       );
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       variation.baseline_offset = res.variation.baseline_offset;
@@ -545,7 +555,7 @@ export function createInspector({
     try {
       const res = await api().delete_glyph_variation(currentProfile, glyph.char, index);
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       showToast(t("profiles.deletedToast"), "success");
@@ -560,21 +570,26 @@ export function createInspector({
 
   async function loadGlyphs(profilePath) {
     if (!profilePath) return;
-    const reqId = ++glyphsRequestId;
+    const requestId = ++glyphsRequestId;
     currentProfile = profilePath;
     elements.profileSelect.value = profilePath;
+    setLoadingState(true);
     try {
       const res = await api().list_glyphs(profilePath);
-      if (reqId !== glyphsRequestId) return;
+      if (requestId !== glyphsRequestId) return;
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       currentData = res;
       render();
     } catch (err) {
-      if (reqId !== glyphsRequestId) return;
+      if (requestId !== glyphsRequestId) return;
       showToast(err?.message || t("common.error"), "error");
+    } finally {
+      if (requestId === glyphsRequestId) {
+        setLoadingState(false);
+      }
     }
   }
 
@@ -610,7 +625,7 @@ export function createInspector({
     try {
       const res = await api().create_profile(name, cloneFrom);
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       closeNewProfileModal();

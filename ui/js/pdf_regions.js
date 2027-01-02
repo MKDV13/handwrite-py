@@ -1,4 +1,4 @@
-import { t } from "./i18n.js";
+import { formatBackendError, t, translateRegionPreset } from "./i18n.js";
 
 const MIN_DRAW_W = 0.015;
 const MIN_DRAW_H = 0.015;
@@ -169,6 +169,9 @@ export function createPdfRegionsEditor({
   onInvalidHex = null,
   isAnyModalOpen = null,
   onRenderStateChange = null,
+  onMissingCharsChanged = null,
+  onExportMissingChars = null,
+  runWithProgress = null,
 }) {
   const {
     loadDocBtn,
@@ -1801,7 +1804,7 @@ export function createPdfRegionsEditor({
       const res = await a.append_pdf_regions_documents(paths);
       if (res?.cancelled) return false;
       if (!res?.ok || !res.document) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return false;
       }
       const nextIdx = Number.isInteger(res.added_start_page)
@@ -1830,7 +1833,7 @@ export function createPdfRegionsEditor({
       const res = await a.append_pdf_regions_documents_base64(files);
       if (res?.cancelled) return false;
       if (!res?.ok || !res.document) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return false;
       }
       const nextIdx = Number.isInteger(res.added_start_page)
@@ -1871,7 +1874,7 @@ export function createPdfRegionsEditor({
         const res = await loadFn();
         if (res?.cancelled) return false;
         if (!res?.ok || !res.document) {
-          showToast(res?.error || t("common.error"), "error");
+          showToast(formatBackendError(res, "common.error"), "error");
           return false;
         }
         await applyLoadedDocumentResponse(res, { keepRegions: false });
@@ -1909,7 +1912,7 @@ export function createPdfRegionsEditor({
       try {
         const res = await a.load_pdf_regions_documents(paths);
         if (!res?.ok || !res.document) {
-          showToast(res?.error || t("common.error"), "error");
+          showToast(formatBackendError(res, "common.error"), "error");
           return false;
         }
         await applyLoadedDocumentResponse(res, { keepRegions: false });
@@ -1949,7 +1952,7 @@ export function createPdfRegionsEditor({
       try {
         const res = await a.load_pdf_regions_documents_base64(files);
         if (!res?.ok || !res.document) {
-          showToast(res?.error || t("common.error"), "error");
+          showToast(formatBackendError(res, "common.error"), "error");
           return false;
         }
         await applyLoadedDocumentResponse(res, { keepRegions: false });
@@ -1978,7 +1981,7 @@ export function createPdfRegionsEditor({
         const res = await a.append_pdf_regions_documents();
         if (res?.cancelled) return false;
         if (!res?.ok || !res.document) {
-          showToast(res?.error || t("common.error"), "error");
+          showToast(formatBackendError(res, "common.error"), "error");
           return false;
         }
         const nextIdx = Number.isInteger(res.added_start_page)
@@ -2012,7 +2015,7 @@ export function createPdfRegionsEditor({
       try {
         const res = await a.move_pdf_regions_page(srcIdx, toIdx);
         if (!res?.ok || !res.document) {
-          showToast(res?.error || t("common.error"), "error");
+          showToast(formatBackendError(res, "common.error"), "error");
           return false;
         }
         // Remap region page indices and per-page adjustments to match the new page order
@@ -2063,7 +2066,7 @@ export function createPdfRegionsEditor({
       try {
         const res = await a.delete_pdf_regions_page(delIdx);
         if (!res?.ok || !res.document) {
-          showToast(res?.error || t("common.error"), "error");
+          showToast(formatBackendError(res, "common.error"), "error");
           return false;
         }
         regions = regions.filter((r) => r.page !== delIdx);
@@ -2095,7 +2098,7 @@ export function createPdfRegionsEditor({
     try {
       const res = await a.load_pdf_regions_document(path);
       if (!res?.ok || !res.document) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return false;
       }
       await applyLoadedDocumentResponse(res, { keepRegions: false });
@@ -2132,7 +2135,7 @@ export function createPdfRegionsEditor({
     try {
       const res = await a.load_pdf_regions_document_base64(filename, contentB64);
       if (!res?.ok || !res.document) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return false;
       }
       await applyLoadedDocumentResponse(res, { keepRegions: false });
@@ -2205,7 +2208,7 @@ export function createPdfRegionsEditor({
         );
         if (reqId !== renderSeq || !isModeActive?.()) return;
         if (!resBase?.ok) {
-          showToast(resBase?.error || t("common.error"), "error");
+          showToast(formatBackendError(resBase, "common.error"), "error");
           return;
         }
         overflowIds = new Set(
@@ -2223,6 +2226,7 @@ export function createPdfRegionsEditor({
             forceFit,
           });
         }
+        onMissingCharsChanged?.([]);
         emitPageMetrics(resBase.page_width_mm ?? null, resBase.page_height_mm ?? null);
         syncAllUi();
         return;
@@ -2242,7 +2246,7 @@ export function createPdfRegionsEditor({
       const res = await a.render_pdf_regions_preview(payload);
       if (reqId !== renderSeq || !isModeActive?.()) return;
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
 
@@ -2255,16 +2259,18 @@ export function createPdfRegionsEditor({
       }
       overflowIds = nextOverflow;
 
+      const missingList = Array.isArray(res.ausentes) ? res.ausentes : [];
       lastRenderedPageImage = res.page_image;
       if (!isComparingOriginal) {
         preview.setSingleImage(res.page_image, {
           pageIndex: currentPage,
           totalPages: res.page_count || docInfo.page_count,
           elapsedMs: res.elapsed_ms,
-          missing: res.ausentes || [],
+          missing: missingList,
           forceFit,
         });
       }
+      onMissingCharsChanged?.(missingList);
       emitPageMetrics(res.page_width_mm ?? null, res.page_height_mm ?? null);
       syncAllUi();
     } catch (err) {
@@ -2301,9 +2307,9 @@ export function createPdfRegionsEditor({
     }
     if (exportBtn) exportBtn.disabled = true;
     try {
-      const dlg = await a.save_pdf_dialog("lista_preenchida.pdf");
+      const dlg = await a.save_pdf_dialog();
       if (!dlg?.ok) {
-        showToast(dlg?.error || t("common.error"), "error");
+        showToast(formatBackendError(dlg, "common.error"), "error");
         return;
       }
       if (dlg.cancelled || !dlg.path) return;
@@ -2321,10 +2327,15 @@ export function createPdfRegionsEditor({
         page_adjustments: pageAdjustments,
         pdf_document: docInfo,
       };
-      const res = await a.export_pdf_regions(payload, dlg.path);
+      const invokeExport = () => a.export_pdf_regions(payload, dlg.path);
+      const res = runWithProgress
+        ? await runWithProgress("export_pdf", invokeExport)
+        : await invokeExport();
       if (!res?.ok) {
-        if (!res?.cancelled) {
-          showToast(res?.error || t("common.error"), "error");
+        if (res?.cancelled || res?.error_code === "operation_cancelled") {
+          showToast(formatBackendError(res, "errors.operation_cancelled"), "info");
+        } else {
+          showToast(formatBackendError(res, "common.error"), "error");
         }
         return;
       }
@@ -2353,6 +2364,7 @@ export function createPdfRegionsEditor({
       } else {
         showToast(t("toast.pdfExported", { pages: res.num_pages }), "success");
       }
+      onExportMissingChars?.(res);
       await a.open_in_os(res.pdf);
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
@@ -2387,10 +2399,15 @@ export function createPdfRegionsEditor({
         page_adjustments: pageAdjustments,
         pdf_document: docInfo,
       };
-      const res = await a.export_region_sprites(payload, pick.path);
+      const invokeSprites = () => a.export_region_sprites(payload, pick.path);
+      const res = runWithProgress
+        ? await runWithProgress("export_sprites", invokeSprites)
+        : await invokeSprites();
       if (!res?.ok) {
-        if (!res?.cancelled) {
-          showToast(res?.error || t("common.error"), "error");
+        if (res?.cancelled || res?.error_code === "operation_cancelled") {
+          showToast(formatBackendError(res, "errors.operation_cancelled"), "info");
+        } else {
+          showToast(formatBackendError(res, "common.error"), "error");
         }
         return;
       }
@@ -2405,6 +2422,7 @@ export function createPdfRegionsEditor({
         }),
         "success"
       );
+      onExportMissingChars?.(res);
       if (res.folder) await a.open_in_os(res.folder);
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
@@ -2616,7 +2634,8 @@ export function createPdfRegionsEditor({
     for (const preset of getAllPresets()) {
       const opt = document.createElement("option");
       opt.value = preset.id;
-      opt.textContent = preset.builtin ? `★ ${preset.name}` : preset.name;
+      const displayName = translateRegionPreset(preset);
+      opt.textContent = preset.builtin ? `★ ${displayName}` : displayName;
       frag.appendChild(opt);
     }
     presetSelectEl.replaceChildren(frag);
@@ -3092,7 +3111,10 @@ export function createPdfRegionsEditor({
     renderDetailCard({ forceSyncInputs: true });
     renderOverlayBoxes();
     schedulePreviewRender();
-    showToast(t("comics.presetAppliedToast", { name: preset.name }), "success");
+    showToast(
+      t("comics.presetAppliedToast", { name: translateRegionPreset(preset) }),
+      "success"
+    );
   });
 
   savePresetBtn?.addEventListener("click", async () => {
@@ -3335,7 +3357,7 @@ export function createPdfRegionsEditor({
         true
       );
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       const detectedRaw = Array.isArray(res.regions) ? res.regions : [];
@@ -3417,7 +3439,7 @@ export function createPdfRegionsEditor({
     try {
       const res = await a.preparar_mapa_ia_regioes(docInfo.path, regions, 150, true);
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       const images = Array.isArray(res.images) ? res.images : [];
@@ -3463,7 +3485,7 @@ export function createPdfRegionsEditor({
       const res = await a.carregar_respostas_json_arquivo();
       if (res?.cancelled) return;
       if (!res?.ok) {
-        showJsonModalError(res?.error || t("common.error"));
+        showJsonModalError(formatBackendError(res, "common.error"));
         return;
       }
       if (autofillJsonTextareaEl) {
@@ -3507,7 +3529,7 @@ export function createPdfRegionsEditor({
         buildAutofillRenderOptions()
       );
       if (!res?.ok) {
-        showJsonModalError(res?.error || t("common.error"));
+        showJsonModalError(formatBackendError(res, "common.error"));
         return;
       }
       const nextRegions = Array.isArray(res.regions) ? res.regions : [];
@@ -3589,7 +3611,7 @@ export function createPdfRegionsEditor({
         buildAutofillRenderOptions()
       );
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       const nextRegions = Array.isArray(res.regions) ? res.regions : [];
@@ -3692,7 +3714,7 @@ export function createPdfRegionsEditor({
     try {
       const res = await a.detect_pdf_acroform_regions(null);
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       if (!res.has_acroform || !Array.isArray(res.regions) || res.regions.length === 0) {
@@ -3982,7 +4004,7 @@ export function createPdfRegionsEditor({
       };
       const res = await a.auto_fit_region_scale(payload, reg.id);
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       pushHistoryBeforeMutation();
@@ -4116,6 +4138,9 @@ export function createPdfRegionsEditor({
     getProjectData,
     loadProjectData,
     getLastPageMetrics: () => lastPageMetrics,
-    refreshLabels: () => syncAllUi(),
+    refreshLabels: () => {
+      syncAllUi();
+      renderPresetOptions();
+    },
   };
 }

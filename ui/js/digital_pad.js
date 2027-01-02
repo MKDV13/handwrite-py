@@ -1,4 +1,4 @@
-import { t } from "./i18n.js";
+import { formatBackendError, t } from "./i18n.js";
 
 const LOGICAL_SIZE = 480;
 const BASELINE_RATIO_BASE = 0.72;
@@ -608,6 +608,7 @@ export function createDigitalCapture({
   showToast,
   onOpenNewProfile,
   onGlyphSaved,
+  onModalClosed = null,
   isOtherModalOpen,
   isSheetsViewActive,
 }) {
@@ -618,6 +619,7 @@ export function createDigitalCapture({
   let queueRequestId = 0;
   let isSavingGuided = false;
   let isSavingModal = false;
+  let modalSavedAny = false;
 
   let modalState = {
     open: false,
@@ -778,7 +780,7 @@ export function createDigitalCapture({
       const res = await api().list_digital_charset(charset, profile);
       if (reqId !== queueRequestId) return;
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       queueItems = Array.isArray(res.items) ? res.items : [];
@@ -843,7 +845,7 @@ export function createDigitalCapture({
         item.baseline_ratio
       );
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
 
@@ -926,21 +928,31 @@ export function createDigitalCapture({
     updateModalButtons();
   }
 
-  function openForChar({
-    profilePath,
-    char,
-    label,
-    unicode,
-    savedCount = 0,
-    mathName = "",
-    readonly = false,
-  }) {
+  function openForChar(input) {
+    const opts =
+      typeof input === "string"
+        ? {
+            char: input,
+            profilePath: guidedEls.profileSelect?.value || "",
+            readonly: isSelectedProfileReadonly(),
+          }
+        : input || {};
+    const {
+      profilePath = guidedEls.profileSelect?.value || "",
+      char,
+      label,
+      unicode,
+      savedCount = 0,
+      mathName = "",
+      readonly = false,
+    } = opts;
     if (!char) return;
     if (readonly) {
       showToast(t("digital.readonlyWarn"), "warning");
       return;
     }
     const isCenter = CENTER_ALIGNED_CHARS.has(char);
+    modalSavedAny = false;
     modalState = {
       open: true,
       profilePath,
@@ -963,9 +975,16 @@ export function createDigitalCapture({
   }
 
   function closeModal() {
+    const didSave = modalSavedAny;
+    const savedProfile = modalState.profilePath;
+    const savedChar = modalState.char;
+    modalSavedAny = false;
     modalState.open = false;
     modalEls.backdrop.classList.add("is-hidden");
     modalPad.clear();
+    if (didSave) {
+      onModalClosed?.({ saved: true, profilePath: savedProfile, char: savedChar });
+    }
   }
 
   async function saveModalGlyph() {
@@ -991,12 +1010,13 @@ export function createDigitalCapture({
         modalState.baselineRatio
       );
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
 
       modalState.savedCount =
         Number(res.glyph?.total_variacoes_char) || modalState.savedCount + 1;
+      modalSavedAny = true;
       modalPad.clear();
       renderModalInfo();
       showToast(

@@ -5,8 +5,11 @@ from __future__ import annotations
 import contextlib
 import io
 import math
+import os
 import re
+import threading
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +17,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
+from handwrite.errors import OperationCancelledError
 from handwrite.profiles import reject_unc_path
 
 REGION_BG_SHAPES: tuple[str, ...] = ("rect", "rounded", "ellipse")
@@ -35,6 +39,7 @@ _ALLOWED_BG_FILLS: frozenset[str] = frozenset({"transparent", "white"})
 BUILTIN_REGION_PRESETS: tuple[dict[str, Any], ...] = (
     {
         "id": "balloon_speech",
+        "builtin_id": "balloon_speech",
         "name": "Fala (Balão oval)",
         "builtin": True,
         "cor_hex": "#141414",
@@ -51,6 +56,7 @@ BUILTIN_REGION_PRESETS: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "balloon_whisper",
+        "builtin_id": "balloon_whisper",
         "name": "Sussurro (Pequeno)",
         "builtin": True,
         "cor_hex": "#4B5563",
@@ -67,6 +73,7 @@ BUILTIN_REGION_PRESETS: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "sfx_halo",
+        "builtin_id": "sfx_halo",
         "name": "SFX / Fala sobre arte",
         "builtin": True,
         "cor_hex": "#141414",
@@ -83,6 +90,7 @@ BUILTIN_REGION_PRESETS: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "caption_box",
+        "builtin_id": "caption_box",
         "name": "Legenda / Narrativa",
         "builtin": True,
         "cor_hex": "#141414",
@@ -410,8 +418,10 @@ def exportar_paginas_png(
     destino_dir: str | Path,
     *,
     prefixo: str = "pagina",
+    progress_cb: Callable[[int, int, str], Any] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> list[str]:
-    """Exporta lista de paginas como sequencia numerada de PNGs RGB."""
+    """Exporta lista de paginas como sequencia numerada de PNGs RGB de forma atomica."""
     if not paginas:
         raise ValueError("Nenhuma pagina disponivel para exportacao.")
     out_dir = Path(reject_unc_path(destino_dir, "Pasta de exportacao PNG"))
@@ -420,24 +430,40 @@ def exportar_paginas_png(
     if not safe_prefix:
         safe_prefix = "pagina"
 
-    saved: list[str] = []
-    for idx, pg in enumerate(paginas, start=1):
-        out_file = out_dir / f"{safe_prefix}_{idx:03d}.png"
-        tmp_file = out_file.with_suffix(".png.tmp")
-        rgb = pg if pg.mode == "RGB" else pg.convert("RGB")
-        owns_rgb = rgb is not pg
-        try:
-            rgb.save(str(tmp_file), format="PNG")
-            tmp_file.replace(out_file)
+    total = len(paginas)
+    created_tmps: list[Path] = []
+    staged_pairs: list[tuple[Path, Path]] = []
+    try:
+        for idx, pg in enumerate(paginas, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise OperationCancelledError("Exportacao de PNGs cancelada.")
+            out_file = out_dir / f"{safe_prefix}_{idx:03d}.png"
+            tmp_file = out_file.with_suffix(".png.tmp")
+            created_tmps.append(tmp_file)
+            rgb = pg if pg.mode == "RGB" else pg.convert("RGB")
+            owns_rgb = rgb is not pg
+            try:
+                rgb.save(str(tmp_file), format="PNG")
+            finally:
+                if owns_rgb:
+                    rgb.close()
+            staged_pairs.append((tmp_file, out_file))
+            if progress_cb is not None:
+                progress_cb(idx, total, "saving")
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise OperationCancelledError("Exportacao de PNGs cancelada.")
+
+        saved: list[str] = []
+        for tmp_file, out_file in staged_pairs:
+            os.replace(tmp_file, out_file)
             saved.append(str(out_file))
-        except Exception:
+        return saved
+    except Exception:
+        for tmp_file in created_tmps:
             with contextlib.suppress(OSError):
                 tmp_file.unlink()
-            raise
-        finally:
-            if owns_rgb:
-                rgb.close()
-    return saved
+        raise
 
 
 def exportar_paginas_cbz(
@@ -445,6 +471,8 @@ def exportar_paginas_cbz(
     destino_cbz: str | Path,
     *,
     jpeg_quality: int | None = None,
+    progress_cb: Callable[[int, int, str], Any] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> Path:
     """Exporta lista de paginas como arquivo .cbz (ZIP plano com imagens numeradas)."""
     if not paginas:
@@ -457,6 +485,7 @@ def exportar_paginas_cbz(
     use_jpeg = jpeg_quality is not None
     q_int = max(50, min(98, int(jpeg_quality))) if use_jpeg else 0
     ext = "jpg" if use_jpeg else "png"
+    total = len(paginas)
 
     tmp_path = dst.with_suffix(f"{dst.suffix}.tmp")
     try:
@@ -464,6 +493,8 @@ def exportar_paginas_cbz(
             str(tmp_path), mode="w", compression=zipfile.ZIP_DEFLATED
         ) as zf:
             for idx, pg in enumerate(paginas, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise OperationCancelledError("Exportacao de CBZ cancelada.")
                 rgb = pg if pg.mode == "RGB" else pg.convert("RGB")
                 owns_rgb = rgb is not pg
                 buf = io.BytesIO()
@@ -483,6 +514,10 @@ def exportar_paginas_cbz(
                     buf.close()
                     if owns_rgb:
                         rgb.close()
+                if progress_cb is not None:
+                    progress_cb(idx, total, "packing")
+        if cancel_event is not None and cancel_event.is_set():
+            raise OperationCancelledError("Exportacao de CBZ cancelada.")
         tmp_path.replace(dst)
     except Exception:
         with contextlib.suppress(OSError):

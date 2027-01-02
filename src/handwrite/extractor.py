@@ -9,7 +9,9 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from handwrite.errors import OperationCancelledError
 from handwrite.profiles import (
     _is_readonly_profile,
     atomic_write_json,
@@ -773,6 +776,9 @@ def extrair_glifos(
     acumular: bool = False,
     exigir_todas_paginas: bool = False,
     layout: dict[str, Any] | None = None,
+    *,
+    progress_cb: Callable[[int, int, str], Any] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Extrai glifos RGBA das paginas fotografadas e gera glifos/metadados.json."""
     if layout is not None:
@@ -868,8 +874,13 @@ def extrair_glifos(
         staged_rel_files: list[str] = []
 
         try:
+            total_imgs = len(imagens_paths)
             for page_idx, img_path in enumerate(imagens_paths):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise OperationCancelledError("Extracao de glifos cancelada.")
                 if page_idx not in cells_by_page:
+                    if progress_cb is not None:
+                        progress_cb(page_idx + 1, total_imgs, "extracting")
                     continue
 
                 img_bgr = _ler_imagem_bgr(img_path)
@@ -891,6 +902,8 @@ def extrair_glifos(
                             norm_warped = normalizar_iluminacao(warped)
 
                 for cell in cells_by_page[page_idx]:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise OperationCancelledError("Extracao de glifos cancelada.")
                     x0 = tl_px_x + float(cell["x"]) * span_x_px
                     y0 = tl_px_y + float(cell["y"]) * span_y_px
                     cw = float(cell["w"]) * span_x_px
@@ -962,6 +975,12 @@ def extrair_glifos(
                             "alinhamento": alinhamento,
                         }
                     )
+
+                if progress_cb is not None:
+                    progress_cb(page_idx + 1, total_imgs, "extracting")
+
+            if cancel_event is not None and cancel_event.is_set():
+                raise OperationCancelledError("Extracao de glifos cancelada.")
 
             for variacoes_lista in glifos_meta.values():
                 variacoes_lista.sort(key=lambda item: int(item.get("variacao", 0)))

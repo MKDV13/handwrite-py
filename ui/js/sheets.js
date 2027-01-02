@@ -1,4 +1,4 @@
-import { t } from "./i18n.js";
+import { formatBackendError, t } from "./i18n.js";
 
 const NATURAL_COLLATOR = new Intl.Collator(undefined, {
   numeric: true,
@@ -28,6 +28,7 @@ export function createSheets({
   onProfilesChanged,
   onGuideLanguageChange,
   onOpenNewProfile,
+  runWithProgress = null,
   showToast,
 }) {
   let lastGeneratedPdfPath = "";
@@ -259,7 +260,7 @@ export function createSheets({
     try {
       const res = await api().pick_folder(elements.guideOutputDir.value || null);
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       if (!res.cancelled && res.path) {
@@ -286,7 +287,7 @@ export function createSheets({
     try {
       const res = await api().generate_guide(tipo, variacoes, outputDir);
       if (!res?.ok) {
-        const msg = res?.error || t("common.error");
+        const msg = formatBackendError(res, "common.error");
         setGuideStatusRaw(msg, "error");
         showToast(msg, "error");
         return;
@@ -332,7 +333,7 @@ export function createSheets({
     try {
       const res = await api().pick_scan_files(true);
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       if (!res.cancelled && Array.isArray(res.files) && res.files.length > 0) {
@@ -358,7 +359,7 @@ export function createSheets({
     try {
       const res = await api().pick_layout_file();
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
       if (!res.cancelled && res.path) {
@@ -401,13 +402,23 @@ export function createSheets({
     setScanStatusKey("sheets.extracting");
 
     try {
-      const res = await api().import_scan(
-        selectedScanFiles,
-        layoutPath || null,
-        profile,
-        acumular
-      );
+      const invokeScan = () =>
+        api().import_scan(
+          selectedScanFiles,
+          layoutPath || null,
+          profile,
+          acumular
+        );
+      const res = runWithProgress
+        ? await runWithProgress("import_scan", invokeScan)
+        : await invokeScan();
       if (!res?.ok) {
+        if (res?.cancelled || res?.error_code === "operation_cancelled") {
+          const cancelMsg = formatBackendError(res, "errors.operation_cancelled");
+          setScanStatusRaw(cancelMsg, "normal");
+          showToast(cancelMsg, "info");
+          return;
+        }
         if (res?.auto_detect_failed) {
           let errKey = "sheets.autoDetectFailed";
           if (res.omr_error_code === "mixed_types") {
@@ -423,7 +434,7 @@ export function createSheets({
           setLayoutHighlight(true);
           return;
         }
-        const msg = res?.error || t("common.error");
+        const msg = formatBackendError(res, "common.error");
         setScanStatusRaw(msg, "error");
         showToast(msg, "error");
         return;

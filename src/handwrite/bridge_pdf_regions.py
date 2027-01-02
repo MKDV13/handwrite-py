@@ -1124,6 +1124,13 @@ class BridgePdfRegionsMixin:
         page_adjustments = _bridge.normalizar_mapa_ajustes_paginas(
             payload.get("page_adjustments")
         )
+        pen_instrument = _bridge.normalizar_pen_instrument_estado(
+            payload.get(
+                "pen_instrument",
+                _bridge.DEFAULT_PROJECT_STATE["pen_instrument"],
+            )
+        )
+        finish_mode, modo_escaneado = _bridge.normalizar_finish_mode_estado(payload)
 
         return {
             "documento": doc_path,
@@ -1137,9 +1144,9 @@ class BridgePdfRegionsMixin:
             ),
             "micro_variacao": micro_variacao,
             "usar_latex": bool(payload.get("latex", _bridge.DEFAULT_PROJECT_STATE["latex"])),
-            "modo_escaneado": bool(
-                payload.get("modo_escaneado", _bridge.DEFAULT_PROJECT_STATE["modo_escaneado"])
-            ),
+            "pen_instrument": pen_instrument,
+            "finish_mode": finish_mode,
+            "modo_escaneado": modo_escaneado,
             "centralizar_equacoes": bool(
                 payload.get(
                     "centralizar_equacoes",

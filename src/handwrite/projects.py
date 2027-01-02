@@ -44,6 +44,33 @@ from handwrite.profiles import (
 
 PROJECT_SCHEMA_VERSION = "1.0"
 PROJECT_MODES: tuple[str, ...] = ("continuous", "pdf_regions")
+VALID_PEN_INSTRUMENTS: tuple[str, ...] = (
+    "ballpoint",
+    "pencil",
+    "fountain",
+    "gel",
+    "marker",
+)
+VALID_PAPER_STYLES: tuple[str, ...] = (
+    "ruled",
+    "blank",
+    "grid_5mm",
+    "dot_grid_5mm",
+    "millimeter",
+    "binder_holes",
+    "parchment_aged",
+    "kraft_vintage",
+)
+PROCEDURAL_PAPER_PRESETS: dict[str, dict[str, Any]] = {
+    "grid_5mm": {"pauta": True, "pauta_mm": 5.0, "paper_style": "grid_5mm"},
+    "dot_grid_5mm": {"pauta": True, "pauta_mm": 5.0, "paper_style": "dot_grid_5mm"},
+    "millimeter": {"pauta": True, "pauta_mm": 5.0, "paper_style": "millimeter"},
+    "binder_holes": {"pauta": True, "pauta_mm": 7.0, "paper_style": "binder_holes"},
+    "parchment_aged": {"pauta": False, "pauta_mm": 8.0, "paper_style": "parchment_aged"},
+    "kraft_vintage": {"pauta": False, "pauta_mm": 8.0, "paper_style": "kraft_vintage"},
+}
+VALID_FOLD_MODES: tuple[str, ...] = ("none", "single_fold", "trifold")
+VALID_FINISH_MODES: tuple[str, ...] = ("clean", "flat_scanner", "desk_photo")
 REGION_ALIGNS: tuple[str, ...] = ("left", "center", "right")
 REGION_VALIGNS: tuple[str, ...] = ("top", "middle", "bottom")
 REGION_BG_FILLS: tuple[str, ...] = ("transparent", "white")
@@ -59,9 +86,13 @@ DEFAULT_PROJECT_STATE: dict[str, Any] = {
     "cor_padrao": "#141414",
     "profile": "",
     "papel_preset": "Pauta Universitária (7 mm)",
+    "paper_style": "ruled",
     "pauta": True,
     "pauta_mm": 7.0,
     "fundo_personalizado": None,
+    "pen_instrument": "ballpoint",
+    "fold_mode": "none",
+    "finish_mode": "clean",
     "page_size_preset": "original",
     "page_width_mm": 210.0,
     "page_height_mm": 297.0,
@@ -76,7 +107,7 @@ DEFAULT_PROJECT_STATE: dict[str, Any] = {
     "latex": True,
     "ritmo_humano": True,
     "micro_variacao": 0.5,
-    "modo_escaneado": True,
+    "modo_escaneado": False,
     "centralizar_equacoes": True,
     "pular_primeira_linha": False,
     "seed": None,
@@ -684,6 +715,45 @@ def _normalizar_segmentos(
     return normalizados
 
 
+def normalizar_pen_instrument_estado(value: Any) -> str:
+    """Normaliza o instrumento de escrita com fallback seguro para 'ballpoint'."""
+    if not isinstance(value, str):
+        return "ballpoint"
+    norm = value.strip().lower()
+    if norm in VALID_PEN_INSTRUMENTS:
+        return norm
+    return "ballpoint"
+
+
+def normalizar_fold_mode_estado(value: Any) -> str:
+    """Normaliza o modo de dobra com fallback seguro para 'none'."""
+    if not isinstance(value, str):
+        return "none"
+    norm = value.strip().lower()
+    if norm in VALID_FOLD_MODES:
+        return norm
+    return "none"
+
+
+def normalizar_finish_mode_estado(state: dict[str, Any]) -> tuple[str, bool]:
+    """Resolve (finish_mode, modo_escaneado) mantendo retrocompatibilidade total."""
+    if "finish_mode" in state and state["finish_mode"] is not None:
+        raw_finish = state["finish_mode"]
+        if isinstance(raw_finish, str):
+            norm = raw_finish.strip().lower()
+            finish_mode = norm if norm in VALID_FINISH_MODES else "clean"
+        else:
+            finish_mode = "clean"
+        return finish_mode, (finish_mode != "clean")
+
+    if "modo_escaneado" in state and state["modo_escaneado"] is not None:
+        esc = bool(state["modo_escaneado"])
+        return ("flat_scanner", True) if esc else ("clean", False)
+
+    default_finish = str(DEFAULT_PROJECT_STATE["finish_mode"])
+    return default_finish, (default_finish != "clean")
+
+
 def _normalizar_micro_variacao(value: Any) -> float:
     """Normaliza micro_variacao para float em [0.0, 1.0] com fallback 0.5."""
     default = float(DEFAULT_PROJECT_STATE["micro_variacao"])
@@ -1136,12 +1206,24 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
         texto_fallback=state.get("texto"),
     )
 
-    pauta_mm_raw = state.get("pauta_mm", DEFAULT_PROJECT_STATE["pauta_mm"])
-    pauta_mm = (
-        _validate_finite_float(pauta_mm_raw, "pauta_mm", positive=True)
-        if pauta_mm_raw is not None
-        else None
-    )
+    raw_papel_preset = state.get("papel_preset")
+    has_explicit_papel_preset = raw_papel_preset is not None and str(raw_papel_preset).strip() != ""
+    if not has_explicit_papel_preset:
+        raw_alias = state.get("paper_preset")
+        if raw_alias is not None and str(raw_alias).strip() != "":
+            raw_papel_preset = raw_alias
+            has_explicit_papel_preset = True
+
+    if has_explicit_papel_preset:
+        papel_preset_raw_str = str(raw_papel_preset).strip()
+        papel_preset_low = papel_preset_raw_str.lower()
+        papel_preset = (
+            papel_preset_low
+            if papel_preset_low in PROCEDURAL_PAPER_PRESETS
+            else papel_preset_raw_str
+        )
+    else:
+        papel_preset = str(DEFAULT_PROJECT_STATE["papel_preset"])
 
     fundo_raw = state.get("fundo_personalizado", DEFAULT_PROJECT_STATE["fundo_personalizado"])
     if isinstance(fundo_raw, Path):
@@ -1154,6 +1236,60 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
         fundo_personalizado = reject_unc_path(
             fundo_raw, "Caminho em fundo_personalizado"
         )
+
+    raw_paper_style = state.get("paper_style")
+    valid_explicit_style = (
+        raw_paper_style.strip().lower()
+        if isinstance(raw_paper_style, str)
+        and raw_paper_style.strip().lower() in VALID_PAPER_STYLES
+        else None
+    )
+
+    if fundo_personalizado is not None:
+        paper_style: str | None = None
+        pauta = bool(state.get("pauta", DEFAULT_PROJECT_STATE["pauta"]))
+        pauta_mm_raw = state.get("pauta_mm", DEFAULT_PROJECT_STATE["pauta_mm"])
+        pauta_mm = (
+            _validate_finite_float(pauta_mm_raw, "pauta_mm", positive=True)
+            if pauta_mm_raw is not None
+            else None
+        )
+    elif papel_preset in PROCEDURAL_PAPER_PRESETS:
+        proc = PROCEDURAL_PAPER_PRESETS[papel_preset]
+        pauta = bool(state["pauta"]) if "pauta" in state else bool(proc["pauta"])
+        if "pauta_mm" in state:
+            pauta_mm_raw = state["pauta_mm"]
+            pauta_mm = (
+                _validate_finite_float(pauta_mm_raw, "pauta_mm", positive=True)
+                if pauta_mm_raw is not None
+                else None
+            )
+        else:
+            pauta_mm = float(proc["pauta_mm"])
+        paper_style = valid_explicit_style or str(proc["paper_style"])
+    else:
+        if "pauta" in state:
+            pauta = bool(state["pauta"])
+        elif papel_preset == "Sem pauta":
+            pauta = False
+        else:
+            pauta = bool(DEFAULT_PROJECT_STATE["pauta"])
+        pauta_mm_raw = state.get("pauta_mm", DEFAULT_PROJECT_STATE["pauta_mm"])
+        pauta_mm = (
+            _validate_finite_float(pauta_mm_raw, "pauta_mm", positive=True)
+            if pauta_mm_raw is not None
+            else None
+        )
+        if valid_explicit_style is not None:
+            paper_style = valid_explicit_style
+            if not has_explicit_papel_preset and valid_explicit_style in PROCEDURAL_PAPER_PRESETS:
+                papel_preset = valid_explicit_style
+        else:
+            paper_style = "ruled" if pauta else "blank"
+
+    pen_instrument = normalizar_pen_instrument_estado(state.get("pen_instrument"))
+    fold_mode = normalizar_fold_mode_estado(state.get("fold_mode"))
+    finish_mode, modo_escaneado = normalizar_finish_mode_estado(state)
 
     seed_raw = state.get("seed", DEFAULT_PROJECT_STATE["seed"])
     seed = (
@@ -1232,12 +1368,14 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
         "segments": segments,
         "cor_padrao": cor_padrao,
         "profile": profile,
-        "papel_preset": str(
-            state.get("papel_preset") or DEFAULT_PROJECT_STATE["papel_preset"]
-        ),
-        "pauta": bool(state.get("pauta", DEFAULT_PROJECT_STATE["pauta"])),
+        "papel_preset": papel_preset,
+        "paper_style": paper_style,
+        "pauta": pauta,
         "pauta_mm": pauta_mm,
         "fundo_personalizado": fundo_personalizado,
+        "pen_instrument": pen_instrument,
+        "fold_mode": fold_mode,
+        "finish_mode": finish_mode,
         **page_cfg,
         **quality_cfg,
         "page_adjustments": page_adjustments,
@@ -1251,9 +1389,7 @@ def _normalizar_estado_projeto(state: dict[str, Any]) -> dict[str, Any]:
         "micro_variacao": _normalizar_micro_variacao(
             state.get("micro_variacao", DEFAULT_PROJECT_STATE["micro_variacao"])
         ),
-        "modo_escaneado": bool(
-            state.get("modo_escaneado", DEFAULT_PROJECT_STATE["modo_escaneado"])
-        ),
+        "modo_escaneado": modo_escaneado,
         "centralizar_equacoes": bool(
             state.get(
                 "centralizar_equacoes",

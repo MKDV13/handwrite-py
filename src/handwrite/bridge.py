@@ -127,8 +127,15 @@ _LAZY_BRIDGE_EXPORTS: dict[str, tuple[str, str]] = {
             "MAX_PROJECT_FIGURES_TOTAL_BYTES",
             "PDF_DOCUMENT_EMBED_MAX_BYTES",
             "PROJECT_SCHEMA_VERSION",
+            "VALID_FINISH_MODES",
+            "VALID_FOLD_MODES",
+            "VALID_PAPER_STYLES",
+            "VALID_PEN_INSTRUMENTS",
             "limpar_texto_ia",
             "load_project",
+            "normalizar_finish_mode_estado",
+            "normalizar_fold_mode_estado",
+            "normalizar_pen_instrument_estado",
             "normalizar_regioes",
             "save_project",
         )
@@ -611,12 +618,18 @@ def _windows_known_desktop_dir() -> Path | None:
 
 
 PAPER_PRESETS: dict[str, dict[str, Any]] = {
-    "Pauta Compacta (6 mm)": {"pauta": True, "pauta_mm": 6.0},
-    "Pauta Universitária (7 mm)": {"pauta": True, "pauta_mm": 7.0},
-    "Pauta Almaço (8 mm)": {"pauta": True, "pauta_mm": 8.0},
-    "Pauta Larga (10 mm)": {"pauta": True, "pauta_mm": 10.0},
-    "Sem pauta": {"pauta": False, "pauta_mm": 8.0},
-    "Folha personalizada (PDF/Img)": {"pauta": False, "pauta_mm": None},
+    "Pauta Compacta (6 mm)": {"pauta": True, "pauta_mm": 6.0, "paper_style": "ruled"},
+    "Pauta Universitária (7 mm)": {"pauta": True, "pauta_mm": 7.0, "paper_style": "ruled"},
+    "Pauta Almaço (8 mm)": {"pauta": True, "pauta_mm": 8.0, "paper_style": "ruled"},
+    "Pauta Larga (10 mm)": {"pauta": True, "pauta_mm": 10.0, "paper_style": "ruled"},
+    "Sem pauta": {"pauta": False, "pauta_mm": 8.0, "paper_style": "blank"},
+    "grid_5mm": {"pauta": True, "pauta_mm": 5.0, "paper_style": "grid_5mm"},
+    "dot_grid_5mm": {"pauta": True, "pauta_mm": 5.0, "paper_style": "dot_grid_5mm"},
+    "millimeter": {"pauta": True, "pauta_mm": 5.0, "paper_style": "millimeter"},
+    "binder_holes": {"pauta": True, "pauta_mm": 7.0, "paper_style": "binder_holes"},
+    "parchment_aged": {"pauta": False, "pauta_mm": 8.0, "paper_style": "parchment_aged"},
+    "kraft_vintage": {"pauta": False, "pauta_mm": 8.0, "paper_style": "kraft_vintage"},
+    "Folha personalizada (PDF/Img)": {"pauta": False, "pauta_mm": None, "paper_style": None},
 }
 
 
@@ -975,7 +988,16 @@ class HandwriteBridge(
             texto = str(payload.get("texto", ""))
 
         papel_preset = payload.get("papel_preset")
-        preset_cfg = PAPER_PRESETS.get(str(papel_preset)) if papel_preset else None
+        if papel_preset is None or str(papel_preset).strip() == "":
+            papel_preset = payload.get("paper_preset")
+        preset_cfg = None
+        if papel_preset is not None and str(papel_preset).strip() != "":
+            preset_key = str(papel_preset).strip()
+            preset_cfg = PAPER_PRESETS.get(preset_key) or PAPER_PRESETS.get(
+                preset_key.lower()
+            )
+
+        valid_paper_styles = _resolve_lazy_export("VALID_PAPER_STYLES")
 
         if "fundo_personalizado" in payload and payload["fundo_personalizado"]:
             fundo_personalizado: str | Path | None = reject_unc_path(
@@ -983,6 +1005,7 @@ class HandwriteBridge(
             )
             pauta = False
             pauta_mm: float | None = None
+            paper_style: str | None = None
         else:
             fundo_personalizado = None
             if "pauta" in payload:
@@ -1003,6 +1026,27 @@ class HandwriteBridge(
                 pauta_mm = preset_cfg["pauta_mm"]
             else:
                 pauta_mm = float(default_project_state["pauta_mm"])
+
+            raw_paper_style = payload.get("paper_style")
+            if (
+                isinstance(raw_paper_style, str)
+                and raw_paper_style.strip().lower() in valid_paper_styles
+            ):
+                paper_style = raw_paper_style.strip().lower()
+            elif preset_cfg is not None and preset_cfg.get("paper_style") in valid_paper_styles:
+                paper_style = str(preset_cfg["paper_style"])
+            else:
+                paper_style = None
+
+        pen_instrument = _resolve_lazy_export("normalizar_pen_instrument_estado")(
+            payload.get("pen_instrument", default_project_state["pen_instrument"])
+        )
+        fold_mode = _resolve_lazy_export("normalizar_fold_mode_estado")(
+            payload.get("fold_mode", default_project_state["fold_mode"])
+        )
+        finish_mode, modo_escaneado = _resolve_lazy_export(
+            "normalizar_finish_mode_estado"
+        )(payload)
 
         seed = _normalize_seed(payload.get("seed"), strict=True)
 
@@ -1085,9 +1129,11 @@ class HandwriteBridge(
                 payload.get("ritmo_humano", default_project_state["ritmo_humano"])
             ),
             "micro_variacao": micro_variacao,
-            "modo_escaneado": bool(
-                payload.get("modo_escaneado", default_project_state["modo_escaneado"])
-            ),
+            "pen_instrument": pen_instrument,
+            "paper_style": paper_style,
+            "fold_mode": fold_mode,
+            "finish_mode": finish_mode,
+            "modo_escaneado": modo_escaneado,
             "centralizar_equacoes": bool(
                 payload.get(
                     "centralizar_equacoes",

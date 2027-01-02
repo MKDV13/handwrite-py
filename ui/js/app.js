@@ -92,6 +92,9 @@ async function initApp() {
     pageSizePresets: initRes.page_size_presets || [],
     activeProfile: initRes.default_profile || "",
     customPaperPath: null,
+    penInstrument: initRes.defaults?.pen_instrument || "ballpoint",
+    foldMode: initRes.defaults?.fold_mode || "none",
+    finishMode: initRes.defaults?.finish_mode || "clean",
     pageSizePreset: initRes.defaults?.page_size_preset || "original",
     pageWidthMm: Number(initRes.defaults?.page_width_mm ?? 210),
     pageHeightMm: Number(initRes.defaults?.page_height_mm ?? 297),
@@ -152,6 +155,9 @@ async function initApp() {
   const editorCleanLangSelect = document.getElementById("editor-clean-lang");
 
   const selectPaperPreset = document.getElementById("select-paper-preset");
+  const selectPenInstrument = document.getElementById("select-pen-instrument");
+  const selectFoldMode = document.getElementById("select-fold-mode");
+  const selectFinishMode = document.getElementById("select-finish-mode");
   const btnPickPaper = document.getElementById("btn-pick-paper");
   const paperCustomName = document.getElementById("paper-custom-name");
   const selectPageSizePreset = document.getElementById("select-page-size-preset");
@@ -179,7 +185,6 @@ async function initApp() {
   const microVariationControl = document.getElementById("micro-variation-control");
   const sliderMicroVariation = document.getElementById("slider-micro-variation");
   const valMicroVariation = document.getElementById("val-micro-variation");
-  const chkEscaneado = document.getElementById("chk-escaneado");
   const chkCentralizar = document.getElementById("chk-centralizar");
   const chkPularPrimeiraLinha = document.getElementById("chk-pular-primeira-linha");
 
@@ -320,6 +325,19 @@ async function initApp() {
     syncExportQualityUI();
   }
 
+  function syncPhysicalArsenalUI() {
+    if (selectPenInstrument) {
+      selectPenInstrument.value = state.penInstrument;
+    }
+    if (selectFoldMode) {
+      selectFoldMode.value = state.foldMode;
+    }
+    if (selectFinishMode) {
+      selectFinishMode.value = state.finishMode;
+    }
+    syncExportQualityUI();
+  }
+
   function syncExportQualityUI() {
     if (selectExportQuality) {
       selectExportQuality.value = state.exportQuality;
@@ -329,7 +347,7 @@ async function initApp() {
     }
     if (scanScopeControl) {
       const showScope =
-        state.writeMode === "pdf_regions" && Boolean(chkEscaneado.checked);
+        state.writeMode === "pdf_regions" && state.finishMode !== "clean";
       scanScopeControl.classList.toggle("is-hidden", !showScope);
     }
     syncBookletUI();
@@ -383,6 +401,7 @@ async function initApp() {
     for (const preset of state.paperPresets) {
       const opt = document.createElement("option");
       opt.value = preset.label;
+      opt.setAttribute("data-i18n", `paper.${preset.label}`);
       opt.textContent = translatePaperPreset(preset.label);
       selectPaperPreset.appendChild(opt);
     }
@@ -628,7 +647,9 @@ async function initApp() {
         latex: Boolean(chkLatex.checked),
         ritmo_humano: Boolean(chkRitmo.checked),
         micro_variacao: microRatio,
-        modo_escaneado: Boolean(chkEscaneado.checked),
+        pen_instrument: state.penInstrument,
+        finish_mode: state.finishMode,
+        modo_escaneado: state.finishMode !== "clean",
         centralizar_equacoes: Boolean(chkCentralizar.checked),
         seed: state.seed,
         figures: state.figures.map((fig) => fig.id),
@@ -1011,9 +1032,13 @@ async function initApp() {
       cor_padrao: editor.getDefaultColor(),
       profile: getActiveProfileId(),
       papel_preset: presetLabel,
+      paper_style: isCustom ? null : preset?.paper_style ?? null,
       pauta: isCustom ? false : Boolean(preset?.pauta ?? true),
       pauta_mm: isCustom ? null : preset?.pauta_mm ?? 7.0,
       fundo_personalizado: isCustom ? state.customPaperPath : null,
+      pen_instrument: state.penInstrument,
+      fold_mode: state.foldMode,
+      finish_mode: state.finishMode,
       page_size_preset: state.pageSizePreset,
       page_width_mm: state.pageWidthMm,
       page_height_mm: state.pageHeightMm,
@@ -1031,7 +1056,7 @@ async function initApp() {
       latex: Boolean(chkLatex.checked),
       ritmo_humano: Boolean(chkRitmo.checked),
       micro_variacao: microRatio,
-      modo_escaneado: Boolean(chkEscaneado.checked),
+      modo_escaneado: state.finishMode !== "clean",
       centralizar_equacoes: Boolean(chkCentralizar.checked),
       pular_primeira_linha: Boolean(chkPularPrimeiraLinha.checked),
       seed: state.seed,
@@ -1262,11 +1287,48 @@ async function initApp() {
       defaultColor: projectState.cor_padrao || "#141414",
     });
 
-    if (projectState.papel_preset) {
+    if (
+      projectState.papel_preset &&
+      state.paperPresets.some((p) => p.label === projectState.papel_preset)
+    ) {
       selectPaperPreset.value = projectState.papel_preset;
+    } else if (
+      projectState.paper_style &&
+      state.paperPresets.some((p) => p.label === projectState.paper_style)
+    ) {
+      selectPaperPreset.value = projectState.paper_style;
     }
     state.customPaperPath = projectState.fundo_personalizado || null;
     updateCustomPaperLabel();
+
+    const validPenInstruments = new Set([
+      "ballpoint",
+      "pencil",
+      "fountain",
+      "gel",
+      "marker",
+    ]);
+    const rawPen = String(projectState.pen_instrument || "")
+      .trim()
+      .toLowerCase();
+    state.penInstrument = validPenInstruments.has(rawPen) ? rawPen : "ballpoint";
+
+    const validFoldModes = new Set(["none", "single_fold", "trifold"]);
+    const rawFold = String(projectState.fold_mode || "")
+      .trim()
+      .toLowerCase();
+    state.foldMode = validFoldModes.has(rawFold) ? rawFold : "none";
+
+    const validFinishModes = new Set(["clean", "flat_scanner", "desk_photo"]);
+    const rawFinish =
+      projectState.finish_mode !== undefined && projectState.finish_mode !== null
+        ? String(projectState.finish_mode).trim().toLowerCase()
+        : "";
+    if (validFinishModes.has(rawFinish)) {
+      state.finishMode = rawFinish;
+    } else {
+      state.finishMode = projectState.modo_escaneado ? "flat_scanner" : "clean";
+    }
 
     state.pageSizePreset = projectState.page_size_preset || "original";
     state.pageWidthMm = Number(projectState.page_width_mm ?? 210);
@@ -1294,7 +1356,7 @@ async function initApp() {
     chkLatex.checked = Boolean(projectState.latex);
     chkRitmo.checked = Boolean(projectState.ritmo_humano);
     setMicroVariationValue(projectState.micro_variacao ?? 0.5);
-    chkEscaneado.checked = Boolean(projectState.modo_escaneado);
+    syncPhysicalArsenalUI();
     chkCentralizar.checked = Boolean(projectState.centralizar_equacoes);
     chkPularPrimeiraLinha.checked = Boolean(projectState.pular_primeira_linha);
 
@@ -1721,6 +1783,28 @@ async function initApp() {
     markDirty();
   });
 
+  selectPenInstrument?.addEventListener("change", () => {
+    state.penInstrument = selectPenInstrument.value || "ballpoint";
+    markDirty();
+    if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
+      pdfRegions.renderCurrentPagePreview({ forceFit: false });
+    }
+  });
+
+  selectFoldMode?.addEventListener("change", () => {
+    state.foldMode = selectFoldMode.value || "none";
+    markDirty();
+  });
+
+  selectFinishMode?.addEventListener("change", () => {
+    state.finishMode = selectFinishMode.value || "clean";
+    syncExportQualityUI();
+    markDirty();
+    if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
+      pdfRegions.renderCurrentPagePreview({ forceFit: false });
+    }
+  });
+
   selectPageSizePreset?.addEventListener("change", () => {
     applyNamedPageSizePreset(selectPageSizePreset.value);
     markDirty();
@@ -1859,16 +1943,10 @@ async function initApp() {
     });
   }
 
-  [chkLatex, chkRitmo, chkEscaneado, chkCentralizar, chkPularPrimeiraLinha].forEach((chk) => {
+  [chkLatex, chkRitmo, chkCentralizar, chkPularPrimeiraLinha].forEach((chk) => {
     chk.addEventListener("change", () => {
       if (chk === chkRitmo) {
         syncMicroVariationUI();
-      }
-      if (chk === chkEscaneado) {
-        syncExportQualityUI();
-        if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
-          pdfRegions.renderCurrentPagePreview({ forceFit: false });
-        }
       }
       markDirty();
     });
@@ -1982,6 +2060,7 @@ async function initApp() {
   // Initial state hydration
   chkRitmo.checked = Boolean(initRes.defaults?.ritmo_humano ?? true);
   setMicroVariationValue(initRes.defaults?.micro_variacao ?? 0.5);
+  syncPhysicalArsenalUI();
   chkPularPrimeiraLinha.checked = Boolean(initRes.defaults?.pular_primeira_linha);
   sheets.setBaseDir(state.baseDir);
   syncProfileSelectors();

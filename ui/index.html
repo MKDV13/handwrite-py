@@ -150,6 +150,19 @@
                   </div>
 
                   <button id="btn-clear-colors" class="btn btn-sm btn-ghost" type="button" data-i18n="write.clearColors">Limpar cores</button>
+
+                  <span class="toolbar-sep" aria-hidden="true"></span>
+
+                  <label class="control-inline pen-instrument-control">
+                    <span class="toolbar-label" data-i18n="write.instrumentLabel">Instrumento:</span>
+                    <select id="select-pen-instrument" class="select pen-instrument-select" aria-label="Instrumento de escrita" data-i18n-aria-label="write.instrumentAria">
+                      <option value="ballpoint" data-i18n="write.instrumentBallpoint">Esferográfica</option>
+                      <option value="pencil" data-i18n="write.instrumentPencil">Lápis Grafite</option>
+                      <option value="fountain" data-i18n="write.instrumentFountain">Pena Tinteiro</option>
+                      <option value="gel" data-i18n="write.instrumentGel">Gel</option>
+                      <option value="marker" data-i18n="write.instrumentMarker">Marcador</option>
+                    </select>
+                  </label>
                 </div>
 
                 <div class="toolbar-row">
@@ -505,10 +518,31 @@
               <div class="controls-body">
                 <div class="control-block continuous-only-control">
                   <label class="control-label" for="select-paper-preset" data-i18n="write.paperLabel">Papel / Pauta</label>
-                  <select id="select-paper-preset" class="select"></select>
+                  <select id="select-paper-preset" class="select">
+                    <option value="Pauta Compacta (6 mm)" data-i18n="paper.Pauta Compacta (6 mm)">Pauta Compacta (6 mm)</option>
+                    <option value="Pauta Universitária (7 mm)" selected data-i18n="paper.Pauta Universitária (7 mm)">Pauta Universitária (7 mm)</option>
+                    <option value="Pauta Almaço (8 mm)" data-i18n="paper.Pauta Almaço (8 mm)">Pauta Almaço (8 mm)</option>
+                    <option value="Pauta Larga (10 mm)" data-i18n="paper.Pauta Larga (10 mm)">Pauta Larga (10 mm)</option>
+                    <option value="Sem pauta" data-i18n="paper.Sem pauta">Sem pauta</option>
+                    <option value="grid_5mm" data-i18n="paper.grid_5mm">Quadriculado (5 mm)</option>
+                    <option value="dot_grid_5mm" data-i18n="paper.dot_grid_5mm">Pontilhado (5 mm)</option>
+                    <option value="millimeter" data-i18n="paper.millimeter">Milimetrado</option>
+                    <option value="binder_holes" data-i18n="paper.binder_holes">Fichário perfurado</option>
+                    <option value="parchment_aged" data-i18n="paper.parchment_aged">Pergaminho envelhecido</option>
+                    <option value="kraft_vintage" data-i18n="paper.kraft_vintage">Kraft vintage</option>
+                    <option value="Folha personalizada (PDF/Img)" data-i18n="paper.Folha personalizada (PDF/Img)">Folha personalizada (PDF/Img)</option>
+                  </select>
                   <div class="paper-custom-row">
                     <button id="btn-pick-paper" class="btn btn-sm" type="button" data-i18n="write.pickPaper">Escolher folha...</button>
                     <span id="paper-custom-name" class="paper-filename"></span>
+                  </div>
+                  <div class="fold-mode-row">
+                    <label class="control-label control-sub-label" for="select-fold-mode" data-i18n="write.foldLabel">Dobras da folha</label>
+                    <select id="select-fold-mode" class="select">
+                      <option value="none" data-i18n="write.foldNone">Sem dobra</option>
+                      <option value="single_fold" data-i18n="write.foldSingle">1 dobra</option>
+                      <option value="trifold" data-i18n="write.foldTrifold">Carta 3 partes</option>
+                    </select>
                   </div>
                 </div>
 
@@ -646,10 +680,14 @@
                         data-i18n-title="write.microVariationHint"
                       />
                     </div>
-                    <label class="check-row">
-                      <input id="chk-escaneado" type="checkbox" checked />
-                      <span data-i18n="write.optScanned">Modo folha escaneada</span>
-                    </label>
+                    <div class="finish-mode-block">
+                      <label class="control-label control-sub-label" for="select-finish-mode" data-i18n="write.finishLabel">Acabamento</label>
+                      <select id="select-finish-mode" class="select">
+                        <option value="clean" data-i18n="write.finishClean">Limpo</option>
+                        <option value="flat_scanner" data-i18n="write.finishFlatScanner">Scanner Plano</option>
+                        <option value="desk_photo" data-i18n="write.finishDeskPhoto">Foto na Mesa</option>
+                      </select>
+                    </div>
                     <div id="scan-scope-control" class="sub-slider-block is-hidden">
                       <label class="control-label control-sub-label" for="select-scan-scope" data-i18n="scanScope.label">Aplicar efeito em</label>
                       <select id="select-scan-scope" class="select">

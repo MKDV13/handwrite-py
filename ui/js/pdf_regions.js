@@ -1510,11 +1510,19 @@ export function createPdfRegionsEditor({
     }
     const reqId = ++renderSeq;
     const settings = getRenderSettings?.() || {};
+    const finishMode = settings.finish_mode || (settings.modo_escaneado ? "flat_scanner" : "clean");
+    const penInstrument = settings.pen_instrument || "ballpoint";
+    const needsFullPageFinish =
+      finishMode !== "clean" && settings.scan_effect_scope === "full_page";
     const hasContent = getPageRegions(currentPage).some((r) => r.text.trim());
 
     preview.setLoading(true);
     try {
-      if (!hasContent && typeof a.get_pdf_regions_page === "function") {
+      if (
+        !hasContent &&
+        !needsFullPageFinish &&
+        typeof a.get_pdf_regions_page === "function"
+      ) {
         const resBase = await a.get_pdf_regions_page(
           currentPage,
           120,
@@ -1549,6 +1557,9 @@ export function createPdfRegionsEditor({
 
       const payload = {
         ...settings,
+        pen_instrument: penInstrument,
+        finish_mode: finishMode,
+        modo_escaneado: finishMode !== "clean",
         mode: "pdf_regions",
         page_index: currentPage,
         regions,
@@ -1617,8 +1628,13 @@ export function createPdfRegionsEditor({
       if (dlg.cancelled || !dlg.path) return;
 
       const settings = getRenderSettings?.() || {};
+      const finishMode = settings.finish_mode || (settings.modo_escaneado ? "flat_scanner" : "clean");
+      const penInstrument = settings.pen_instrument || "ballpoint";
       const payload = {
         ...settings,
+        pen_instrument: penInstrument,
+        finish_mode: finishMode,
+        modo_escaneado: finishMode !== "clean",
         mode: "pdf_regions",
         regions,
         page_adjustments: pageAdjustments,
@@ -2821,8 +2837,13 @@ export function createPdfRegionsEditor({
     autoFitBtn.disabled = true;
     try {
       const settings = getRenderSettings?.() || {};
+      const finishMode = settings.finish_mode || (settings.modo_escaneado ? "flat_scanner" : "clean");
+      const penInstrument = settings.pen_instrument || "ballpoint";
       const payload = {
         ...settings,
+        pen_instrument: penInstrument,
+        finish_mode: finishMode,
+        modo_escaneado: finishMode !== "clean",
         mode: "pdf_regions",
         regions,
         page_adjustments: pageAdjustments,

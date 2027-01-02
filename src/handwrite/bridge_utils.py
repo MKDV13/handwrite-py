@@ -370,6 +370,10 @@ class BridgeUtilsMixin:
                     "paper_presets": [
                         {"label": k, **v} for k, v in PAPER_PRESETS.items()
                     ],
+                    "pen_instruments": list(_bridge.VALID_PEN_INSTRUMENTS),
+                    "paper_styles": list(_bridge.VALID_PAPER_STYLES),
+                    "fold_modes": list(_bridge.VALID_FOLD_MODES),
+                    "finish_modes": list(_bridge.VALID_FINISH_MODES),
                     "page_size_presets": [
                         {"id": k, **v} for k, v in _bridge.PAGE_SIZE_PRESETS.items()
                     ],

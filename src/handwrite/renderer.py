@@ -117,13 +117,19 @@ from handwrite.scanner import (
 )
 from handwrite.renderer_items import (
     RenderItemContext,
+    _GlyphAlphaOp,
+    _obter_alpha_u8,
     _preparar_item,
+    _warp_glifo_alpha_u8,
 )
 from handwrite.renderer_compose import (
     RenderPageContext,
+    _PageBuffer,
     _compor_bloco_imagem,
     _compor_bloco_latex_nivel3,
+    _compor_glifo_em_buffer,
     _compor_linha_normal,
+    _compor_multiply_em_buffer,
     _nova_pagina,
     compose_render_lines,  # noqa: F401
 )
@@ -147,6 +153,8 @@ ALPHA_GAIN_LUT = [
     0 if v == 0 else min(255, int(round(((v / 255.0) ** 0.92) * 1.04 * 255.0)))
     for v in range(256)
 ]
+_ALPHA_GAIN_LUT_NP = np.array(ALPHA_GAIN_LUT, dtype=np.uint8)
+_ALPHA_GAIN_LUT_NP.flags.writeable = False
 
 MICRO_VARIACAO_DEFAULT = 0.5
 _MICRO_ROT_MAX_DEG = 1.8
@@ -162,6 +170,7 @@ _CHARS_ESTRUTURAIS_LATEX: frozenset[str] = (
     )
 )
 _CHARS_RETICENCIAS_SINTETICAS: frozenset[str] = frozenset({"⋯", "⋮", "⋱"})
+_LATEX_FAST_TRIGGERS: frozenset[str] = frozenset({"$", "\\", "^", "_"})
 
 
 def _normalizar_micro_variacao(valor: float) -> float:
@@ -178,82 +187,52 @@ def _normalizar_micro_variacao(valor: float) -> float:
 
 
 def _aplicar_micro_variacao_glifo(
-    alpha_orig: Image.Image,
+    alpha_orig: Image.Image | np.ndarray,
     escala_tok: float,
     baseline_offset_orig: float,
     pressao: float,
     intensidade: float,
     rng: random.Random,
-    lut_fn: Callable[[float], list[int]],
+    lut_fn: Callable[[float], Any],
     *,
     alinhar_centro: bool = False,
     base_angle: float = 0.0,
-) -> tuple[Image.Image, int, int, float, float]:
-    """Aplica micro-escala, pressao, shear horizontal e micro-rotacao no canal alfa."""
+    return_array: bool = False,
+) -> tuple[Any, int, int, float, float]:
+    """Aplica micro-escala, pressao, shear horizontal e micro-rotacao em passada unica."""
+    alpha_u8 = _obter_alpha_u8(alpha_orig)
     scale_x_mult = 1.0 + rng.uniform(-_MICRO_SCALE_MAX, _MICRO_SCALE_MAX) * intensidade
     scale_y_mult = 1.0 + rng.uniform(-_MICRO_SCALE_MAX, _MICRO_SCALE_MAX) * intensidade
-    scaled_w = max(1, int(round(alpha_orig.width * escala_tok * scale_x_mult)))
-    scaled_h = max(1, int(round(alpha_orig.height * escala_tok * scale_y_mult)))
-    scaled_bo = float(baseline_offset_orig) * (
-        scaled_h / float(max(1, alpha_orig.height))
-    )
 
     pressao_micro = 1.0 - rng.uniform(0.0, _MICRO_ALPHA_DROP_MAX) * intensidade
     pressao_eff = max(0.70, min(1.0, pressao * pressao_micro))
     lut = lut_fn(pressao_eff)
-    alpha_scaled = alpha_orig.resize(
-        (scaled_w, scaled_h), resample=Image.Resampling.LANCZOS
-    ).point(lut)
+    lut_u8 = (
+        lut
+        if (isinstance(lut, np.ndarray) and lut.dtype == np.uint8)
+        else np.asarray(lut, dtype=np.uint8)
+    )
 
     micro_angle = rng.uniform(-_MICRO_ROT_MAX_DEG, _MICRO_ROT_MAX_DEG) * intensidade
     angle = base_angle + micro_angle
     shear = rng.uniform(-_MICRO_SHEAR_MAX, _MICRO_SHEAR_MAX) * intensidade
 
-    px = scaled_w / 2.0
-    py = (scaled_h / 2.0) if alinhar_centro else scaled_bo
-
-    rad = math.radians(angle)
-    c = math.cos(rad)
-    s = math.sin(rad)
-    m00 = c
-    m01 = c * shear + s
-    m10 = -s
-    m11 = c - s * shear
-
-    corners = (
-        (-px, -py),
-        (scaled_w - px, -py),
-        (scaled_w - px, scaled_h - py),
-        (-px, scaled_h - py),
+    alpha_warped_u8, scaled_w, scaled_h, shift_x, shift_y = _warp_glifo_alpha_u8(
+        alpha_u8,
+        escala_tok * scale_x_mult,
+        escala_tok * scale_y_mult,
+        float(baseline_offset_orig),
+        angle,
+        shear,
+        lut_u8,
+        alinhar_centro=alinhar_centro,
     )
-    txs = [m00 * dx + m01 * dy for dx, dy in corners]
-    tys = [m10 * dx + m11 * dy for dx, dy in corners]
-    min_tx, max_tx = min(txs), max(txs)
-    min_ty, max_ty = min(tys), max(tys)
+    if return_array:
+        return alpha_warped_u8, scaled_w, scaled_h, shift_x, shift_y
+    return Image.fromarray(alpha_warped_u8, mode="L"), scaled_w, scaled_h, shift_x, shift_y
 
-    span_x = max_tx - min_tx
-    span_y = max_ty - min_ty
-    out_w = max(1, int(math.ceil(span_x)) + 2)
-    out_h = max(1, int(math.ceil(span_y)) + 2)
-    shift_x = (out_w - span_x) / 2.0 - min_tx
-    shift_y = (out_h - span_y) / 2.0 - min_ty
 
-    # det(M) = c*(c - s*shear) + s*(c*shear + s) = c^2 + s^2 = 1.0
-    inv00 = m11
-    inv01 = -m01
-    inv10 = -m10
-    inv11 = m00
-    tx_inv = px - inv00 * shift_x - inv01 * shift_y
-    ty_inv = py - inv10 * shift_x - inv11 * shift_y
-
-    alpha_warped = alpha_scaled.transform(
-        (out_w, out_h),
-        Image.Transform.AFFINE,
-        (inv00, inv01, tx_inv, inv10, inv11, ty_inv),
-        resample=Image.Resampling.BICUBIC,
-        fillcolor=0,
-    )
-    return alpha_warped, scaled_w, scaled_h, shift_x, shift_y
+_aplicar_micro_variacao_glifo._supports_u8_array = True  # type: ignore[attr-defined]
 
 
 def parse_hex_color(cor_hex: str) -> tuple[int, int, int]:
@@ -280,7 +259,7 @@ def _assinatura_perfil_glifos(glifos_root: Path) -> Any:
     png_entries: list[tuple[str, int, int]] = []
     max_mtime_ns = 0
 
-    def _walk(cur_dir: Path, rel_prefix: str) -> None:
+    def _walk(cur_dir: str, rel_prefix: str) -> None:
         nonlocal max_mtime_ns
         try:
             with os.scandir(cur_dir) as it:
@@ -292,7 +271,7 @@ def _assinatura_perfil_glifos(glifos_root: Path) -> Any:
                             next_prefix = (
                                 f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
                             )
-                            _walk(Path(entry.path), next_prefix)
+                            _walk(entry.path, next_prefix)
                         elif (
                             entry.is_file(follow_symlinks=False)
                             and entry.name.lower().endswith(".png")
@@ -310,7 +289,7 @@ def _assinatura_perfil_glifos(glifos_root: Path) -> Any:
         except OSError:
             return
 
-    _walk(glifos_root, "")
+    _walk(str(glifos_root), "")
     png_entries.sort(key=lambda item: item[0])
     hasher = hashlib.blake2b(digest_size=16)
     for rel, mt_ns, sz in png_entries:
@@ -343,10 +322,16 @@ def _clonar_bundle_glifos(
             for ch, variacoes in meta["glifos"].items()
             if isinstance(variacoes, list)
         }
-    cache_copy: dict[str, list[tuple[dict[str, Any], Image.Image]]] = {
-        ch: [(dict(item), alpha.copy()) for item, alpha in lista]
-        for ch, lista in cache.items()
-    }
+    cache_copy: dict[str, list[tuple[dict[str, Any], Image.Image]]] = {}
+    for ch, lista in cache.items():
+        clonados: list[tuple[dict[str, Any], Image.Image]] = []
+        for item, alpha in lista:
+            alpha_copy = alpha.copy()
+            cached_u8 = getattr(alpha, "_handwrite_alpha_u8", None)
+            if cached_u8 is not None:
+                alpha_copy._handwrite_alpha_u8 = cached_u8  # type: ignore[attr-defined]
+            clonados.append((dict(item), alpha_copy))
+        cache_copy[ch] = clonados
     return meta_copy, cache_copy
 
 
@@ -405,6 +390,9 @@ def _carregar_glifos(
                 with Image.open(img_path) as im:
                     alpha = im.convert("RGBA").getchannel("A")
                     alpha.load()
+                alpha_u8 = np.array(alpha, dtype=np.uint8, copy=True)
+                alpha_u8.flags.writeable = False
+                alpha._handwrite_alpha_u8 = alpha_u8  # type: ignore[attr-defined]
             except (OSError, Image.DecompressionBombError) as exc:
                 logger.warning(
                     "Ignorando variacao PNG corrompida em %s: %s", img_path, exc
@@ -1810,7 +1798,12 @@ def _iter_renderizar_paginas_core_impl(
         else:
             styled_corpo = styled_bloco
 
-        tokens_p = _tokenizar_styled_chars(styled_corpo, bloco=eh_bloco, latex=latex)
+        use_latex_line = latex and (
+            eh_bloco or any(sc.char in _LATEX_FAST_TRIGGERS for sc in styled_corpo)
+        )
+        tokens_p = _tokenizar_styled_chars(
+            styled_corpo, bloco=eh_bloco, latex=use_latex_line
+        )
         for linha_quebrada in _quebrar_paragrafo_tokens(
             tokens_p,
             usable_w,
@@ -1875,7 +1868,60 @@ def _iter_renderizar_paginas_core_impl(
         _item_is_blank_space=_item_is_blank_space,
         _resolver_char_token=_resolver_char_token,
         _contem_elemento_alto=_contem_elemento_alto,
+        alpha_gain_lut_np=_ALPHA_GAIN_LUT_NP,
     )
+
+    def _compor_glifo_dispatch(
+        pagina: Any, glifo_op: Any, dest_x: int, dest_y: int
+    ) -> None:
+        if isinstance(pagina, _PageBuffer):
+            _compor_glifo_em_buffer(
+                pagina,
+                glifo_op,
+                dest_x,
+                dest_y,
+                blend_transparent=blend_transparent,
+            )
+            return
+        if isinstance(glifo_op, _GlyphAlphaOp):
+            rgba = Image.new("RGBA", (glifo_op.width, glifo_op.height), (*glifo_op.rgb, 255))
+            alpha_img = Image.fromarray(glifo_op.alpha, mode="L")
+            try:
+                rgba.putalpha(alpha_img)
+                _compor_glifo(pagina, rgba, dest_x, dest_y)
+            finally:
+                alpha_img.close()
+                rgba.close()
+            return
+        _compor_glifo(pagina, glifo_op, dest_x, dest_y)
+
+    def _compor_multiply_dispatch(
+        pagina: Any,
+        patch_rgb_u8: np.ndarray,
+        patch_alpha_u8: np.ndarray | int,
+        dest_x: int,
+        dest_y: int,
+        *,
+        modo_escaneado: bool = False,
+    ) -> None:
+        if isinstance(pagina, _PageBuffer):
+            _compor_multiply_em_buffer(
+                pagina,
+                patch_rgb_u8,
+                patch_alpha_u8,
+                dest_x,
+                dest_y,
+                modo_escaneado=modo_escaneado,
+            )
+            return
+        _compor_multiply_patch(
+            pagina,
+            patch_rgb_u8,
+            patch_alpha_u8,
+            dest_x,
+            dest_y,
+            modo_escaneado=modo_escaneado,
+        )
 
     compose_ctx = RenderPageContext(
         box_mode=box_mode,
@@ -1919,13 +1965,13 @@ def _iter_renderizar_paginas_core_impl(
         base_tracking=base_tracking,
         _preparar_linha_com_estilos_core=_preparar_linha_com_estilos_core,
         _preparar_item=_preparar_item,
-        _compor_glifo=_compor_glifo,
+        _compor_glifo=_compor_glifo_dispatch,
         _criar_pagina_a4=_criar_pagina_a4,
         _criar_patch_marca_texto=_criar_patch_marca_texto,
         _criar_patch_sublinhado=_criar_patch_sublinhado,
         _criar_patch_rasura=_criar_patch_rasura,
         _render_decorations_runs=_render_decorations_runs,
-        _compor_multiply_patch=_compor_multiply_patch,
+        _compor_multiply_patch=_compor_multiply_dispatch,
         _ink_bbox_alpha=_ink_bbox_alpha,
         _item_is_blank_space=_item_is_blank_space,
         _contem_latex_nivel3=_contem_latex_nivel3,
@@ -1935,9 +1981,14 @@ def _iter_renderizar_paginas_core_impl(
         _quebrar_paragrafo_tokens=_quebrar_paragrafo_tokens,
         text_align=_box_align if box_mode else "left",
         custom_page_margins=custom_page_margins,
+        use_numpy_page_buffer=True,
     )
-    def _finalizar_para_emissao(raw_page: Image.Image, page_idx: int) -> Image.Image:
+    def _finalizar_para_emissao(raw_page: Any, page_idx: int) -> Image.Image:
         if not (modo_escaneado and not box_mode):
+            if isinstance(raw_page, _PageBuffer):
+                img = raw_page.to_pil()
+                raw_page.close()
+                return img
             return raw_page
         scan_rng = (
             random.Random(_derivar_subseed(seed, "scan_page", page_idx))
@@ -1945,8 +1996,9 @@ def _iter_renderizar_paginas_core_impl(
             else rng
         )
         try:
+            ink_input = raw_page.rgba if isinstance(raw_page, _PageBuffer) else raw_page
             return _finalizar_pagina_escaneada(
-                raw_page,
+                ink_input,
                 pauta,
                 first_baseline_y,
                 line_height_px,

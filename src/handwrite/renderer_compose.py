@@ -28,9 +28,215 @@ from handwrite.markup import ImageBlock, parse_inline_spans
 
 
 LineMeta = list[
-    tuple[RenderItem, float, float, list[tuple[Image.Image, float, float]]]
+    tuple[RenderItem, float, float, list[tuple[Any, float, float]]]
 ]
 DecoExtent = tuple[float, float, float, float]
+
+_U16_255 = np.uint16(255)
+_U16_127 = np.uint16(127)
+_U32_255 = np.uint32(255)
+_U32_127 = np.uint32(127)
+_COLOR_U16_CACHE: dict[tuple[int, int, int], np.ndarray] = {}
+
+
+def _get_color_u16(rgb: tuple[int, int, int]) -> np.ndarray:
+    arr = _COLOR_U16_CACHE.get(rgb)
+    if arr is None:
+        if len(_COLOR_U16_CACHE) > 256:
+            _COLOR_U16_CACHE.clear()
+        arr = np.array(rgb, dtype=np.uint16)
+        arr.flags.writeable = False
+        _COLOR_U16_CACHE[rgb] = arr
+    return arr
+
+
+class _PageBuffer:
+    """Buffer RGBA uint8 contiguo para blitting direto sem copias PIL por glifo."""
+
+    __slots__ = ("rgba", "width", "height", "size", "mode")
+
+    def __init__(self, rgba: np.ndarray) -> None:
+        self.rgba = np.ascontiguousarray(rgba, dtype=np.uint8)
+        self.height = int(self.rgba.shape[0])
+        self.width = int(self.rgba.shape[1])
+        self.size = (self.width, self.height)
+        self.mode = "RGBA"
+
+    def to_pil(self) -> Image.Image:
+        return Image.fromarray(self.rgba, mode="RGBA")
+
+    def close(self) -> None:
+        self.rgba = np.empty((0, 0, 4), dtype=np.uint8)
+
+
+def _compor_glifo_em_buffer(
+    pagina: _PageBuffer,
+    glifo_op: Any,
+    dest_x: int,
+    dest_y: int,
+    *,
+    blend_transparent: bool = False,
+) -> None:
+    """Compoe glifo alfa uint8 ou patch PIL RGBA diretamente na ROI do buffer."""
+    pw, ph = pagina.width, pagina.height
+    is_alpha_op = hasattr(glifo_op, "alpha") and hasattr(glifo_op, "rgb")
+    if is_alpha_op:
+        gw, gh = int(glifo_op.width), int(glifo_op.height)
+    else:
+        gw, gh = glifo_op.size
+
+    x0 = max(0, int(dest_x))
+    y0 = max(0, int(dest_y))
+    x1 = min(pw, int(dest_x) + gw)
+    y1 = min(ph, int(dest_y) + gh)
+    if x0 >= x1 or y0 >= y1:
+        return
+
+    sx0 = x0 - int(dest_x)
+    sy0 = y0 - int(dest_y)
+    sx1 = sx0 + (x1 - x0)
+    sy1 = sy0 + (y1 - y0)
+
+    if is_alpha_op:
+        src_a = glifo_op.alpha[sy0:sy1, sx0:sx1]
+        src_rgb_tuple = glifo_op.rgb
+        src_roi = None
+        src_rgb = None
+    else:
+        pil_rgba = glifo_op if glifo_op.mode == "RGBA" else glifo_op.convert("RGBA")
+        owns_pil = pil_rgba is not glifo_op
+        try:
+            arr_full = np.asarray(pil_rgba, dtype=np.uint8)
+            src_roi = np.ascontiguousarray(arr_full[sy0:sy1, sx0:sx1])
+        finally:
+            if owns_pil:
+                pil_rgba.close()
+        src_rgb = src_roi[:, :, :3]
+        src_a = src_roi[:, :, 3]
+        src_rgb_tuple = None
+
+    dst_roi = pagina.rgba[y0:y1, x0:x1]
+
+    if not blend_transparent:
+        a16 = src_a[:, :, None].astype(np.uint16)
+        inv_a16 = _U16_255 - a16
+        dst_rgb16 = dst_roi[:, :, :3].astype(np.uint16)
+        if is_alpha_op:
+            assert src_rgb_tuple is not None
+            color_arr = _get_color_u16(src_rgb_tuple)
+            out = (color_arr * a16 + dst_rgb16 * inv_a16 + _U16_127) // _U16_255
+        else:
+            assert src_rgb is not None
+            out = (
+                src_rgb.astype(np.uint16) * a16
+                + dst_rgb16 * inv_a16
+                + _U16_127
+            ) // _U16_255
+        dst_roi[:, :, :3] = out.astype(np.uint8)
+        return
+
+    dst_a = dst_roi[:, :, 3]
+    if not np.any(dst_a):
+        mask = src_a > 0
+        if not np.any(mask):
+            return
+        if is_alpha_op:
+            assert src_rgb_tuple is not None
+            dst_roi[mask, 0] = src_rgb_tuple[0]
+            dst_roi[mask, 1] = src_rgb_tuple[1]
+            dst_roi[mask, 2] = src_rgb_tuple[2]
+            dst_roi[mask, 3] = src_a[mask]
+        else:
+            assert src_roi is not None
+            dst_roi[mask] = src_roi[mask]
+        return
+
+    a_s = src_a.astype(np.uint32)
+    a_d = dst_a.astype(np.uint32)
+    w_s = a_s * _U32_255
+    w_d = a_d * (_U32_255 - a_s)
+    out_a_255 = w_s + w_d
+    nz = out_a_255 > 0
+    if not np.any(nz):
+        return
+    out_a = ((out_a_255 + _U32_127) // _U32_255).astype(np.uint8)
+    denom = out_a_255[nz, None]
+    half = denom >> np.uint32(1)
+    if is_alpha_op:
+        assert src_rgb_tuple is not None
+        s_c = np.array(src_rgb_tuple, dtype=np.uint32)
+    else:
+        assert src_rgb is not None
+        s_c = src_rgb[nz].astype(np.uint32)
+    d_c = dst_roi[nz, :3].astype(np.uint32)
+    dst_roi[nz, :3] = (
+        (s_c * w_s[nz, None] + d_c * w_d[nz, None] + half) // denom
+    ).astype(np.uint8)
+    dst_roi[:, :, 3] = out_a
+
+
+def _compor_multiply_em_buffer(
+    pagina: _PageBuffer,
+    patch_rgb_u8: np.ndarray,
+    patch_alpha_u8: np.ndarray | int,
+    dest_x: int,
+    dest_y: int,
+    *,
+    modo_escaneado: bool = False,
+) -> None:
+    """Compoe patch RGB em modo multiply diretamente na ROI uint8/uint16 do buffer."""
+    pw, ph = pagina.width, pagina.height
+    gh, gw = int(patch_rgb_u8.shape[0]), int(patch_rgb_u8.shape[1])
+
+    x0 = max(0, int(dest_x))
+    y0 = max(0, int(dest_y))
+    x1 = min(pw, int(dest_x) + gw)
+    y1 = min(ph, int(dest_y) + gh)
+    if x0 >= x1 or y0 >= y1:
+        return
+
+    sx0 = x0 - int(dest_x)
+    sy0 = y0 - int(dest_y)
+    sx1 = sx0 + (x1 - x0)
+    sy1 = sy0 + (y1 - y0)
+
+    src_rgb16 = patch_rgb_u8[sy0:sy1, sx0:sx1, :3].astype(np.uint16)
+    if isinstance(patch_alpha_u8, np.ndarray):
+        a_slice = patch_alpha_u8[sy0:sy1, sx0:sx1]
+        src_a16 = (a_slice[:, :, None] if a_slice.ndim == 2 else a_slice).astype(
+            np.uint16
+        )
+    else:
+        src_a16 = np.uint16(max(0, min(255, int(round(float(patch_alpha_u8))))))
+
+    bg_roi = pagina.rgba[y0:y1, x0:x1]
+    abs_src = ((np.uint16(255) - src_rgb16) * src_a16 + np.uint16(127)) // np.uint16(255)
+
+    if modo_escaneado:
+        bg_rgb16 = bg_roi[:, :, :3].astype(np.uint16)
+        bg_a16 = bg_roi[:, :, 3:4].astype(np.uint16)
+        abs_bg = ((np.uint16(255) - bg_rgb16) * bg_a16 + np.uint16(127)) // np.uint16(255)
+        trans = (
+            (np.uint16(255) - abs_bg) * (np.uint16(255) - abs_src) + np.uint16(127)
+        ) // np.uint16(255)
+        abs_out = np.uint16(255) - trans
+        out_a = abs_out.max(axis=2, keepdims=True)
+        safe_a = np.where(out_a > 0, out_a, np.uint16(1))
+        out_rgb = np.where(
+            out_a > 0,
+            np.uint16(255)
+            - (abs_out * np.uint16(255) + (safe_a >> np.uint16(1))) // safe_a,
+            np.uint16(255),
+        )
+        bg_roi[:, :, :3] = out_rgb.astype(np.uint8)
+        bg_roi[:, :, 3] = out_a[:, :, 0].astype(np.uint8)
+    else:
+        trans = np.uint16(255) - abs_src
+        out_rgb = (
+            bg_roi[:, :, :3].astype(np.uint16) * trans + np.uint16(127)
+        ) // np.uint16(255)
+        bg_roi[:, :, :3] = out_rgb.astype(np.uint8)
+        bg_roi[:, :, 3] = 255
 
 
 @dataclass
@@ -92,6 +298,8 @@ class RenderPageContext:
     _quebrar_paragrafo_tokens: Callable[..., Any]
     text_align: str = "left"
     custom_page_margins: bool = False
+    use_numpy_page_buffer: bool = False
+    _page_template_rgba: np.ndarray | None = None
 
 
 def _desenhar_ops(
@@ -110,28 +318,70 @@ def _desenhar_ops(
         )
 
 
-def _nova_pagina(ctx: RenderPageContext) -> Image.Image:
-    if ctx.blend_transparent:
-        return Image.new("RGBA", (ctx.can_w, ctx.can_h), (0, 0, 0, 0))
-    if ctx.fundo_base_img is not None:
-        return ctx.fundo_base_img.convert("RGBA")
-    if ctx.custom_page_margins:
+def _nova_pagina(ctx: RenderPageContext) -> Any:
+    if not ctx.use_numpy_page_buffer:
+        if ctx.blend_transparent:
+            return Image.new("RGBA", (ctx.can_w, ctx.can_h), (0, 0, 0, 0))
+        if ctx.fundo_base_img is not None:
+            return ctx.fundo_base_img.convert("RGBA")
+        if ctx.custom_page_margins:
+            return ctx._criar_pagina_a4(
+                ctx.pauta,
+                ctx.first_baseline_y,
+                ctx.line_height_px,
+                ctx.can_w,
+                ctx.can_h,
+                margin_left_px=ctx.margin_left_x,
+                margin_bottom_px=ctx.margin_bottom_px,
+            )
         return ctx._criar_pagina_a4(
             ctx.pauta,
             ctx.first_baseline_y,
             ctx.line_height_px,
             ctx.can_w,
             ctx.can_h,
-            margin_left_px=ctx.margin_left_x,
-            margin_bottom_px=ctx.margin_bottom_px,
         )
-    return ctx._criar_pagina_a4(
-        ctx.pauta,
-        ctx.first_baseline_y,
-        ctx.line_height_px,
-        ctx.can_w,
-        ctx.can_h,
-    )
+
+    if ctx.blend_transparent:
+        return _PageBuffer(np.zeros((ctx.can_h, ctx.can_w, 4), dtype=np.uint8))
+
+    if ctx._page_template_rgba is None:
+        if ctx.fundo_base_img is not None:
+            rgba_pil = (
+                ctx.fundo_base_img
+                if ctx.fundo_base_img.mode == "RGBA"
+                else ctx.fundo_base_img.convert("RGBA")
+            )
+            owns_pil = rgba_pil is not ctx.fundo_base_img
+            try:
+                ctx._page_template_rgba = np.array(rgba_pil, dtype=np.uint8, copy=True)
+            finally:
+                if owns_pil:
+                    rgba_pil.close()
+        else:
+            if ctx.custom_page_margins:
+                base_pil = ctx._criar_pagina_a4(
+                    ctx.pauta,
+                    ctx.first_baseline_y,
+                    ctx.line_height_px,
+                    ctx.can_w,
+                    ctx.can_h,
+                    margin_left_px=ctx.margin_left_x,
+                    margin_bottom_px=ctx.margin_bottom_px,
+                )
+            else:
+                base_pil = ctx._criar_pagina_a4(
+                    ctx.pauta,
+                    ctx.first_baseline_y,
+                    ctx.line_height_px,
+                    ctx.can_w,
+                    ctx.can_h,
+                )
+            try:
+                ctx._page_template_rgba = np.array(base_pil, dtype=np.uint8, copy=True)
+            finally:
+                base_pil.close()
+    return _PageBuffer(ctx._page_template_rgba.copy())
 
 
 def _baseline_em_idx(ctx: RenderPageContext, idx_b: int) -> float:

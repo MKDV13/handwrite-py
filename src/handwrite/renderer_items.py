@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import random
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -22,6 +24,124 @@ from handwrite.latex import (
     SqrtToken,
     TallOpToken,
 )
+
+
+class _GlyphAlphaOp:
+    """Representa um glifo tingido apenas pelo canal alfa uint8 e cor RGB."""
+
+    __slots__ = ("alpha", "rgb", "width", "height")
+
+    def __init__(self, alpha: np.ndarray, rgb: tuple[int, int, int]) -> None:
+        self.alpha = alpha
+        self.rgb = rgb
+        self.height = int(alpha.shape[0])
+        self.width = int(alpha.shape[1])
+
+    def close(self) -> None:
+        pass
+
+
+def _obter_alpha_u8(alpha_src: Image.Image | np.ndarray) -> np.ndarray:
+    """Extrai canal alfa uint8 contiguo, reusando cache read-only quando disponivel."""
+    if isinstance(alpha_src, np.ndarray):
+        if (
+            alpha_src.dtype == np.uint8
+            and alpha_src.ndim == 2
+            and alpha_src.flags["C_CONTIGUOUS"]
+        ):
+            return alpha_src
+        return np.ascontiguousarray(alpha_src, dtype=np.uint8)
+    cached = getattr(alpha_src, "_handwrite_alpha_u8", None)
+    if (
+        isinstance(cached, np.ndarray)
+        and cached.dtype == np.uint8
+        and cached.ndim == 2
+        and cached.flags["C_CONTIGUOUS"]
+    ):
+        return cached
+    return np.ascontiguousarray(np.asarray(alpha_src, dtype=np.uint8))
+
+
+def _warp_glifo_alpha_u8(
+    alpha_orig_u8: np.ndarray,
+    scale_x: float,
+    scale_y: float,
+    baseline_offset_orig: float,
+    angle_deg: float,
+    shear: float = 0.0,
+    lut_u8: np.ndarray | None = None,
+    *,
+    alinhar_centro: bool = False,
+) -> tuple[np.ndarray, int, int, float, float]:
+    """Aplica escala, cisalhamento e rotacao em passada unica cv2.warpAffine.
+
+    Ponto de extensao da Fase 3 para plugar deformacao elastica 3x3 via cv2.remap.
+    """
+    src_h, src_w = int(alpha_orig_u8.shape[0]), int(alpha_orig_u8.shape[1])
+    scaled_w = max(1, int(round(src_w * scale_x)))
+    scaled_h = max(1, int(round(src_h * scale_y)))
+    eff_sx = scaled_w / float(max(1, src_w))
+    eff_sy = scaled_h / float(max(1, src_h))
+
+    px = scaled_w / 2.0
+    py = (scaled_h / 2.0) if alinhar_centro else (float(baseline_offset_orig) * eff_sy)
+
+    rad = math.radians(angle_deg)
+    c = math.cos(rad)
+    s = math.sin(rad)
+    m00 = c
+    m01 = c * shear + s
+    m10 = -s
+    m11 = c - s * shear
+
+    corners = (
+        (-px, -py),
+        (scaled_w - px, -py),
+        (scaled_w - px, scaled_h - py),
+        (-px, scaled_h - py),
+    )
+    txs = [m00 * dx + m01 * dy for dx, dy in corners]
+    tys = [m10 * dx + m11 * dy for dx, dy in corners]
+    min_tx, max_tx = min(txs), max(txs)
+    min_ty, max_ty = min(tys), max(tys)
+
+    span_x = max_tx - min_tx
+    span_y = max_ty - min_ty
+    out_w = max(1, int(math.ceil(span_x)) + 2)
+    out_h = max(1, int(math.ceil(span_y)) + 2)
+    shift_x = (out_w - span_x) / 2.0 - min_tx
+    shift_y = (out_h - span_y) / 2.0 - min_ty
+
+    a00 = m00 * eff_sx
+    a01 = m01 * eff_sy
+    a10 = m10 * eff_sx
+    a11 = m11 * eff_sy
+    tx = m00 * (0.5 * eff_sx - px) + m01 * (0.5 * eff_sy - py) + shift_x - 0.5
+    ty = m10 * (0.5 * eff_sx - px) + m11 * (0.5 * eff_sy - py) + shift_y - 0.5
+    m_fwd = np.array([[a00, a01, tx], [a10, a11, ty]], dtype=np.float32)
+
+    if min(eff_sx, eff_sy) < 0.5:
+        warped = cv2.warpAffine(
+            alpha_orig_u8,
+            m_fwd,
+            (out_w, out_h),
+            flags=cv2.INTER_AREA,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=0,
+        )
+        if lut_u8 is not None:
+            warped = lut_u8[warped]
+    else:
+        src_u8 = lut_u8[alpha_orig_u8] if lut_u8 is not None else alpha_orig_u8
+        warped = cv2.warpAffine(
+            src_u8,
+            m_fwd,
+            (out_w, out_h),
+            flags=cv2.INTER_CUBIC,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=0,
+        )
+    return warped, scaled_w, scaled_h, shift_x, shift_y
 
 
 @dataclass
@@ -68,6 +188,8 @@ class RenderItemContext:
     _item_is_blank_space: Callable[..., Any]
     _resolver_char_token: Callable[..., Any]
     _contem_elemento_alto: Callable[..., Any]
+    luts_pressao_np: dict[int, np.ndarray] = field(default_factory=dict)
+    alpha_gain_lut_np: np.ndarray | None = None
 
 
 def _lut_pressao(ctx: RenderItemContext, pressao: float) -> list[int]:
@@ -76,6 +198,22 @@ def _lut_pressao(ctx: RenderItemContext, pressao: float) -> list[int]:
         fator = chave / 100.0
         ctx.luts_pressao[chave] = [int(round(v * fator)) for v in ctx.ALPHA_GAIN_LUT]
     return ctx.luts_pressao[chave]
+
+
+def _lut_pressao_np(ctx: RenderItemContext, pressao: float) -> np.ndarray:
+    chave = int(round(max(0.70, min(1.0, pressao)) * 100.0))
+    arr = ctx.luts_pressao_np.get(chave)
+    if arr is None:
+        if chave == 100 and ctx.alpha_gain_lut_np is not None:
+            arr = ctx.alpha_gain_lut_np
+        else:
+            fator = chave / 100.0
+            arr = np.array(
+                [int(round(v * fator)) for v in ctx.ALPHA_GAIN_LUT], dtype=np.uint8
+            )
+            arr.flags.writeable = False
+        ctx.luts_pressao_np[chave] = arr
+    return arr
 
 
 def _escolher_glifo(
@@ -129,69 +267,81 @@ def _preparar_glifo(
 ) -> tuple[list[tuple[Image.Image, float, float]], float, float, float]:
     """Prepara imagem(ns) rotacionada(s) relativas a x=0 e y=ref_y=0."""
     item, alpha_orig = _escolher_glifo(ctx, ch_sel)
-    lut = _lut_pressao(ctx, pressao)
+    alpha_orig_u8 = _obter_alpha_u8(alpha_orig)
+    lut_np = _lut_pressao_np(ctx, pressao)
     fator_eff = (
         min(fator_variacao, ctx._FATOR_ATENUACAO_LATEX)
         if (alinhar_centro or ch_sel in ctx._CHARS_ESTRUTURAIS_LATEX)
         else fator_variacao
     )
     intensidade_glifo = ctx.micro_eff * max(0.0, fator_eff)
+    usar_centro = alinhar_centro and item.get("alinhamento") != "centro"
 
     if intensidade_glifo <= 0.0:
-        scaled_w = max(1, int(round(alpha_orig.width * escala_tok)))
-        scaled_h = max(1, int(round(alpha_orig.height * escala_tok)))
-        alpha_scaled = alpha_orig.resize(
-            (scaled_w, scaled_h), resample=Image.Resampling.LANCZOS
-        ).point(lut)
-
-        tintado = Image.new("RGBA", (scaled_w, scaled_h), (*ch_rgb, 255))
-        tintado.putalpha(alpha_scaled)
-
         angle = ctx.rng.uniform(-1.5, 1.5)
-        rotacionado = tintado.rotate(
-            angle, resample=Image.Resampling.BICUBIC, expand=True
+        alpha_warped_u8, scaled_w, scaled_h, shift_x, shift_y = _warp_glifo_alpha_u8(
+            alpha_orig_u8,
+            escala_tok,
+            escala_tok,
+            float(item["baseline_offset"]),
+            angle,
+            0.0,
+            lut_np,
+            alinhar_centro=usar_centro,
         )
-        rot_w, rot_h = rotacionado.size
+        rot_op: Any = _GlyphAlphaOp(alpha_warped_u8, ch_rgb)
+        rot_h = rot_op.height
         dy = (
             ctx.rng.uniform(-1.0, 1.0)
             if ctx.ritmo_humano
             else ctx.rng.uniform(-1.5, 1.5)
         )
-
-        rel_x = -(rot_w - scaled_w) / 2.0
-        if alinhar_centro and item.get("alinhamento") != "centro":
-            rel_y = -(rot_h / 2.0) + dy
-        else:
-            rot_bo = (
-                float(item["baseline_offset"]) * escala_tok + (rot_h - scaled_h) / 2.0
-            )
-            rel_y = -rot_bo + dy
+        rel_x = (scaled_w / 2.0) - shift_x
+        rel_y = -shift_y + dy
     else:
-        usar_centro = alinhar_centro and item.get("alinhamento") != "centro"
         base_angle = (
             ctx.rng.uniform(-0.8, 0.8) if alinhar_centro else ctx.rng.uniform(-1.5, 1.5)
         )
-        alpha_warped, scaled_w, scaled_h, shift_x, shift_y = (
-            ctx._aplicar_micro_variacao_glifo(
-                alpha_orig,
-                escala_tok,
-                float(item["baseline_offset"]),
-                pressao,
-                intensidade_glifo,
-                ctx.rng,
-                lambda pressao: _lut_pressao(ctx, pressao),
-                alinhar_centro=usar_centro,
-                base_angle=base_angle,
+        if getattr(ctx._aplicar_micro_variacao_glifo, "_supports_u8_array", False):
+            alpha_warped_u8, scaled_w, scaled_h, shift_x, shift_y = (
+                ctx._aplicar_micro_variacao_glifo(
+                    alpha_orig_u8,
+                    escala_tok,
+                    float(item["baseline_offset"]),
+                    pressao,
+                    intensidade_glifo,
+                    ctx.rng,
+                    lambda p: _lut_pressao_np(ctx, p),
+                    alinhar_centro=usar_centro,
+                    base_angle=base_angle,
+                    return_array=True,
+                )
             )
-        )
-        rotacionado = Image.new("RGBA", alpha_warped.size, (*ch_rgb, 255))
-        rotacionado.putalpha(alpha_warped)
-        rot_w, rot_h = rotacionado.size
+            rot_op = _GlyphAlphaOp(alpha_warped_u8, ch_rgb)
+            rot_h = rot_op.height
+        else:
+            alpha_warped, scaled_w, scaled_h, shift_x, shift_y = (
+                ctx._aplicar_micro_variacao_glifo(
+                    alpha_orig,
+                    escala_tok,
+                    float(item["baseline_offset"]),
+                    pressao,
+                    intensidade_glifo,
+                    ctx.rng,
+                    lambda p: _lut_pressao(ctx, p),
+                    alinhar_centro=usar_centro,
+                    base_angle=base_angle,
+                )
+            )
+            rotacionado = Image.new("RGBA", alpha_warped.size, (*ch_rgb, 255))
+            rotacionado.putalpha(alpha_warped)
+            rot_op = rotacionado
+            rot_h = rotacionado.height
         dy = ctx.rng.uniform(-1.0, 1.0)
         rel_x = (scaled_w / 2.0) - shift_x
         rel_y = -shift_y + dy
 
-    ops: list[tuple[Image.Image, float, float]] = [(rotacionado, rel_x, rel_y)]
+    ops: list[tuple[Any, float, float]] = [(rot_op, rel_x, rel_y)]
     min_y = rel_y
     max_y = rel_y + rot_h
 
@@ -204,23 +354,22 @@ def _preparar_glifo(
         else:
             _arrow_item, arrow_alpha_orig = _escolher_glifo(ctx, arrow_ch)
             arrow_escala = escala_tok * (0.75 if arrow_ch == "\u20d7" else 0.50)
-            arrow_w = max(1, int(round(arrow_alpha_orig.width * arrow_escala)))
-            arrow_h = max(1, int(round(arrow_alpha_orig.height * arrow_escala)))
-            arrow_alpha = arrow_alpha_orig.resize(
-                (arrow_w, arrow_h), resample=Image.Resampling.LANCZOS
-            ).point(lut)
-            arrow_tint = Image.new("RGBA", (arrow_w, arrow_h), (*ch_rgb, 255))
-            arrow_tint.putalpha(arrow_alpha)
-            arrow_rot = arrow_tint.rotate(
+            arrow_warped_u8, _, _, _, _ = _warp_glifo_alpha_u8(
+                _obter_alpha_u8(arrow_alpha_orig),
+                arrow_escala,
+                arrow_escala,
+                0.0,
                 ctx.rng.uniform(-1.2, 1.2),
-                resample=Image.Resampling.BICUBIC,
-                expand=True,
+                0.0,
+                lut_np,
+                alinhar_centro=True,
             )
-            ar_w, ar_h = arrow_rot.size
+            arrow_op = _GlyphAlphaOp(arrow_warped_u8, ch_rgb)
+            ar_w, ar_h = arrow_op.width, arrow_op.height
             arrow_rel_x = (scaled_w / 2.0) - ar_w / 2.0
             gap_y = max(2.0, ctx.cell_height_px * 0.03 * escala_tok)
             arrow_rel_y = rel_y - ar_h - gap_y
-            ops.append((arrow_rot, arrow_rel_x, arrow_rel_y))
+            ops.append((arrow_op, arrow_rel_x, arrow_rel_y))
             min_y = min(min_y, arrow_rel_y)
 
     dx_tracking = (
@@ -283,21 +432,19 @@ def _preparar_sqrt(
 
     if "√" in ctx.cache:
         item_rad, alpha_rad_orig = _escolher_glifo(ctx, "√")
-        arr_orig = np.asarray(alpha_rad_orig)
+        arr_orig = _obter_alpha_u8(alpha_rad_orig)
         mask_orig = arr_orig > 20
         if np.any(mask_orig):
             ys_ink = np.nonzero(mask_orig)[0]
             orig_ink_h = max(1, int(ys_ink.max() - ys_ink.min() + 1))
         else:
-            orig_ink_h = max(1, alpha_rad_orig.height)
+            orig_ink_h = max(1, int(arr_orig.shape[0]))
 
         needed_h = max(orig_ink_h * escala_eff, target_bottom_y - target_vinculum_y)
         scale_y = needed_h / float(orig_ink_h)
         stretch_ratio = max(1.0, scale_y / escala_eff)
         scale_x = escala_eff * min(1.35, stretch_ratio**0.32)
 
-        rad_w = max(1, int(round(alpha_rad_orig.width * scale_x)))
-        rad_h = max(1, int(round(alpha_rad_orig.height * scale_y)))
         pressao_rad = pressao_atual
         rad_angle = ctx.rng.uniform(-0.8, 0.8)
         if ctx.micro_eff > 0.0:
@@ -318,18 +465,25 @@ def _preparar_sqrt(
                 ctx.rng.uniform(-ctx._MICRO_ROT_MAX_DEG, ctx._MICRO_ROT_MAX_DEG)
                 * intensidade_rad
             )
-        alpha_rad = alpha_rad_orig.resize(
-            (rad_w, rad_h), resample=Image.Resampling.LANCZOS
-        ).point(_lut_pressao(ctx, pressao_rad))
-        rad_tint = Image.new("RGBA", (rad_w, rad_h), (*tok.rgb, 255))
-        rad_tint.putalpha(alpha_rad)
-        rad_rot = rad_tint.rotate(
-            rad_angle, resample=Image.Resampling.BICUBIC, expand=True
+        alpha_rad_u8, rad_w, rad_h, _, _ = _warp_glifo_alpha_u8(
+            arr_orig,
+            scale_x,
+            scale_y,
+            float(item_rad["baseline_offset"]),
+            rad_angle,
+            0.0,
+            _lut_pressao_np(ctx, pressao_rad),
+            alinhar_centro=False,
         )
+        rad_rot: Any = _GlyphAlphaOp(alpha_rad_u8, tok.rgb)
 
-        tip_x, tip_y, rad_ink_right, _, _ = ctx._detectar_ponta_superior_direita(
-            rad_rot.getchannel("A"), espessura_vinc
-        )
+        alpha_rad_pil = Image.fromarray(alpha_rad_u8, mode="L")
+        try:
+            tip_x, tip_y, rad_ink_right, _, _ = ctx._detectar_ponta_superior_direita(
+                alpha_rad_pil, espessura_vinc
+            )
+        finally:
+            alpha_rad_pil.close()
         if stretch_ratio <= 1.01:
             rot_bo = (
                 float(item_rad["baseline_offset"]) * scale_y

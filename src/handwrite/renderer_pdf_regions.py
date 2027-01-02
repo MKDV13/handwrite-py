@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import cv2
 import reportlab.rl_config as _rl_config
 from pypdf import PdfReader, PdfWriter, Transformation
 from pypdf.generic import RectangleObject
@@ -52,7 +53,7 @@ def _compor_regiao_rgba_em_pagina(
     modo_escaneado: bool = False,
     source_over: bool = False,
 ) -> None:
-    """Compoe camada RGBA de regiao em destino com clip seguro e alpha-over opcional."""
+    """Compoe camada RGBA de regiao em destino com clip, bbox util e uint16."""
     dw, dh = destino.size
     rw, rh = regiao_rgba.size
     if rw <= 0 or rh <= 0:
@@ -69,41 +70,135 @@ def _compor_regiao_rgba_em_pagina(
     src_x1 = src_x0 + (dst_x1 - dst_x0)
     src_y1 = src_y0 + (dst_y1 - dst_y0)
 
-    src_crop = regiao_rgba.crop((src_x0, src_y0, src_x1, src_y1))
-    src_arr = np.asarray(src_crop.convert("RGBA"), dtype=np.float32) / 255.0
-    if src_crop is not regiao_rgba:
-        src_crop.close()
-    src_rgb = src_arr[:, :, :3]
-    src_a = src_arr[:, :, 3:4]
+    src_pil = regiao_rgba if regiao_rgba.mode == "RGBA" else regiao_rgba.convert("RGBA")
+    owns_src_pil = src_pil is not regiao_rgba
+    try:
+        src_full = np.asarray(src_pil, dtype=np.uint8)
+        src_roi = src_full[src_y0:src_y1, src_x0:src_x1]
+        alpha_roi = src_roi[:, :, 3]
+        row_any = np.any(alpha_roi, axis=1)
+        if not np.any(row_any):
+            return
+        rows_nz = np.flatnonzero(row_any)
+        ry0 = int(rows_nz[0])
+        ry1 = int(rows_nz[-1]) + 1
+        col_any = np.any(alpha_roi[ry0:ry1], axis=0)
+        cols_nz = np.flatnonzero(col_any)
+        rx0 = int(cols_nz[0])
+        rx1 = int(cols_nz[-1]) + 1
+
+        src_tight = np.ascontiguousarray(src_roi[ry0:ry1, rx0:rx1])
+    finally:
+        if owns_src_pil:
+            src_pil.close()
+
+    dst_x0 += rx0
+    dst_y0 += ry0
+    dst_x1 = dst_x0 + (rx1 - rx0)
+    dst_y1 = dst_y0 + (ry1 - ry0)
+
+    roi_h, roi_w = int(src_tight.shape[0]), int(src_tight.shape[1])
+    use_cv_u8 = roi_h < 32767 and roi_w < 32767
 
     bg_crop = destino.crop((dst_x0, dst_y0, dst_x1, dst_y1))
-    if source_over:
-        bg_rgb = np.asarray(bg_crop.convert("RGB"), dtype=np.float32) / 255.0
-        out_rgb = src_rgb * src_a + bg_rgb * (1.0 - src_a)
-        out_u8 = np.clip(np.rint(out_rgb * 255.0), 0, 255).astype(np.uint8)
-        destino.paste(Image.fromarray(out_u8, mode="RGB"), (dst_x0, dst_y0))
-    elif modo_escaneado:
-        bg_arr = np.asarray(bg_crop.convert("RGBA"), dtype=np.float32) / 255.0
-        bg_rgb = bg_arr[:, :, :3]
-        bg_a = bg_arr[:, :, 3:4]
-        abs_bg = bg_a * (1.0 - bg_rgb)
-        abs_src = src_a * (1.0 - src_rgb)
-        transmittance = (1.0 - abs_bg) * (1.0 - abs_src)
-        abs_out = np.clip(1.0 - transmittance, 0.0, 1.0)
-        out_a = abs_out.max(axis=2, keepdims=True)
-        safe_a = np.where(out_a > 1e-6, out_a, 1.0)
-        out_rgb = np.where(out_a > 1e-6, 1.0 - (abs_out / safe_a), 1.0)
-        out_rgba = np.concatenate(
-            [np.clip(out_rgb, 0.0, 1.0), np.clip(out_a, 0.0, 1.0)], axis=2
-        )
-        out_u8 = np.clip(np.rint(out_rgba * 255.0), 0, 255).astype(np.uint8)
-        destino.paste(Image.fromarray(out_u8, mode="RGBA"), (dst_x0, dst_y0))
-    else:
-        bg_rgb = np.asarray(bg_crop.convert("RGB"), dtype=np.float32) / 255.0
-        out_rgb = bg_rgb * (1.0 - src_a * (1.0 - src_rgb))
-        out_u8 = np.clip(np.rint(out_rgb * 255.0), 0, 255).astype(np.uint8)
-        destino.paste(Image.fromarray(out_u8, mode="RGB"), (dst_x0, dst_y0))
-    bg_crop.close()
+    try:
+        if source_over:
+            bg_pil = bg_crop if bg_crop.mode == "RGB" else bg_crop.convert("RGB")
+            owns_bg = bg_pil is not bg_crop
+            try:
+                bg_u8 = np.asarray(bg_pil, dtype=np.uint8)
+                if use_cv_u8:
+                    a3 = cv2.cvtColor(src_tight[:, :, 3], cv2.COLOR_GRAY2RGB)
+                    inv_a3 = cv2.bitwise_not(a3)
+                    fg = cv2.multiply(src_tight[:, :, :3], a3, scale=1.0 / 255.0)
+                    bg = cv2.multiply(bg_u8, inv_a3, scale=1.0 / 255.0)
+                    out_rgb_u8 = cv2.add(fg, bg)
+                else:
+                    src_rgb16 = src_tight[:, :, :3].astype(np.uint16)
+                    src_a16 = src_tight[:, :, 3:4].astype(np.uint16)
+                    bg_rgb16 = bg_u8.astype(np.uint16)
+                    out_rgb_u8 = (
+                        (
+                            src_rgb16 * src_a16
+                            + bg_rgb16 * (np.uint16(255) - src_a16)
+                            + np.uint16(127)
+                        )
+                        // np.uint16(255)
+                    ).astype(np.uint8)
+            finally:
+                if owns_bg:
+                    bg_pil.close()
+            out_img = Image.fromarray(out_rgb_u8, mode="RGB")
+            try:
+                destino.paste(out_img, (dst_x0, dst_y0))
+            finally:
+                out_img.close()
+        elif modo_escaneado:
+            src_rgb16 = src_tight[:, :, :3].astype(np.uint16)
+            src_a16 = src_tight[:, :, 3:4].astype(np.uint16)
+            bg_pil = bg_crop if bg_crop.mode == "RGBA" else bg_crop.convert("RGBA")
+            owns_bg = bg_pil is not bg_crop
+            try:
+                bg_u8 = np.asarray(bg_pil, dtype=np.uint8)
+                bg_rgb16 = bg_u8[:, :, :3].astype(np.uint16)
+                bg_a16 = bg_u8[:, :, 3:4].astype(np.uint16)
+            finally:
+                if owns_bg:
+                    bg_pil.close()
+            abs_bg = ((np.uint16(255) - bg_rgb16) * bg_a16 + np.uint16(127)) // np.uint16(255)
+            abs_src = ((np.uint16(255) - src_rgb16) * src_a16 + np.uint16(127)) // np.uint16(255)
+            trans = (
+                (np.uint16(255) - abs_bg) * (np.uint16(255) - abs_src) + np.uint16(127)
+            ) // np.uint16(255)
+            abs_out = np.uint16(255) - trans
+            out_a = abs_out.max(axis=2, keepdims=True)
+            safe_a = np.where(out_a > 0, out_a, np.uint16(1))
+            out_rgb = np.where(
+                out_a > 0,
+                np.uint16(255)
+                - (abs_out * np.uint16(255) + (safe_a >> np.uint16(1))) // safe_a,
+                np.uint16(255),
+            )
+            out_u8 = np.empty((dst_y1 - dst_y0, dst_x1 - dst_x0, 4), dtype=np.uint8)
+            out_u8[:, :, :3] = out_rgb.astype(np.uint8)
+            out_u8[:, :, 3] = out_a[:, :, 0].astype(np.uint8)
+            out_img = Image.fromarray(out_u8, mode="RGBA")
+            try:
+                destino.paste(out_img, (dst_x0, dst_y0))
+            finally:
+                out_img.close()
+        else:
+            bg_pil = bg_crop if bg_crop.mode == "RGB" else bg_crop.convert("RGB")
+            owns_bg = bg_pil is not bg_crop
+            try:
+                bg_u8 = np.asarray(bg_pil, dtype=np.uint8)
+                if use_cv_u8:
+                    inv_src = cv2.bitwise_not(src_tight[:, :, :3])
+                    a3 = cv2.cvtColor(src_tight[:, :, 3], cv2.COLOR_GRAY2RGB)
+                    abs_src = cv2.multiply(inv_src, a3, scale=1.0 / 255.0)
+                    trans = cv2.bitwise_not(abs_src)
+                    out_rgb_u8 = cv2.multiply(bg_u8, trans, scale=1.0 / 255.0)
+                else:
+                    src_rgb16 = src_tight[:, :, :3].astype(np.uint16)
+                    src_a16 = src_tight[:, :, 3:4].astype(np.uint16)
+                    bg_rgb16 = bg_u8.astype(np.uint16)
+                    abs_src = (
+                        (np.uint16(255) - src_rgb16) * src_a16 + np.uint16(127)
+                    ) // np.uint16(255)
+                    trans = np.uint16(255) - abs_src
+                    out_rgb_u8 = (
+                        (bg_rgb16 * trans + np.uint16(127)) // np.uint16(255)
+                    ).astype(np.uint8)
+            finally:
+                if owns_bg:
+                    bg_pil.close()
+            out_img = Image.fromarray(out_rgb_u8, mode="RGB")
+            try:
+                destino.paste(out_img, (dst_x0, dst_y0))
+            finally:
+                out_img.close()
+    finally:
+        bg_crop.close()
 
 
 def _aplicar_valign_regiao(
@@ -1208,9 +1303,25 @@ def renderizar_lista_pdf_regioes(
                                 box_h_300,
                             )
                             if region_rgba.size != (box_w, box_h):
-                                resized_rgba = region_rgba.resize(
-                                    (box_w, box_h), resample=Image.Resampling.LANCZOS
-                                )
+                                if (
+                                    region_rgba.width < 32767
+                                    and region_rgba.height < 32767
+                                    and box_w < 32767
+                                    and box_h < 32767
+                                ):
+                                    resized_u8 = cv2.resize(
+                                        np.asarray(region_rgba, dtype=np.uint8),
+                                        (box_w, box_h),
+                                        interpolation=cv2.INTER_CUBIC,
+                                    )
+                                    resized_rgba = Image.fromarray(
+                                        resized_u8, mode="RGBA"
+                                    )
+                                else:
+                                    resized_rgba = region_rgba.resize(
+                                        (box_w, box_h),
+                                        resample=Image.Resampling.LANCZOS,
+                                    )
                             else:
                                 resized_rgba = region_rgba
 
@@ -1354,7 +1465,7 @@ def renderizar_lista_pdf_regioes(
                             if seed is not None
                             else None
                         )
-                        scanned_rgba = _finalizar_pagina_escaneada(
+                        scanned_img = _finalizar_pagina_escaneada(
                             camada_tinta_page,
                             False,
                             0.0,
@@ -1365,10 +1476,13 @@ def renderizar_lista_pdf_regioes(
                             fundo_base=page_rgb,
                             dpi=dpi,
                         )
-                        try:
-                            final_page_img = scanned_rgba.convert("RGB")
-                        finally:
-                            scanned_rgba.close()
+                        if scanned_img.mode == "RGB":
+                            final_page_img = scanned_img
+                        else:
+                            try:
+                                final_page_img = scanned_img.convert("RGB")
+                            finally:
+                                scanned_img.close()
                         camada_tinta_page.close()
                         camada_tinta_page = None
                         page_rgb.close()

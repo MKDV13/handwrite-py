@@ -6,7 +6,7 @@
 
 Настольное приложение, которое превращает набранный текст и математические формулы LaTeX в реалистичные рукописные страницы на основе вашего собственного почерка, собранного с печатных бланков формата A4.
 
-[![Версия](https://img.shields.io/badge/версия-v1.5.3-2563EB?style=flat-square)](https://mkdv.itch.io/handwritepy)
+[![Версия](https://img.shields.io/badge/версия-v2.0.0-2563EB?style=flat-square)](https://mkdv.itch.io/handwritepy)
 [![Лицензия](https://img.shields.io/badge/лицензия-Source--Available-6F42C1?style=flat-square)](../LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-pywebview-0F766E?style=flat-square)
@@ -52,7 +52,7 @@
 
 | Файл / Модуль | Назначение | Интерфейс / Точка входа |
 | --- | --- | --- |
-| [main.py](../main.py) | Основное настольное приложение (`v1.5.3`) на `pywebview` с 4 вкладками: **Писать**, **Мой почерк**, **Бланки и скан** и **Настройки** | GUI (`python main.py`) |
+| [main.py](../main.py) | Основное настольное приложение (`v2.0.0`) на `pywebview` с 4 вкладками: **Писать**, **Мой почерк**, **Бланки и скан** и **Настройки** | GUI (`python main.py`) |
 | [src/handwrite/bridge.py](../src/handwrite/bridge.py) | Мост `HandwriteBridge` (`js_api` для `pywebview`): предпросмотр, непрерывный экспорт PDF/буклета/PNG/CBZ или по регионам, настройки страниц, цифровой захват глифов, drag-and-drop, разделитель, ярлык Windows и проверка обновлений | Внутренний API |
 | [src/handwrite/updater.py](../src/handwrite/updater.py) | Сборки магазина проверяют новые версии и направляют на официальную страницу itch.io или в приложение itch | Внутренний API |
 | [src/handwrite/sheets.py](../src/handwrite/sheets.py) · [gerar_folha.py](../gerar_folha.py) | Генерация бланков A4 в PDF с реперными маркерами, верхней полосой OMR и резервным `layout*.json` | CLI и API |
@@ -218,7 +218,7 @@ handwrite-py/
 │   ├── gerar_demo_profile.py        # Генератор синтетического профиля Demo
 │   └── bump_version.py              # Проверка и обновление версионных привязок
 ├── src/handwrite/
-│   ├── __init__.py                  # Версия (1.5.3) и публичный экспорт
+│   ├── __init__.py                  # Версия (2.0.0) и публичный экспорт
 │   ├── artbook.py                   # Буклет 2-up (LTR/RTL) и недеструктивные настройки страниц
 │   ├── bridge.py                    # HandwriteBridge (js_api, DnD, split, updater)
 │   ├── bridge_drops.py              # Drag-and-drop моста
@@ -393,6 +393,6 @@ CI выполняет `ruff check`, `python scripts/bump_version.py --check`, `p
 
 ## Авторы и лицензия
 
-Разработка и поддержка: [MKDV13](https://github.com/MKDV13) — официальный репозиторий [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v1.5.3`).
+Разработка и поддержка: [MKDV13](https://github.com/MKDV13) — официальный репозиторий [MKDV13/handwrite-py](https://github.com/MKDV13/handwrite-py) (`v2.0.0`).
 
 Распространяется по [EULA Source-Available](../LICENSE). Версии до `v1.5.0` включительно остаются под MIT согласно [LICENSE-MIT-1.5.0.txt](../LICENSE-MIT-1.5.0.txt).

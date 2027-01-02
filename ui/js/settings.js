@@ -18,7 +18,7 @@ export function uiLangToContentLang(uiLang) {
 
 export function formatVersion(raw) {
   const cleaned = String(raw ?? "").trim();
-  if (!cleaned) return "v1.5.3";
+  if (!cleaned) return "v2.0.0";
   return /^v/i.test(cleaned) ? `v${cleaned.slice(1)}` : `v${cleaned}`;
 }
 

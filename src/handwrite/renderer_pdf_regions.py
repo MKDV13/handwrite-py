@@ -1391,6 +1391,110 @@ def renderizar_lista_pdf_regioes(
     }
 
 
+def _truncar_escala_2casas(
+    value: float,
+    lo_bound: float,
+    hi_bound: float,
+) -> float:
+    """Trunca escala para baixo em 2 casas decimais dentro de [lo_bound, hi_bound]."""
+    truncated = math.floor(float(value) * 100.0 + 1e-12) / 100.0
+    return max(lo_bound, min(hi_bound, truncated))
+
+
+def _calcular_escala_auto_ajuste_com_glifos(
+    reg: dict[str, Any],
+    box_w_300: int,
+    box_h_300: int,
+    dir_glifos: str | Path,
+    preloaded: Any,
+    *,
+    cor_hex: str = "#141414",
+    espacamento: float = 0.85,
+    ritmo_humano: bool = False,
+    micro_variacao: float = 0.5,
+    usar_latex: bool = True,
+    centralizar_equacoes: bool = True,
+    seed: int | None = None,
+    figuras: dict[str, Any] | list[dict[str, Any]] | None = None,
+    pasta_imagens: str | Path | None = None,
+    min_scale: float = 0.15,
+    max_scale: float = 2.0,
+) -> tuple[float, bool]:
+    """Executa busca binaria de escala reutilizando cache de glifos ja carregado."""
+    texto = str(reg.get("text") or "")
+    bw = max(1, int(box_w_300))
+    bh = max(1, int(box_h_300))
+    if not texto.strip():
+        return (round(float(reg.get("escala") or 0.68), 2), True)
+
+    lo_bound = max(0.15, float(min_scale))
+    hi_bound = max(lo_bound, min(2.5, float(max_scale)))
+    reg_cor = str(reg.get("cor_hex") or cor_hex)
+    reg_pauta_mm = reg.get("espacamento_linha_mm")
+    reg_align = str(reg.get("align") or "left")
+    reg_bg_shape = str(reg.get("bg_shape") or "rect")
+    reg_padding_pct = float(reg.get("padding_pct") or 0.0)
+    reg_outline_px = int(reg.get("outline_px") or 0)
+    micro_norm = _normalizar_micro_variacao(micro_variacao)
+
+    def _cabe(cand_scale: float) -> bool:
+        box_meta: dict[str, Any] = {}
+        pages, _ = _renderizar_paginas_core(
+            texto=texto,
+            glifos_dir=dir_glifos,
+            pauta=False,
+            cor=reg_cor,
+            escala=cand_scale,
+            espacamento=espacamento,
+            seed=seed,
+            latex=usar_latex,
+            ritmo_humano=ritmo_humano,
+            modo_escaneado=False,
+            centralizar_equacoes=centralizar_equacoes,
+            pauta_mm=reg_pauta_mm,
+            micro_variacao=micro_norm,
+            figuras=figuras,
+            pasta_imagens=pasta_imagens,
+            _box_size=(bw, bh),
+            _box_baselines=None,
+            _box_align=reg_align,
+            _box_shape=reg_bg_shape,
+            _box_padding_pct=reg_padding_pct,
+            _box_extra_pad_px=reg_outline_px,
+            _preloaded_glyphs=preloaded,
+            _transparent_canvas=True,
+            _box_meta_out=box_meta,
+        )
+        for pg in pages:
+            with contextlib.suppress(Exception):
+                pg.close()
+        return not bool(box_meta.get("overflow", False))
+
+    if not _cabe(lo_bound):
+        return (_truncar_escala_2casas(lo_bound, lo_bound, hi_bound), False)
+    if _cabe(hi_bound):
+        final_hi = _truncar_escala_2casas(hi_bound, lo_bound, hi_bound)
+        while final_hi > lo_bound and not _cabe(final_hi):
+            final_hi = max(lo_bound, round(final_hi - 0.01, 2))
+        return (final_hi, True)
+
+    lo = lo_bound
+    hi = hi_bound
+    best = lo_bound
+    for _ in range(10):
+        mid = (lo + hi) / 2.0
+        if _cabe(mid):
+            best = mid
+            lo = mid
+        else:
+            hi = mid
+
+    final_scale = _truncar_escala_2casas(best, lo_bound, hi_bound)
+    while final_scale > lo_bound and not _cabe(final_scale):
+        final_scale = max(lo_bound, round(final_scale - 0.01, 2))
+    return (final_scale, True)
+
+
 def calcular_escala_auto_ajuste(
     reg: dict[str, Any],
     box_w_300: int,
@@ -1411,72 +1515,102 @@ def calcular_escala_auto_ajuste(
 ) -> tuple[float, bool]:
     """Encontra via busca binaria a maior escala em [min_scale, max_scale] sem overflow."""
     texto = str(reg.get("text") or "")
-    bw = max(1, int(box_w_300))
-    bh = max(1, int(box_h_300))
     if not texto.strip():
         return (round(float(reg.get("escala") or 0.68), 2), True)
 
-    lo = max(0.15, float(min_scale))
-    hi = max(lo, min(2.5, float(max_scale)))
-    reg_cor = str(reg.get("cor_hex") or cor_hex)
-    reg_pauta_mm = reg.get("espacamento_linha_mm")
-    reg_align = str(reg.get("align") or "left")
-    reg_bg_shape = str(reg.get("bg_shape") or "rect")
-    reg_padding_pct = float(reg.get("padding_pct") or 0.0)
-    reg_outline_px = int(reg.get("outline_px") or 0)
-    micro_norm = _normalizar_micro_variacao(micro_variacao)
+    preloaded = _carregar_glifos(Path(dir_glifos))
+    try:
+        return _calcular_escala_auto_ajuste_com_glifos(
+            reg,
+            box_w_300,
+            box_h_300,
+            dir_glifos,
+            preloaded,
+            cor_hex=cor_hex,
+            espacamento=espacamento,
+            ritmo_humano=ritmo_humano,
+            micro_variacao=micro_variacao,
+            usar_latex=usar_latex,
+            centralizar_equacoes=centralizar_equacoes,
+            seed=seed,
+            figuras=figuras,
+            pasta_imagens=pasta_imagens,
+            min_scale=min_scale,
+            max_scale=max_scale,
+        )
+    finally:
+        _fechar_cache_glifos(preloaded[1])
+
+
+def calcular_escalas_auto_ajuste_lote(
+    regioes: list[dict[str, Any]],
+    page_sizes_300: dict[int, tuple[int, int]] | list[tuple[int, int]],
+    dir_glifos: str | Path,
+    *,
+    cor_hex: str = "#141414",
+    espacamento: float = 0.85,
+    ritmo_humano: bool = False,
+    micro_variacao: float = 0.5,
+    usar_latex: bool = True,
+    centralizar_equacoes: bool = True,
+    seed: int | None = None,
+    figuras: dict[str, Any] | list[dict[str, Any]] | None = None,
+    pasta_imagens: str | Path | None = None,
+    min_scale: float = 0.15,
+    max_scale: float = 2.0,
+) -> tuple[dict[str, float], list[str]]:
+    """Executa auto-fit de escala em lote reaproveitando um unico carregamento de glifos."""
+    scales: dict[str, float] = {}
+    overflow_ids: list[str] = []
+    ativas = [reg for reg in regioes if str(reg.get("text") or "").strip()]
+    if not ativas:
+        return scales, overflow_ids
 
     preloaded = _carregar_glifos(Path(dir_glifos))
     try:
-        def _cabe(cand_scale: float) -> bool:
-            box_meta: dict[str, Any] = {}
-            pages, _ = _renderizar_paginas_core(
-                texto=texto,
-                glifos_dir=dir_glifos,
-                pauta=False,
-                cor=reg_cor,
-                escala=cand_scale,
+        for reg in ativas:
+            reg_id = str(reg["id"])
+            p_idx = int(reg.get("page", 0))
+            if isinstance(page_sizes_300, dict):
+                if p_idx not in page_sizes_300:
+                    raise IndexError(
+                        f"Dimensoes 300 DPI ausentes para a pagina {p_idx} (regiao {reg_id!r})."
+                    )
+                page_w_300, page_h_300 = page_sizes_300[p_idx]
+            else:
+                if p_idx < 0 or p_idx >= len(page_sizes_300):
+                    raise IndexError(
+                        f"Pagina {p_idx} fora do intervalo (regiao {reg_id!r})."
+                    )
+                page_w_300, page_h_300 = page_sizes_300[p_idx]
+
+            box_w_300 = max(1, int(round(float(reg["w"]) * float(page_w_300))))
+            box_h_300 = max(1, int(round(float(reg["h"]) * float(page_h_300))))
+            best_scale, fits = _calcular_escala_auto_ajuste_com_glifos(
+                reg,
+                box_w_300,
+                box_h_300,
+                dir_glifos,
+                preloaded,
+                cor_hex=cor_hex,
                 espacamento=espacamento,
-                seed=seed,
-                latex=usar_latex,
                 ritmo_humano=ritmo_humano,
-                modo_escaneado=False,
+                micro_variacao=micro_variacao,
+                usar_latex=usar_latex,
                 centralizar_equacoes=centralizar_equacoes,
-                pauta_mm=reg_pauta_mm,
-                micro_variacao=micro_norm,
+                seed=seed,
                 figuras=figuras,
                 pasta_imagens=pasta_imagens,
-                _box_size=(bw, bh),
-                _box_baselines=None,
-                _box_align=reg_align,
-                _box_shape=reg_bg_shape,
-                _box_padding_pct=reg_padding_pct,
-                _box_extra_pad_px=reg_outline_px,
-                _preloaded_glyphs=preloaded,
-                _transparent_canvas=True,
-                _box_meta_out=box_meta,
+                min_scale=min_scale,
+                max_scale=max_scale,
             )
-            for pg in pages:
-                with contextlib.suppress(Exception):
-                    pg.close()
-            return not bool(box_meta.get("overflow", False))
-
-        if not _cabe(lo):
-            return (round(lo, 2), False)
-        if _cabe(hi):
-            return (round(hi, 2), True)
-
-        best = lo
-        for _ in range(10):
-            mid = (lo + hi) / 2.0
-            if _cabe(mid):
-                best = mid
-                lo = mid
-            else:
-                hi = mid
-        return (round(max(0.15, min(2.5, best)), 2), True)
+            scales[reg_id] = best_scale
+            if not fits:
+                overflow_ids.append(reg_id)
     finally:
         _fechar_cache_glifos(preloaded[1])
+
+    return scales, overflow_ids
 
 
 import handwrite.renderer as _renderer  # noqa: E402

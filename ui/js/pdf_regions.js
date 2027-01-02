@@ -4,8 +4,60 @@ const MIN_DRAW_W = 0.015;
 const MIN_DRAW_H = 0.015;
 const MIN_BOX_W = 0.02;
 const MIN_BOX_H = 0.015;
+const HISTORY_LIMIT = 100;
+const CLICK_DESELECT_MAX_PX = 4;
+const ACROFORM_DEDUP_IOU = 0.80;
+const REPLICATE_DEDUP_IOU = 0.90;
 const PREVIEW_DEBOUNCE_MS = 280;
 const GLOBAL_PREVIEW_DEBOUNCE_MS = 240;
+const ALL_HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+
+function boxIoU(a, b) {
+  const ix0 = Math.max(a.x, b.x);
+  const iy0 = Math.max(a.y, b.y);
+  const ix1 = Math.min(a.x + a.w, b.x + b.w);
+  const iy1 = Math.min(a.y + a.h, b.y + b.h);
+  const iw = Math.max(0, ix1 - ix0);
+  const ih = Math.max(0, iy1 - iy0);
+  const inter = iw * ih;
+  if (inter <= 0) return 0;
+  const union = a.w * a.h + b.w * b.h - inter;
+  return union > 1e-12 ? inter / union : 0;
+}
+
+function parsePageRange(rawStr, totalPages, excludePage) {
+  const text = String(rawStr || "").trim();
+  if (!text) return { ok: false, pages: [] };
+  const parts = text.split(",");
+  const picked = new Set();
+  for (const partRaw of parts) {
+    const part = partRaw.trim();
+    if (!part) return { ok: false, pages: [] };
+    const rangeMatch = /^(\d+)\s*-\s*(\d+)$/.exec(part);
+    if (rangeMatch) {
+      const start = Number.parseInt(rangeMatch[1], 10);
+      const end = Number.parseInt(rangeMatch[2], 10);
+      if (start < 1 || end < 1 || start > end || end > totalPages) {
+        return { ok: false, pages: [] };
+      }
+      for (let p = start; p <= end; p += 1) {
+        const idx = p - 1;
+        if (idx !== excludePage) picked.add(idx);
+      }
+      continue;
+    }
+    const singleMatch = /^(\d+)$/.exec(part);
+    if (!singleMatch) return { ok: false, pages: [] };
+    const p = Number.parseInt(singleMatch[1], 10);
+    if (p < 1 || p > totalPages) return { ok: false, pages: [] };
+    const idx = p - 1;
+    if (idx !== excludePage) picked.add(idx);
+  }
+  return {
+    ok: true,
+    pages: Array.from(picked).sort((a, b) => a - b),
+  };
+}
 
 function clamp(val, lo, hi) {
   return Math.min(hi, Math.max(lo, val));
@@ -107,6 +159,7 @@ export function createPdfRegionsEditor({
   preview,
   showToast,
   confirmAction = null,
+  chooseAction = null,
   onChange,
   onPageMetrics = null,
   getRenderSettings,
@@ -118,6 +171,22 @@ export function createPdfRegionsEditor({
   const {
     loadDocBtn,
     appendPagesBtn,
+    undoBtn,
+    redoBtn,
+    detectAcroformBtn,
+    replicateBtn,
+    compareOriginalBtn,
+    previewStageEl,
+    replicateModalEl,
+    replicateCloseBtn,
+    replicateCancelBtn,
+    replicateConfirmBtn,
+    replicateSourceSelectEl,
+    replicateTargetSelectEl,
+    replicateCustomRangeWrapEl,
+    replicateCustomRangeInputEl,
+    replicateCopyTextChkEl,
+    replicateErrorEl,
     pageOpsBarEl,
     movePagePrevBtn,
     movePageNextBtn,
@@ -229,7 +298,214 @@ export function createPdfRegionsEditor({
   let lastSelection = { start: 0, end: 0 };
   let isAutofillBusy = false;
   let autofillBusyAction = null;
+  let isMutatingDoc = false;
+  let isDetectingAcroform = false;
+  let isComparingOriginal = false;
+  let lastRenderedPageImage = null;
+  let basePageImageCache = new Map();
   let preparedMapInfo = null;
+  let undoStack = [];
+  let redoStack = [];
+  let pendingSliderSnapshot = null;
+
+  function captureHistorySnapshot() {
+    return JSON.parse(
+      JSON.stringify({
+        regions,
+        pageAdjustments,
+        selectedId,
+      })
+    );
+  }
+
+  function syncHistoryUi() {
+    if (undoBtn) undoBtn.disabled = undoStack.length === 0;
+    if (redoBtn) redoBtn.disabled = redoStack.length === 0;
+  }
+
+  function pushHistorySnapshot(snapshot) {
+    if (!snapshot) return;
+    undoStack.push(snapshot);
+    if (undoStack.length > HISTORY_LIMIT) {
+      undoStack.shift();
+    }
+    redoStack = [];
+    syncHistoryUi();
+  }
+
+  function pushHistoryBeforeMutation() {
+    pushHistorySnapshot(captureHistorySnapshot());
+  }
+
+  function clearHistory() {
+    undoStack = [];
+    redoStack = [];
+    pendingSliderSnapshot = null;
+    syncHistoryUi();
+  }
+
+  function applyHistorySnapshot(snapshot) {
+    if (!snapshot) return;
+    regions = Array.isArray(snapshot.regions)
+      ? snapshot.regions.map((r, idx) =>
+          normalizeRegionFromBackend(r, `r_${idx + 1}`)
+        )
+      : [];
+    pageAdjustments = normalizeAdjMap(snapshot.pageAdjustments);
+    selectedId =
+      snapshot.selectedId && regions.some((r) => r.id === snapshot.selectedId)
+        ? snapshot.selectedId
+        : null;
+    overflowIds = new Set(
+      Array.from(overflowIds).filter((id) => regions.some((r) => r.id === id))
+    );
+    syncSequenceCounters();
+    basePageImageCache.clear();
+    if (isComparingOriginal) {
+      setCompareOriginal(false, { restoreImage: false });
+    }
+    onChange?.();
+    syncAllUi({ forceSyncInputs: true });
+    schedulePreviewRender();
+    refreshThumbnails();
+  }
+
+  function undo() {
+    if (undoStack.length === 0) return false;
+    const current = captureHistorySnapshot();
+    const prev = undoStack.pop();
+    redoStack.push(current);
+    if (redoStack.length > HISTORY_LIMIT) {
+      redoStack.shift();
+    }
+    syncHistoryUi();
+    applyHistorySnapshot(prev);
+    return true;
+  }
+
+  function redo() {
+    if (redoStack.length === 0) return false;
+    const current = captureHistorySnapshot();
+    const next = redoStack.pop();
+    undoStack.push(current);
+    if (undoStack.length > HISTORY_LIMIT) {
+      undoStack.shift();
+    }
+    syncHistoryUi();
+    applyHistorySnapshot(next);
+    return true;
+  }
+
+  function syncDocMutationUi() {
+    const hasDoc = Boolean(docInfo);
+    const total = docInfo?.page_count || 0;
+    const hasAnyRegion = regions.length > 0;
+    if (loadDocBtn) loadDocBtn.disabled = isMutatingDoc;
+    if (appendPagesBtn) appendPagesBtn.disabled = isMutatingDoc || !hasDoc;
+    if (movePagePrevBtn) {
+      movePagePrevBtn.disabled = isMutatingDoc || !hasDoc || currentPage <= 0;
+    }
+    if (movePageNextBtn) {
+      movePageNextBtn.disabled =
+        isMutatingDoc || !hasDoc || currentPage >= total - 1;
+    }
+    if (deletePageBtn) {
+      deletePageBtn.disabled = isMutatingDoc || !hasDoc || total <= 1;
+    }
+    if (detectAcroformBtn) {
+      detectAcroformBtn.disabled =
+        isMutatingDoc || isDetectingAcroform || !hasDoc || !docInfo?.is_pdf;
+    }
+    if (replicateBtn) {
+      replicateBtn.disabled =
+        isMutatingDoc || !hasDoc || total <= 1 || !hasAnyRegion;
+    }
+    if (compareOriginalBtn) {
+      compareOriginalBtn.disabled = isMutatingDoc || !hasDoc;
+      compareOriginalBtn.setAttribute(
+        "aria-pressed",
+        String(Boolean(isComparingOriginal))
+      );
+      compareOriginalBtn.classList.toggle("is-active", Boolean(isComparingOriginal));
+    }
+    syncHistoryUi();
+  }
+
+  async function runDocMutation(fn) {
+    if (isMutatingDoc) return false;
+    isMutatingDoc = true;
+    syncDocMutationUi();
+    syncAutofillUi();
+    try {
+      return await fn();
+    } finally {
+      isMutatingDoc = false;
+      syncDocMutationUi();
+      syncAutofillUi();
+    }
+  }
+
+  function getStageHostEl() {
+    return previewStageEl || overlayEl?.parentElement || null;
+  }
+
+  async function setCompareOriginal(nextState, { restoreImage = true } = {}) {
+    const want = Boolean(nextState && docInfo && isModeActive?.());
+    isComparingOriginal = want;
+    const host = getStageHostEl();
+    host?.classList.toggle("comparing-original", want);
+    syncDocMutationUi();
+    if (!docInfo || !isModeActive?.()) return;
+
+    if (want) {
+      const cacheKey = `${docInfo.path}::${currentPage}`;
+      const cached = basePageImageCache.get(cacheKey);
+      if (cached) {
+        preview.setSingleImage(cached, {
+          pageIndex: currentPage,
+          totalPages: docInfo.page_count,
+          forceFit: false,
+        });
+        return;
+      }
+      const a = api();
+      if (!a || typeof a.get_pdf_regions_page !== "function") return;
+      const settings = getRenderSettings?.() || {};
+      try {
+        const res = await a.get_pdf_regions_page(
+          currentPage,
+          120,
+          null,
+          settings.page_size_preset || "original",
+          settings.page_width_mm ?? null,
+          settings.page_height_mm ?? null,
+          settings.page_orientation || "portrait",
+          settings.page_fit_mode || "contain",
+          pageAdjustments
+        );
+        if (!isComparingOriginal || !docInfo) return;
+        if (res?.ok && res.page_image) {
+          basePageImageCache.set(cacheKey, res.page_image);
+          preview.setSingleImage(res.page_image, {
+            pageIndex: currentPage,
+            totalPages: docInfo.page_count,
+            forceFit: false,
+          });
+        }
+      } catch (_err) {
+        // Keep current image on transient failure
+      }
+      return;
+    }
+
+    if (restoreImage && lastRenderedPageImage) {
+      preview.setSingleImage(lastRenderedPageImage, {
+        pageIndex: currentPage,
+        totalPages: docInfo.page_count,
+        forceFit: false,
+      });
+    }
+  }
 
   function normalizePageAdj(raw) {
     if (!raw || typeof raw !== "object") return { ...DEFAULT_PAGE_ADJ };
@@ -541,6 +817,7 @@ export function createPdfRegionsEditor({
       "modal-new-profile",
       "modal-digital-pad",
       "modal-autofill-json",
+      "replicate-regions-modal",
     ]) {
       const el = document.getElementById(id);
       if (el && !el.classList.contains("is-hidden")) return true;
@@ -602,10 +879,11 @@ export function createPdfRegionsEditor({
     const total = docInfo?.page_count || 0;
     appendPagesBtn?.classList.toggle("is-hidden", !hasDoc);
     pageOpsBarEl?.classList.toggle("is-hidden", !hasDoc);
-    if (movePagePrevBtn) movePagePrevBtn.disabled = !hasDoc || currentPage <= 0;
+    if (movePagePrevBtn) movePagePrevBtn.disabled = isMutatingDoc || !hasDoc || currentPage <= 0;
     if (movePageNextBtn)
-      movePageNextBtn.disabled = !hasDoc || currentPage >= total - 1;
-    if (deletePageBtn) deletePageBtn.disabled = !hasDoc || total <= 1;
+      movePageNextBtn.disabled = isMutatingDoc || !hasDoc || currentPage >= total - 1;
+    if (deletePageBtn) deletePageBtn.disabled = isMutatingDoc || !hasDoc || total <= 1;
+    syncDocMutationUi();
   }
 
   function emitPageMetrics(widthMm = null, heightMm = null) {
@@ -815,13 +1093,20 @@ export function createPdfRegionsEditor({
       }
       box.appendChild(lbl);
 
-      for (const dir of ["nw", "ne", "sw", "se"]) {
+      for (const dir of ALL_HANDLES) {
         const handle = document.createElement("div");
         handle.className = `region-handle is-${dir}`;
         handle.dataset.handle = dir;
         handle.dataset.regionId = reg.id;
         box.appendChild(handle);
       }
+
+      const rotHandle = document.createElement("div");
+      rotHandle.className = "region-rotate-handle";
+      rotHandle.dataset.regionId = reg.id;
+      rotHandle.title = t("regions.rotateHandleTitle");
+      rotHandle.setAttribute("aria-label", t("regions.rotateHandleTitle"));
+      box.appendChild(rotHandle);
 
       overlayEl.appendChild(box);
     }
@@ -830,28 +1115,29 @@ export function createPdfRegionsEditor({
   function syncAutofillUi() {
     const hasDoc = Boolean(docInfo);
     const hasRegions = regions.length > 0;
+    const busy = isAutofillBusy || isMutatingDoc;
     if (autofillScopeSelectEl) {
-      autofillScopeSelectEl.disabled = !hasDoc || isAutofillBusy;
+      autofillScopeSelectEl.disabled = !hasDoc || busy;
     }
     if (autofillDetectBtn) {
-      autofillDetectBtn.disabled = !hasDoc || isAutofillBusy;
+      autofillDetectBtn.disabled = !hasDoc || busy;
       autofillDetectBtn.textContent =
         isAutofillBusy && autofillBusyAction === "detect"
           ? t("autofill.detectingBtn")
           : t("autofill.detectBtn");
     }
     if (autofillPrepareBtn) {
-      autofillPrepareBtn.disabled = !hasDoc || !hasRegions || isAutofillBusy;
+      autofillPrepareBtn.disabled = !hasDoc || !hasRegions || busy;
       autofillPrepareBtn.textContent =
         isAutofillBusy && autofillBusyAction === "prepare"
           ? t("autofill.preparingBtn")
           : t("autofill.prepareBtn");
     }
     if (autofillPasteBtn) {
-      autofillPasteBtn.disabled = !hasDoc || !hasRegions || isAutofillBusy;
+      autofillPasteBtn.disabled = !hasDoc || !hasRegions || busy;
     }
     if (autofillFitAllBtn) {
-      autofillFitAllBtn.disabled = !hasDoc || !hasRegions || isAutofillBusy;
+      autofillFitAllBtn.disabled = !hasDoc || !hasRegions || busy;
       autofillFitAllBtn.textContent =
         isAutofillBusy && autofillBusyAction === "fit_all"
           ? t("autofill.fittingAllBtn")
@@ -937,6 +1223,8 @@ export function createPdfRegionsEditor({
   function deleteRegionById(regId) {
     const idx = regions.findIndex((r) => r.id === regId);
     if (idx < 0) return;
+    pushHistoryBeforeMutation();
+    const removed = regions[idx];
     regions.splice(idx, 1);
     overflowIds.delete(regId);
     if (selectedId === regId) {
@@ -946,11 +1234,23 @@ export function createPdfRegionsEditor({
     onChange?.();
     syncAllUi();
     schedulePreviewRender();
+    showToast(
+      t("regions.deletedToast", { label: removed?.label || regId }),
+      "info",
+      {
+        durationMs: 6000,
+        actionLabel: t("regions.undoAction"),
+        onAction: () => {
+          undo();
+        },
+      }
+    );
   }
 
   function duplicateSelectedRegion() {
     const reg = getSelectedRegion();
     if (!reg) return;
+    pushHistoryBeforeMutation();
     const offset = 0.025;
     const nx = clamp(reg.x + offset, 0, Math.max(0, 1 - reg.w));
     const ny = clamp(reg.y + offset, 0, Math.max(0, 1 - reg.h));
@@ -1005,11 +1305,25 @@ export function createPdfRegionsEditor({
         draftEl.remove();
         draftEl = null;
       }
+      const dragPx = Math.hypot(
+        (state.lastClientX ?? state.startClientX ?? 0) - (state.startClientX ?? 0),
+        (state.lastClientY ?? state.startClientY ?? 0) - (state.startClientY ?? 0)
+      );
+      if (dragPx < CLICK_DESELECT_MAX_PX) {
+        if (selectedId !== null) {
+          selectedId = null;
+          renderRegionsList();
+          renderOverlayBoxes();
+          renderDetailCard();
+        }
+        return;
+      }
       const x0 = Math.min(state.startX, state.curX);
       const y0 = Math.min(state.startY, state.curY);
       const w = Math.abs(state.curX - state.startX);
       const h = Math.abs(state.curY - state.startY);
       if (w >= MIN_DRAW_W && h >= MIN_DRAW_H) {
+        pushHistoryBeforeMutation();
         const created = normalizeRegionFromBackend(
           {
             id: makeUniqueId(),
@@ -1038,8 +1352,11 @@ export function createPdfRegionsEditor({
     }
 
     if (state.moved) {
+      if (state.beforeSnapshot) {
+        pushHistorySnapshot(state.beforeSnapshot);
+      }
       onChange?.();
-      syncAllUi();
+      syncAllUi({ forceSyncInputs: true });
       schedulePreviewRender();
     }
   }
@@ -1050,18 +1367,50 @@ export function createPdfRegionsEditor({
     overlayEl.addEventListener("pointerdown", (e) => {
       if (preview?.isSpacePanActive?.()) return;
       if (e.button !== 0 || !isModeActive?.() || !docInfo || !showBoxes) return;
+      if (isComparingOriginal) return;
       e.preventDefault();
       e.stopPropagation();
 
       const pt = toNormalizedPoint(e);
+      const rotHandleEl = e.target.closest?.(".region-rotate-handle");
+      if (rotHandleEl && rotHandleEl.dataset.regionId) {
+        const reg = regions.find((r) => r.id === rotHandleEl.dataset.regionId);
+        if (!reg) return;
+        selectedId = reg.id;
+        const rect = overlayEl.getBoundingClientRect();
+        const centerX = rect.left + (reg.x + reg.w / 2) * rect.width;
+        const centerY = rect.top + (reg.y + reg.h / 2) * rect.height;
+        const startAngle =
+          (Math.atan2(e.clientY - centerY, e.clientX - centerX) * 180) / Math.PI;
+        activeInteraction = {
+          mode: "rotate",
+          pointerId: e.pointerId,
+          regionId: reg.id,
+          centerX,
+          centerY,
+          startAngle,
+          origRotation: Number(reg.rotation_deg) || 0,
+          beforeSnapshot: captureHistorySnapshot(),
+          moved: false,
+        };
+        try {
+          overlayEl.setPointerCapture?.(e.pointerId);
+        } catch {
+          // Ignore capture errors
+        }
+        return;
+      }
+
       const handleEl = e.target.closest?.(".region-handle");
       if (handleEl && handleEl.dataset.regionId) {
         const reg = regions.find((r) => r.id === handleEl.dataset.regionId);
         if (!reg) return;
+        const beforeSnapshot = captureHistorySnapshot();
         selectedId = reg.id;
         renderRegionsList();
         renderOverlayBoxes();
         renderDetailCard();
+        const rect = overlayEl.getBoundingClientRect();
         activeInteraction = {
           mode: "resize",
           pointerId: e.pointerId,
@@ -1069,7 +1418,13 @@ export function createPdfRegionsEditor({
           handle: handleEl.dataset.handle,
           startX: pt.x,
           startY: pt.y,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          overlayW: Math.max(1, rect.width),
+          overlayH: Math.max(1, rect.height),
           origRect: { x: reg.x, y: reg.y, w: reg.w, h: reg.h },
+          origRotation: Number(reg.rotation_deg) || 0,
+          beforeSnapshot,
           moved: false,
         };
         try {
@@ -1084,6 +1439,7 @@ export function createPdfRegionsEditor({
       if (boxEl && boxEl.dataset.regionId) {
         const reg = regions.find((r) => r.id === boxEl.dataset.regionId);
         if (!reg) return;
+        const beforeSnapshot = captureHistorySnapshot();
         selectedId = reg.id;
         renderRegionsList();
         renderOverlayBoxes();
@@ -1095,6 +1451,7 @@ export function createPdfRegionsEditor({
           startX: pt.x,
           startY: pt.y,
           origRect: { x: reg.x, y: reg.y, w: reg.w, h: reg.h },
+          beforeSnapshot,
           moved: false,
         };
         try {
@@ -1105,7 +1462,7 @@ export function createPdfRegionsEditor({
         return;
       }
 
-      // Start drawing a new region
+      // Start drawing a new region (or deselect if pointerup is a short click)
       draftEl = document.createElement("div");
       draftEl.className = "region-draft-box";
       draftEl.style.left = `${pt.x * 100}%`;
@@ -1121,6 +1478,10 @@ export function createPdfRegionsEditor({
         startY: pt.y,
         curX: pt.x,
         curY: pt.y,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        lastClientX: e.clientX,
+        lastClientY: e.clientY,
       };
       try {
         overlayEl.setPointerCapture?.(e.pointerId);
@@ -1136,6 +1497,8 @@ export function createPdfRegionsEditor({
       if (activeInteraction.mode === "draw") {
         activeInteraction.curX = pt.x;
         activeInteraction.curY = pt.y;
+        activeInteraction.lastClientX = e.clientX;
+        activeInteraction.lastClientY = e.clientY;
         if (draftEl) {
           const x0 = Math.min(activeInteraction.startX, pt.x);
           const y0 = Math.min(activeInteraction.startY, pt.y);
@@ -1151,6 +1514,37 @@ export function createPdfRegionsEditor({
 
       const reg = regions.find((r) => r.id === activeInteraction.regionId);
       if (!reg) return;
+
+      if (activeInteraction.mode === "rotate") {
+        const curAngle =
+          (Math.atan2(
+            e.clientY - activeInteraction.centerY,
+            e.clientX - activeInteraction.centerX
+          ) *
+            180) /
+          Math.PI;
+        let nextRot = activeInteraction.origRotation + (curAngle - activeInteraction.startAngle);
+        while (nextRot > 180) nextRot -= 360;
+        while (nextRot < -180) nextRot += 360;
+        if (e.shiftKey) {
+          nextRot = Math.round(nextRot / 15) * 15;
+        }
+        nextRot = Math.round(clamp(nextRot, -180, 180) * 100) / 100;
+        if (Math.abs(nextRot - activeInteraction.origRotation) > 0.05) {
+          activeInteraction.moved = true;
+        }
+        reg.rotation_deg = nextRot;
+        const boxEl = overlayEl.querySelector(`.region-box[data-region-id="${reg.id}"]`);
+        if (boxEl) {
+          boxEl.style.transform = Math.abs(nextRot) >= 0.01 ? `rotate(${nextRot}deg)` : "";
+          boxEl.style.transformOrigin = "center center";
+        }
+        if (rotationInputEl) {
+          rotationInputEl.value = String(nextRot);
+        }
+        return;
+      }
+
       const dx = pt.x - activeInteraction.startX;
       const dy = pt.y - activeInteraction.startY;
       if (Math.abs(dx) > 0.001 || Math.abs(dy) > 0.001) {
@@ -1170,20 +1564,86 @@ export function createPdfRegionsEditor({
       }
 
       if (activeInteraction.mode === "resize") {
-        let x0 = o.x;
-        let y0 = o.y;
-        let x1 = o.x + o.w;
-        let y1 = o.y + o.h;
         const h = activeInteraction.handle;
-        if (h.includes("w")) x0 = clamp(pt.x, 0, x1 - MIN_BOX_W);
-        if (h.includes("e")) x1 = clamp(pt.x, x0 + MIN_BOX_W, 1);
-        if (h.includes("n")) y0 = clamp(pt.y, 0, y1 - MIN_BOX_H);
-        if (h.includes("s")) y1 = clamp(pt.y, y0 + MIN_BOX_H, 1);
+        const rotDeg = activeInteraction.origRotation || 0;
+        if (Math.abs(rotDeg) < 0.01) {
+          let x0 = o.x;
+          let y0 = o.y;
+          let x1 = o.x + o.w;
+          let y1 = o.y + o.h;
+          if (h.includes("w")) x0 = clamp(pt.x, 0, x1 - MIN_BOX_W);
+          if (h.includes("e")) x1 = clamp(pt.x, x0 + MIN_BOX_W, 1);
+          if (h.includes("n")) y0 = clamp(pt.y, 0, y1 - MIN_BOX_H);
+          if (h.includes("s")) y1 = clamp(pt.y, y0 + MIN_BOX_H, 1);
 
-        reg.x = round6(x0);
-        reg.y = round6(y0);
-        reg.w = round6(Math.max(MIN_BOX_W, x1 - x0));
-        reg.h = round6(Math.max(MIN_BOX_H, y1 - y0));
+          reg.x = round6(x0);
+          reg.y = round6(y0);
+          reg.w = round6(Math.max(MIN_BOX_W, x1 - x0));
+          reg.h = round6(Math.max(MIN_BOX_H, y1 - y0));
+        } else {
+          // Project pointer delta in overlay pixel space onto rotated local axes (u, v)
+          // so the opposite edge/corner stays anchored without skew on non-square pages.
+          const ovW = activeInteraction.overlayW;
+          const ovH = activeInteraction.overlayH;
+          const dxPx = (pt.x - activeInteraction.startX) * ovW;
+          const dyPx = (pt.y - activeInteraction.startY) * ovH;
+          const rad = (rotDeg * Math.PI) / 180;
+          const cosT = Math.cos(rad);
+          const sinT = Math.sin(rad);
+          const ux = cosT;
+          const uy = sinT;
+          const vx = -sinT;
+          const vy = cosT;
+
+          const projU = dxPx * ux + dyPx * uy;
+          const projV = dxPx * vx + dyPx * vy;
+
+          const origWpx = o.w * ovW;
+          const origHpx = o.h * ovH;
+          const minWpx = MIN_BOX_W * ovW;
+          const minHpx = MIN_BOX_H * ovH;
+
+          let sx = 0;
+          let sy = 0;
+          let dWpx = 0;
+          let dHpx = 0;
+          if (h.includes("e")) {
+            sx = 1;
+            dWpx = projU;
+          } else if (h.includes("w")) {
+            sx = -1;
+            dWpx = -projU;
+          }
+          if (h.includes("s")) {
+            sy = 1;
+            dHpx = projV;
+          } else if (h.includes("n")) {
+            sy = -1;
+            dHpx = -projV;
+          }
+
+          const newWpx = Math.max(minWpx, origWpx + dWpx);
+          const newHpx = Math.max(minHpx, origHpx + dHpx);
+          const effDw = newWpx - origWpx;
+          const effDh = newHpx - origHpx;
+
+          const origCxPx = (o.x + o.w / 2) * ovW;
+          const origCyPx = (o.y + o.h / 2) * ovH;
+          const shiftU = (sx * effDw) / 2;
+          const shiftV = (sy * effDh) / 2;
+          const newCxPx = origCxPx + shiftU * ux + shiftV * vx;
+          const newCyPx = origCyPx + shiftU * uy + shiftV * vy;
+
+          const nw = clamp(newWpx / ovW, MIN_BOX_W, 1);
+          const nh = clamp(newHpx / ovH, MIN_BOX_H, 1);
+          const nx = clamp(newCxPx / ovW - nw / 2, 0, Math.max(0, 1 - nw));
+          const ny = clamp(newCyPx / ovH - nh / 2, 0, Math.max(0, 1 - nh));
+
+          reg.x = round6(nx);
+          reg.y = round6(ny);
+          reg.w = round6(nw);
+          reg.h = round6(nh);
+        }
 
         const boxEl = overlayEl.querySelector(`.region-box[data-region-id="${reg.id}"]`);
         if (boxEl) {
@@ -1222,6 +1682,10 @@ export function createPdfRegionsEditor({
     previewTimer = null;
     renderSeq += 1;
     preview.setLoading(false);
+    basePageImageCache.clear();
+    isComparingOriginal = false;
+    getStageHostEl()?.classList.remove("comparing-original");
+    lastRenderedPageImage = res.page_image || null;
     docInfo = buildDocInfoFromMeta(res.document);
     currentPage = clamp(Number(targetPage) || 0, 0, Math.max(0, docInfo.page_count - 1));
     overflowIds = new Set();
@@ -1232,6 +1696,7 @@ export function createPdfRegionsEditor({
       nextRegionSeq = 1;
       nextLabelSeq = 1;
       preparedMapInfo = null;
+      clearHistory();
       closeJsonModal();
     } else {
       const samePage = getPageRegions(currentPage);
@@ -1246,6 +1711,7 @@ export function createPdfRegionsEditor({
       settings.page_size_preset && settings.page_size_preset !== "original";
     const hasCurrentAdj = isAdjActive(pageAdjustments[String(currentPage)]);
     if (!usingTargetSize && !hasCurrentAdj && res.page_image) {
+      basePageImageCache.set(`${docInfo.path}::${currentPage}`, res.page_image);
       preview.setSingleImage(res.page_image, {
         pageIndex: currentPage,
         totalPages: docInfo.page_count,
@@ -1261,104 +1727,38 @@ export function createPdfRegionsEditor({
     }
   }
 
-  async function loadDocumentFromDialog() {
-    const a = api();
-    if (!a) return false;
-    const loadFn =
-      typeof a.load_pdf_regions_documents === "function"
-        ? () => a.load_pdf_regions_documents()
-        : typeof a.load_pdf_regions_document === "function"
-          ? () => a.load_pdf_regions_document()
-          : null;
-    if (!loadFn) return false;
-    try {
-      const res = await loadFn();
-      if (res?.cancelled) return false;
-      if (!res?.ok || !res.document) {
-        showToast(res?.error || t("common.error"), "error");
-        return false;
-      }
-      await applyLoadedDocumentResponse(res, { keepRegions: false });
-      onChange?.();
-      showToast(
-        t("toast.pdfDocLoaded", {
-          name: res.document.name,
-          pages: res.document.page_count,
-        }),
-        "success"
+  async function askReplaceOrAppend() {
+    if (!docInfo || regions.length === 0) return "replace";
+    if (typeof chooseAction === "function") {
+      return chooseAction(
+        t("regions.replaceDocTitle"),
+        t("regions.replaceDocMessage", { count: regions.length }),
+        {
+          replaceLabel: t("regions.replaceDocBtn"),
+          appendLabel: t("regions.appendAtEndBtn"),
+          cancelLabel: t("common.cancel"),
+        }
       );
-      return true;
-    } catch (err) {
-      showToast(err?.message || t("common.error"), "error");
-      return false;
     }
+    if (typeof confirmAction === "function") {
+      const ok = await confirmAction(
+        t("regions.replaceDocTitle"),
+        t("regions.replaceDocMessage", { count: regions.length }),
+        {
+          confirmLabel: t("regions.replaceDocBtn"),
+          cancelLabel: t("common.cancel"),
+        }
+      );
+      return ok ? "replace" : "cancel";
+    }
+    return "replace";
   }
 
-  async function loadDocumentsFromPaths(paths) {
-    const a = api();
-    if (!a || !Array.isArray(paths) || paths.length === 0) return false;
-    if (paths.length === 1) return loadDocumentFromPath(paths[0]);
-    if (typeof a.load_pdf_regions_documents !== "function") {
-      return loadDocumentFromPath(paths[0]);
-    }
-    try {
-      const res = await a.load_pdf_regions_documents(paths);
-      if (!res?.ok || !res.document) {
-        showToast(res?.error || t("common.error"), "error");
-        return false;
-      }
-      await applyLoadedDocumentResponse(res, { keepRegions: false });
-      onChange?.();
-      showToast(
-        t("toast.pdfDocLoaded", {
-          name: res.document.name,
-          pages: res.document.page_count,
-        }),
-        "success"
-      );
-      return true;
-    } catch (err) {
-      showToast(err?.message || t("common.error"), "error");
-      return false;
-    }
-  }
-
-  async function loadDocumentsFromBase64(files) {
-    const a = api();
-    if (!a || !Array.isArray(files) || files.length === 0) return false;
-    if (files.length === 1) {
-      return loadDocumentFromBase64(files[0].name, files[0].data_b64);
-    }
-    if (typeof a.load_pdf_regions_documents_base64 !== "function") {
-      return loadDocumentFromBase64(files[0].name, files[0].data_b64);
-    }
-    try {
-      const res = await a.load_pdf_regions_documents_base64(files);
-      if (!res?.ok || !res.document) {
-        showToast(res?.error || t("common.error"), "error");
-        return false;
-      }
-      await applyLoadedDocumentResponse(res, { keepRegions: false });
-      onChange?.();
-      showToast(
-        t("toast.pdfDocLoaded", {
-          name: res.document.name,
-          pages: res.document.page_count,
-        }),
-        "success"
-      );
-      return true;
-    } catch (err) {
-      showToast(err?.message || t("common.error"), "error");
-      return false;
-    }
-  }
-
-  async function appendDocumentsFromDialog() {
+  async function _doAppendDocumentsFromPaths(paths) {
     const a = api();
     if (!a || typeof a.append_pdf_regions_documents !== "function") return false;
     try {
-      const res = await a.append_pdf_regions_documents();
+      const res = await a.append_pdf_regions_documents(paths);
       if (res?.cancelled) return false;
       if (!res?.ok || !res.document) {
         showToast(res?.error || t("common.error"), "error");
@@ -1383,40 +1783,221 @@ export function createPdfRegionsEditor({
     }
   }
 
-  async function movePageTo(fromIdx, toIdxRaw) {
+  async function _doAppendDocumentsFromBase64(files) {
     const a = api();
-    if (!a || !docInfo || typeof a.move_pdf_regions_page !== "function") return false;
-    const srcIdx = clamp(Number.parseInt(fromIdx, 10) || 0, 0, Math.max(0, docInfo.page_count - 1));
-    const toIdx = clamp(Number.parseInt(toIdxRaw, 10) || 0, 0, Math.max(0, docInfo.page_count - 1));
-    if (toIdx === srcIdx) return false;
+    if (!a || typeof a.append_pdf_regions_documents_base64 !== "function") return false;
     try {
-      const res = await a.move_pdf_regions_page(srcIdx, toIdx);
+      const res = await a.append_pdf_regions_documents_base64(files);
+      if (res?.cancelled) return false;
       if (!res?.ok || !res.document) {
         showToast(res?.error || t("common.error"), "error");
         return false;
       }
-      // Remap region page indices and per-page adjustments to match the new page order
-      for (const reg of regions) {
-        if (reg.page === srcIdx) {
-          reg.page = toIdx;
-        } else if (srcIdx < toIdx && reg.page > srcIdx && reg.page <= toIdx) {
-          reg.page -= 1;
-        } else if (srcIdx > toIdx && reg.page >= toIdx && reg.page < srcIdx) {
-          reg.page += 1;
-        }
-      }
-      remapAdjAfterMove(srcIdx, toIdx);
+      const nextIdx = Number.isInteger(res.added_start_page)
+        ? res.added_start_page
+        : Math.max(0, (res.document.page_count || 1) - 1);
       await applyLoadedDocumentResponse(res, {
         keepRegions: true,
-        targetPage: toIdx,
+        targetPage: nextIdx,
       });
       onChange?.();
-      showToast(t("regions.pageMovedToast", { page: toIdx + 1 }), "success");
+      showToast(
+        t("regions.pagesAppendedToast", { pages: res.document.page_count }),
+        "success"
+      );
       return true;
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
       return false;
     }
+  }
+
+  async function loadDocumentFromDialog() {
+    if (isMutatingDoc) return false;
+    const choice = await askReplaceOrAppend();
+    if (choice === "cancel") return false;
+    if (choice === "append") return appendDocumentsFromDialog();
+    return runDocMutation(async () => {
+      const a = api();
+      if (!a) return false;
+      const loadFn =
+        typeof a.load_pdf_regions_documents === "function"
+          ? () => a.load_pdf_regions_documents()
+          : typeof a.load_pdf_regions_document === "function"
+            ? () => a.load_pdf_regions_document()
+            : null;
+      if (!loadFn) return false;
+      try {
+        const res = await loadFn();
+        if (res?.cancelled) return false;
+        if (!res?.ok || !res.document) {
+          showToast(res?.error || t("common.error"), "error");
+          return false;
+        }
+        await applyLoadedDocumentResponse(res, { keepRegions: false });
+        onChange?.();
+        showToast(
+          t("toast.pdfDocLoaded", {
+            name: res.document.name,
+            pages: res.document.page_count,
+          }),
+          "success"
+        );
+        return true;
+      } catch (err) {
+        showToast(err?.message || t("common.error"), "error");
+        return false;
+      }
+    });
+  }
+
+  async function loadDocumentsFromPaths(paths) {
+    if (isMutatingDoc) return false;
+    if (!Array.isArray(paths) || paths.length === 0) return false;
+    if (paths.length === 1) return loadDocumentFromPath(paths[0]);
+    const choice = await askReplaceOrAppend();
+    if (choice === "cancel") return false;
+    return runDocMutation(async () => {
+      if (choice === "append") {
+        return _doAppendDocumentsFromPaths(paths);
+      }
+      const a = api();
+      if (!a) return false;
+      if (typeof a.load_pdf_regions_documents !== "function") {
+        return _doLoadDocumentFromPath(paths[0]);
+      }
+      try {
+        const res = await a.load_pdf_regions_documents(paths);
+        if (!res?.ok || !res.document) {
+          showToast(res?.error || t("common.error"), "error");
+          return false;
+        }
+        await applyLoadedDocumentResponse(res, { keepRegions: false });
+        onChange?.();
+        showToast(
+          t("toast.pdfDocLoaded", {
+            name: res.document.name,
+            pages: res.document.page_count,
+          }),
+          "success"
+        );
+        return true;
+      } catch (err) {
+        showToast(err?.message || t("common.error"), "error");
+        return false;
+      }
+    });
+  }
+
+  async function loadDocumentsFromBase64(files) {
+    if (isMutatingDoc) return false;
+    if (!Array.isArray(files) || files.length === 0) return false;
+    if (files.length === 1) {
+      return loadDocumentFromBase64(files[0].name, files[0].data_b64);
+    }
+    const choice = await askReplaceOrAppend();
+    if (choice === "cancel") return false;
+    return runDocMutation(async () => {
+      if (choice === "append") {
+        return _doAppendDocumentsFromBase64(files);
+      }
+      const a = api();
+      if (!a) return false;
+      if (typeof a.load_pdf_regions_documents_base64 !== "function") {
+        return _doLoadDocumentFromBase64(files[0].name, files[0].data_b64);
+      }
+      try {
+        const res = await a.load_pdf_regions_documents_base64(files);
+        if (!res?.ok || !res.document) {
+          showToast(res?.error || t("common.error"), "error");
+          return false;
+        }
+        await applyLoadedDocumentResponse(res, { keepRegions: false });
+        onChange?.();
+        showToast(
+          t("toast.pdfDocLoaded", {
+            name: res.document.name,
+            pages: res.document.page_count,
+          }),
+          "success"
+        );
+        return true;
+      } catch (err) {
+        showToast(err?.message || t("common.error"), "error");
+        return false;
+      }
+    });
+  }
+
+  async function appendDocumentsFromDialog() {
+    if (isMutatingDoc) return false;
+    return runDocMutation(async () => {
+      const a = api();
+      if (!a || typeof a.append_pdf_regions_documents !== "function") return false;
+      try {
+        const res = await a.append_pdf_regions_documents();
+        if (res?.cancelled) return false;
+        if (!res?.ok || !res.document) {
+          showToast(res?.error || t("common.error"), "error");
+          return false;
+        }
+        const nextIdx = Number.isInteger(res.added_start_page)
+          ? res.added_start_page
+          : Math.max(0, (res.document.page_count || 1) - 1);
+        await applyLoadedDocumentResponse(res, {
+          keepRegions: true,
+          targetPage: nextIdx,
+        });
+        onChange?.();
+        showToast(
+          t("regions.pagesAppendedToast", { pages: res.document.page_count }),
+          "success"
+        );
+        return true;
+      } catch (err) {
+        showToast(err?.message || t("common.error"), "error");
+        return false;
+      }
+    });
+  }
+
+  async function movePageTo(fromIdx, toIdxRaw) {
+    if (isMutatingDoc) return false;
+    const a = api();
+    if (!a || !docInfo || typeof a.move_pdf_regions_page !== "function") return false;
+    const srcIdx = clamp(Number.parseInt(fromIdx, 10) || 0, 0, Math.max(0, docInfo.page_count - 1));
+    const toIdx = clamp(Number.parseInt(toIdxRaw, 10) || 0, 0, Math.max(0, docInfo.page_count - 1));
+    if (toIdx === srcIdx) return false;
+    return runDocMutation(async () => {
+      try {
+        const res = await a.move_pdf_regions_page(srcIdx, toIdx);
+        if (!res?.ok || !res.document) {
+          showToast(res?.error || t("common.error"), "error");
+          return false;
+        }
+        // Remap region page indices and per-page adjustments to match the new page order
+        for (const reg of regions) {
+          if (reg.page === srcIdx) {
+            reg.page = toIdx;
+          } else if (srcIdx < toIdx && reg.page > srcIdx && reg.page <= toIdx) {
+            reg.page -= 1;
+          } else if (srcIdx > toIdx && reg.page >= toIdx && reg.page < srcIdx) {
+            reg.page += 1;
+          }
+        }
+        remapAdjAfterMove(srcIdx, toIdx);
+        await applyLoadedDocumentResponse(res, {
+          keepRegions: true,
+          targetPage: toIdx,
+        });
+        onChange?.();
+        showToast(t("regions.pageMovedToast", { page: toIdx + 1 }), "success");
+        return true;
+      } catch (err) {
+        showToast(err?.message || t("common.error"), "error");
+        return false;
+      }
+    });
   }
 
   async function moveCurrentPage(delta) {
@@ -1425,6 +2006,7 @@ export function createPdfRegionsEditor({
   }
 
   async function deleteCurrentPage() {
+    if (isMutatingDoc) return false;
     const a = api();
     if (!a || !docInfo || docInfo.page_count <= 1) return false;
     if (typeof a.delete_pdf_regions_page !== "function") return false;
@@ -1437,35 +2019,37 @@ export function createPdfRegionsEditor({
       if (!confirmed) return false;
     }
     const delIdx = currentPage;
-    try {
-      const res = await a.delete_pdf_regions_page(delIdx);
-      if (!res?.ok || !res.document) {
-        showToast(res?.error || t("common.error"), "error");
+    return runDocMutation(async () => {
+      try {
+        const res = await a.delete_pdf_regions_page(delIdx);
+        if (!res?.ok || !res.document) {
+          showToast(res?.error || t("common.error"), "error");
+          return false;
+        }
+        regions = regions.filter((r) => r.page !== delIdx);
+        for (const reg of regions) {
+          if (reg.page > delIdx) reg.page -= 1;
+        }
+        remapAdjAfterDelete(delIdx);
+        const nextIdx = Math.min(delIdx, Math.max(0, res.document.page_count - 1));
+        await applyLoadedDocumentResponse(res, {
+          keepRegions: true,
+          targetPage: nextIdx,
+        });
+        onChange?.();
+        showToast(
+          t("regions.pageDeletedToast", { pages: res.document.page_count }),
+          "info"
+        );
+        return true;
+      } catch (err) {
+        showToast(err?.message || t("common.error"), "error");
         return false;
       }
-      regions = regions.filter((r) => r.page !== delIdx);
-      for (const reg of regions) {
-        if (reg.page > delIdx) reg.page -= 1;
-      }
-      remapAdjAfterDelete(delIdx);
-      const nextIdx = Math.min(delIdx, Math.max(0, res.document.page_count - 1));
-      await applyLoadedDocumentResponse(res, {
-        keepRegions: true,
-        targetPage: nextIdx,
-      });
-      onChange?.();
-      showToast(
-        t("regions.pageDeletedToast", { pages: res.document.page_count }),
-        "info"
-      );
-      return true;
-    } catch (err) {
-      showToast(err?.message || t("common.error"), "error");
-      return false;
-    }
+    });
   }
 
-  async function loadDocumentFromPath(path) {
+  async function _doLoadDocumentFromPath(path) {
     const a = api();
     if (!a || typeof a.load_pdf_regions_document !== "function") return false;
     try {
@@ -1490,7 +2074,19 @@ export function createPdfRegionsEditor({
     }
   }
 
-  async function loadDocumentFromBase64(filename, contentB64) {
+  async function loadDocumentFromPath(path) {
+    if (isMutatingDoc) return false;
+    const choice = await askReplaceOrAppend();
+    if (choice === "cancel") return false;
+    return runDocMutation(async () => {
+      if (choice === "append") {
+        return _doAppendDocumentsFromPaths([path]);
+      }
+      return _doLoadDocumentFromPath(path);
+    });
+  }
+
+  async function _doLoadDocumentFromBase64(filename, contentB64) {
     const a = api();
     if (!a || typeof a.load_pdf_regions_document_base64 !== "function") return false;
     try {
@@ -1513,6 +2109,18 @@ export function createPdfRegionsEditor({
       showToast(err?.message || t("common.error"), "error");
       return false;
     }
+  }
+
+  async function loadDocumentFromBase64(filename, contentB64) {
+    if (isMutatingDoc) return false;
+    const choice = await askReplaceOrAppend();
+    if (choice === "cancel") return false;
+    return runDocMutation(async () => {
+      if (choice === "append") {
+        return _doAppendDocumentsFromBase64([{ name: filename, data_b64: contentB64 }]);
+      }
+      return _doLoadDocumentFromBase64(filename, contentB64);
+    });
   }
 
   async function renderCurrentPagePreview({
@@ -1566,11 +2174,15 @@ export function createPdfRegionsEditor({
             return reg && reg.page !== currentPage;
           })
         );
-        preview.setSingleImage(resBase.page_image, {
-          pageIndex: currentPage,
-          totalPages: docInfo.page_count,
-          forceFit,
-        });
+        basePageImageCache.set(`${docInfo.path}::${currentPage}`, resBase.page_image);
+        lastRenderedPageImage = resBase.page_image;
+        if (!isComparingOriginal) {
+          preview.setSingleImage(resBase.page_image, {
+            pageIndex: currentPage,
+            totalPages: docInfo.page_count,
+            forceFit,
+          });
+        }
         emitPageMetrics(resBase.page_width_mm ?? null, resBase.page_height_mm ?? null);
         syncAllUi();
         return;
@@ -1603,13 +2215,16 @@ export function createPdfRegionsEditor({
       }
       overflowIds = nextOverflow;
 
-      preview.setSingleImage(res.page_image, {
-        pageIndex: currentPage,
-        totalPages: res.page_count || docInfo.page_count,
-        elapsedMs: res.elapsed_ms,
-        missing: res.ausentes || [],
-        forceFit,
-      });
+      lastRenderedPageImage = res.page_image;
+      if (!isComparingOriginal) {
+        preview.setSingleImage(res.page_image, {
+          pageIndex: currentPage,
+          totalPages: res.page_count || docInfo.page_count,
+          elapsedMs: res.elapsed_ms,
+          missing: res.ausentes || [],
+          forceFit,
+        });
+      }
       emitPageMetrics(res.page_width_mm ?? null, res.page_height_mm ?? null);
       syncAllUi();
     } catch (err) {
@@ -1628,6 +2243,10 @@ export function createPdfRegionsEditor({
     const clamped = clamp(Number(targetIdx) || 0, 0, Math.max(0, docInfo.page_count - 1));
     if (clamped === currentPage) return;
     currentPage = clamped;
+    if (isComparingOriginal) {
+      isComparingOriginal = false;
+      getStageHostEl()?.classList.remove("comparing-original");
+    }
     const samePage = getPageRegions(currentPage);
     selectedId = samePage.length > 0 ? samePage[0].id : null;
     syncAllUi();
@@ -1822,8 +2441,11 @@ export function createPdfRegionsEditor({
       wrapSelection(`[cor=${norm}]`, "[/cor]");
       return true;
     }
-    reg.cor_hex = norm;
-    onChange?.();
+    if (reg.cor_hex !== norm) {
+      pushHistoryBeforeMutation();
+      reg.cor_hex = norm;
+      onChange?.();
+    }
     renderDetailCard();
     schedulePreviewRender();
     return true;
@@ -1860,12 +2482,13 @@ export function createPdfRegionsEditor({
     const hadColor = reg.cor_hex !== null;
     const cleaned = reg.text.replace(/\[(?:cor|color)=[^\]]*\]|\[\/(?:cor|color)\]/gi, "");
     const textChanged = cleaned !== reg.text;
-    reg.cor_hex = null;
-    reg.text = cleaned;
-    if (textInputEl) {
-      textInputEl.value = cleaned;
-    }
     if (hadColor || textChanged) {
+      pushHistoryBeforeMutation();
+      reg.cor_hex = null;
+      reg.text = cleaned;
+      if (textInputEl) {
+        textInputEl.value = cleaned;
+      }
       onChange?.();
       syncAllUi({ forceSyncInputs: true });
       schedulePreviewRender();
@@ -2007,8 +2630,14 @@ export function createPdfRegionsEditor({
     syncSequenceCounters();
     overflowIds = new Set();
     currentPage = 0;
+    basePageImageCache.clear();
+    isComparingOriginal = false;
+    getStageHostEl()?.classList.remove("comparing-original");
+    lastRenderedPageImage = pdfDocInfo?.page_image || null;
     preparedMapInfo = null;
+    clearHistory();
     closeJsonModal();
+    closeReplicateModal();
 
     if (pdfDocInfo?.document && !pdfDocInfo.missing) {
       docInfo = buildDocInfoFromMeta(pdfDocInfo.document);
@@ -2075,8 +2704,15 @@ export function createPdfRegionsEditor({
     deleteCurrentPage();
   });
 
-  function updateCurrentPageAdj(patch, { refreshThumbs = true } = {}) {
+  function updateCurrentPageAdj(
+    patch,
+    { refreshThumbs = true, recordHistory = true } = {}
+  ) {
     if (!docInfo) return;
+    if (recordHistory) {
+      pushHistoryBeforeMutation();
+    }
+    basePageImageCache.clear();
     const next = { ...getPageAdj(currentPage), ...patch };
     setPageAdj(currentPage, next);
     syncAdjustmentsUi();
@@ -2113,23 +2749,49 @@ export function createPdfRegionsEditor({
     });
   }
 
+  whitePointSliderEl?.addEventListener("pointerdown", () => {
+    pendingSliderSnapshot = captureHistorySnapshot();
+  });
   whitePointSliderEl?.addEventListener("input", () => {
+    if (!pendingSliderSnapshot) {
+      pendingSliderSnapshot = captureHistorySnapshot();
+    }
     const wp = Math.round(clamp(Number.parseFloat(whitePointSliderEl.value) || 255, 180, 255));
     if (whitePointValEl) whitePointValEl.textContent = String(wp);
-    updateCurrentPageAdj({ white_point: wp }, { refreshThumbs: false });
+    updateCurrentPageAdj(
+      { white_point: wp },
+      { refreshThumbs: false, recordHistory: false }
+    );
   });
-  whitePointSliderEl?.addEventListener("change", () =>
-    refreshThumbnails([currentPage])
-  );
+  whitePointSliderEl?.addEventListener("change", () => {
+    if (pendingSliderSnapshot) {
+      pushHistorySnapshot(pendingSliderSnapshot);
+      pendingSliderSnapshot = null;
+    }
+    refreshThumbnails([currentPage]);
+  });
 
+  blackPointSliderEl?.addEventListener("pointerdown", () => {
+    pendingSliderSnapshot = captureHistorySnapshot();
+  });
   blackPointSliderEl?.addEventListener("input", () => {
+    if (!pendingSliderSnapshot) {
+      pendingSliderSnapshot = captureHistorySnapshot();
+    }
     const bp = Math.round(clamp(Number.parseFloat(blackPointSliderEl.value) || 0, 0, 120));
     if (blackPointValEl) blackPointValEl.textContent = String(bp);
-    updateCurrentPageAdj({ black_point: bp }, { refreshThumbs: false });
+    updateCurrentPageAdj(
+      { black_point: bp },
+      { refreshThumbs: false, recordHistory: false }
+    );
   });
-  blackPointSliderEl?.addEventListener("change", () =>
-    refreshThumbnails([currentPage])
-  );
+  blackPointSliderEl?.addEventListener("change", () => {
+    if (pendingSliderSnapshot) {
+      pushHistorySnapshot(pendingSliderSnapshot);
+      pendingSliderSnapshot = null;
+    }
+    refreshThumbnails([currentPage]);
+  });
 
   grayscaleChkEl?.addEventListener("change", () => {
     updateCurrentPageAdj({ grayscale: Boolean(grayscaleChkEl.checked) });
@@ -2151,6 +2813,8 @@ export function createPdfRegionsEditor({
 
   adjApplyAllBtn?.addEventListener("click", () => {
     if (!docInfo) return;
+    pushHistoryBeforeMutation();
+    basePageImageCache.clear();
     const cur = getPageAdj(currentPage);
     const active = isAdjActive(cur);
     for (let i = 0; i < docInfo.page_count; i += 1) {
@@ -2168,12 +2832,26 @@ export function createPdfRegionsEditor({
 
   adjResetBtn?.addEventListener("click", () => {
     if (!docInfo) return;
+    pushHistoryBeforeMutation();
+    basePageImageCache.clear();
     delete pageAdjustments[String(currentPage)];
     syncAllUi();
     onChange?.();
     schedulePreviewRender();
     refreshThumbnails([currentPage]);
     showToast(t("pageAdj.resetToast"), "info");
+  });
+
+  undoBtn?.addEventListener("click", () => {
+    undo();
+  });
+
+  redoBtn?.addEventListener("click", () => {
+    redo();
+  });
+
+  compareOriginalBtn?.addEventListener("click", () => {
+    setCompareOriginal(!isComparingOriginal);
   });
 
   toggleOverlayBtn?.addEventListener("click", () => {
@@ -2198,7 +2876,10 @@ export function createPdfRegionsEditor({
   colorSelectEl?.addEventListener("change", () => {
     const reg = getSelectedRegion();
     if (!reg) return;
-    reg.cor_hex = colorSelectEl.value ? normalizeHex(colorSelectEl.value) : null;
+    const next = colorSelectEl.value ? normalizeHex(colorSelectEl.value) : null;
+    if (next === reg.cor_hex) return;
+    pushHistoryBeforeMutation();
+    reg.cor_hex = next;
     onChange?.();
     schedulePreviewRender();
   });
@@ -2210,6 +2891,7 @@ export function createPdfRegionsEditor({
     const prev = reg.escala;
     if (!raw) {
       if (prev === null) return;
+      pushHistoryBeforeMutation();
       reg.escala = null;
     } else {
       const val = Number(raw);
@@ -2220,6 +2902,7 @@ export function createPdfRegionsEditor({
       const clamped = Math.min(2.5, Math.max(0.15, val));
       scaleInputEl.value = String(clamped);
       if (clamped === prev) return;
+      pushHistoryBeforeMutation();
       reg.escala = clamped;
     }
     onChange?.();
@@ -2233,6 +2916,7 @@ export function createPdfRegionsEditor({
     const prev = reg.espacamento_linha_mm;
     if (!raw) {
       if (prev === null) return;
+      pushHistoryBeforeMutation();
       reg.espacamento_linha_mm = null;
     } else {
       const val = Number(raw);
@@ -2243,6 +2927,7 @@ export function createPdfRegionsEditor({
       const clamped = Math.min(60, Math.max(2, val));
       lineMmInputEl.value = String(clamped);
       if (clamped === prev) return;
+      pushHistoryBeforeMutation();
       reg.espacamento_linha_mm = clamped;
     }
     onChange?.();
@@ -2253,7 +2938,10 @@ export function createPdfRegionsEditor({
     const reg = getSelectedRegion();
     if (!reg) return;
     const next = String(alignSelectEl.value || "left").toLowerCase();
-    reg.align = REGION_ALIGNS.has(next) ? next : "left";
+    const norm = REGION_ALIGNS.has(next) ? next : "left";
+    if (norm === reg.align) return;
+    pushHistoryBeforeMutation();
+    reg.align = norm;
     onChange?.();
     schedulePreviewRender();
   });
@@ -2262,7 +2950,10 @@ export function createPdfRegionsEditor({
     const reg = getSelectedRegion();
     if (!reg) return;
     const next = String(valignSelectEl.value || "top").toLowerCase();
-    reg.valign = REGION_VALIGNS.has(next) ? next : "top";
+    const norm = REGION_VALIGNS.has(next) ? next : "top";
+    if (norm === reg.valign) return;
+    pushHistoryBeforeMutation();
+    reg.valign = norm;
     onChange?.();
     schedulePreviewRender();
   });
@@ -2271,7 +2962,10 @@ export function createPdfRegionsEditor({
     const reg = getSelectedRegion();
     if (!reg) return;
     const next = String(bgFillSelectEl.value || "transparent").toLowerCase();
-    reg.bg_fill = REGION_BG_FILLS.has(next) ? next : "transparent";
+    const norm = REGION_BG_FILLS.has(next) ? next : "transparent";
+    if (norm === reg.bg_fill) return;
+    pushHistoryBeforeMutation();
+    reg.bg_fill = norm;
     onChange?.();
     schedulePreviewRender();
   });
@@ -2280,7 +2974,10 @@ export function createPdfRegionsEditor({
     const reg = getSelectedRegion();
     if (!reg) return;
     const next = String(bgShapeSelectEl.value || "rect").toLowerCase();
-    reg.bg_shape = REGION_BG_SHAPES.has(next) ? next : "rect";
+    const norm = REGION_BG_SHAPES.has(next) ? next : "rect";
+    if (norm === reg.bg_shape) return;
+    pushHistoryBeforeMutation();
+    reg.bg_shape = norm;
     onChange?.();
     renderOverlayBoxes();
     schedulePreviewRender();
@@ -2289,9 +2986,11 @@ export function createPdfRegionsEditor({
   paddingInputEl?.addEventListener("change", () => {
     const reg = getSelectedRegion();
     if (!reg) return;
-    const val = clamp(Number.parseFloat(paddingInputEl.value) || 0, 0, 25);
+    const val = Math.round(clamp(Number.parseFloat(paddingInputEl.value) || 0, 0, 25) * 100) / 100;
     paddingInputEl.value = String(val);
-    reg.padding_pct = Math.round(val * 100) / 100;
+    if (val === reg.padding_pct) return;
+    pushHistoryBeforeMutation();
+    reg.padding_pct = val;
     onChange?.();
     schedulePreviewRender();
   });
@@ -2299,9 +2998,11 @@ export function createPdfRegionsEditor({
   rotationInputEl?.addEventListener("change", () => {
     const reg = getSelectedRegion();
     if (!reg) return;
-    const val = clamp(Number.parseFloat(rotationInputEl.value) || 0, -180, 180);
+    const val = Math.round(clamp(Number.parseFloat(rotationInputEl.value) || 0, -180, 180) * 100) / 100;
     rotationInputEl.value = String(val);
-    reg.rotation_deg = Math.round(val * 100) / 100;
+    if (val === reg.rotation_deg) return;
+    pushHistoryBeforeMutation();
+    reg.rotation_deg = val;
     onChange?.();
     renderOverlayBoxes();
     schedulePreviewRender();
@@ -2312,6 +3013,8 @@ export function createPdfRegionsEditor({
     if (!reg) return;
     const val = Math.round(clamp(Number.parseFloat(outlinePxInputEl.value) || 0, 0, 12));
     outlinePxInputEl.value = String(val);
+    if (val === reg.outline_px) return;
+    pushHistoryBeforeMutation();
     reg.outline_px = val;
     onChange?.();
     schedulePreviewRender();
@@ -2321,6 +3024,8 @@ export function createPdfRegionsEditor({
     const reg = getSelectedRegion();
     if (!reg) return;
     const norm = normalizeHex(outlineColorInputEl.value) || "#FFFFFF";
+    if (norm === reg.outline_color) return;
+    pushHistoryBeforeMutation();
     reg.outline_color = norm;
     onChange?.();
     schedulePreviewRender();
@@ -2337,6 +3042,7 @@ export function createPdfRegionsEditor({
     if (!reg || !presetSelectEl?.value) return;
     const preset = getAllPresets().find((p) => p.id === presetSelectEl.value);
     if (!preset) return;
+    pushHistoryBeforeMutation();
     if (preset.cor_hex !== undefined) reg.cor_hex = preset.cor_hex || null;
     if (preset.escala !== undefined) reg.escala = preset.escala;
     if (preset.espacamento_linha_mm !== undefined) {
@@ -2560,6 +3266,7 @@ export function createPdfRegionsEditor({
         return;
       }
 
+      pushHistoryBeforeMutation();
       if (scope === "current") {
         const kept = regions.filter((r) => r.page !== currentPage);
         const usedIds = new Set(kept.map((r) => r.id));
@@ -2726,6 +3433,7 @@ export function createPdfRegionsEditor({
         return;
       }
       const nextRegions = Array.isArray(res.regions) ? res.regions : [];
+      pushHistoryBeforeMutation();
       regions = nextRegions.map((r, idx) =>
         normalizeRegionFromBackend(r, `Q${idx + 1}`)
       );
@@ -2807,6 +3515,7 @@ export function createPdfRegionsEditor({
         return;
       }
       const nextRegions = Array.isArray(res.regions) ? res.regions : [];
+      pushHistoryBeforeMutation();
       regions = nextRegions.map((r, idx) =>
         normalizeRegionFromBackend(r, `Q${idx + 1}`)
       );
@@ -2895,10 +3604,278 @@ export function createPdfRegionsEditor({
     }
   });
 
+  // AcroForm deterministic detection (A4-04 Part 1)
+  async function detectAcroformFields() {
+    const a = api();
+    if (!a || !docInfo || isMutatingDoc || isDetectingAcroform) return;
+    if (typeof a.detect_pdf_acroform_regions !== "function") return;
+    isDetectingAcroform = true;
+    syncDocMutationUi();
+    try {
+      const res = await a.detect_pdf_acroform_regions(null);
+      if (!res?.ok) {
+        showToast(res?.error || t("common.error"), "error");
+        return;
+      }
+      if (!res.has_acroform || !Array.isArray(res.regions) || res.regions.length === 0) {
+        showToast(t("regions.acroformNoneToast"), "info");
+        return;
+      }
+      const added = [];
+      for (const raw of res.regions) {
+        const pIdx = clamp(
+          Number.parseInt(raw.page_index ?? raw.page ?? 0, 10) || 0,
+          0,
+          Math.max(0, docInfo.page_count - 1)
+        );
+        const cand = normalizeRegionFromBackend(
+          {
+            ...raw,
+            id: "tmp",
+            page: pIdx,
+            text: "",
+          },
+          "tmp"
+        );
+        const samePage = regions.filter((r) => r.page === pIdx);
+        const alreadyInAdded = added.filter((r) => r.page === pIdx);
+        if (
+          samePage.some((r) => boxIoU(r, cand) > ACROFORM_DEDUP_IOU) ||
+          alreadyInAdded.some((r) => boxIoU(r, cand) > ACROFORM_DEDUP_IOU)
+        ) {
+          continue;
+        }
+        added.push(cand);
+      }
+      if (added.length === 0) {
+        showToast(t("regions.acroformAlreadyMappedToast"), "info");
+        return;
+      }
+      pushHistoryBeforeMutation();
+      const usedIds = new Set(regions.map((r) => r.id));
+      for (const item of added) {
+        let newId = `r_${nextRegionSeq++}`;
+        while (usedIds.has(newId)) {
+          newId = `r_${nextRegionSeq++}`;
+        }
+        usedIds.add(newId);
+        item.id = newId;
+        regions.push(item);
+      }
+      syncSequenceCounters();
+      showBoxes = true;
+      if (getPageRegions(currentPage).length === 0) {
+        currentPage = added[0].page;
+      }
+      const pageRegs = getPageRegions(currentPage);
+      selectedId = pageRegs.length > 0 ? pageRegs[0].id : null;
+      onChange?.();
+      syncAllUi({ forceSyncInputs: true });
+      refreshThumbnails();
+      showToast(
+        t("regions.acroformAddedToast", {
+          count: added.length,
+          pages: Array.isArray(res.pages_with_fields) ? res.pages_with_fields.length : 1,
+        }),
+        "success"
+      );
+    } catch (err) {
+      showToast(err?.message || t("common.error"), "error");
+    } finally {
+      isDetectingAcroform = false;
+      syncDocMutationUi();
+    }
+  }
+
+  // Replicate regions modal (A4-04 Part 1)
+  function showReplicateError(message) {
+    if (!replicateErrorEl) return;
+    if (!message) {
+      replicateErrorEl.textContent = "";
+      replicateErrorEl.classList.add("is-hidden");
+      return;
+    }
+    replicateErrorEl.textContent = String(message);
+    replicateErrorEl.classList.remove("is-hidden");
+  }
+
+  function syncReplicateModalControls() {
+    if (replicateCustomRangeWrapEl && replicateTargetSelectEl) {
+      replicateCustomRangeWrapEl.classList.toggle(
+        "is-hidden",
+        replicateTargetSelectEl.value !== "custom"
+      );
+    }
+  }
+
+  function openReplicateModal() {
+    if (!replicateModalEl || !docInfo) return;
+    if (docInfo.page_count <= 1) {
+      showToast(t("regions.replicateNeedMultiPageToast"), "warning");
+      return;
+    }
+    const pageRegs = getPageRegions(currentPage);
+    if (pageRegs.length === 0) {
+      showToast(t("regions.replicateNoSourceToast"), "warning");
+      return;
+    }
+    if (replicateSourceSelectEl) {
+      replicateSourceSelectEl.value = getSelectedRegion() ? "selected" : "page_all";
+    }
+    if (replicateTargetSelectEl) {
+      replicateTargetSelectEl.value = "all";
+    }
+    if (replicateCustomRangeInputEl) {
+      replicateCustomRangeInputEl.value = "";
+    }
+    if (replicateCopyTextChkEl) {
+      replicateCopyTextChkEl.checked = false;
+    }
+    showReplicateError("");
+    syncReplicateModalControls();
+    replicateModalEl.classList.remove("is-hidden");
+  }
+
+  function closeReplicateModal() {
+    if (!replicateModalEl) return;
+    replicateModalEl.classList.add("is-hidden");
+    showReplicateError("");
+  }
+
+  function confirmReplicateRegions() {
+    if (!docInfo) return;
+    const sourceMode =
+      replicateSourceSelectEl?.value === "page_all" ? "page_all" : "selected";
+    const sources =
+      sourceMode === "selected"
+        ? getSelectedRegion()
+          ? [getSelectedRegion()]
+          : []
+        : getPageRegions(currentPage);
+    if (sources.length === 0) {
+      showReplicateError(t("regions.replicateNoSourceToast"));
+      return;
+    }
+
+    const total = docInfo.page_count;
+    const targetMode = replicateTargetSelectEl?.value || "all";
+    let targetPages = [];
+    if (targetMode === "all") {
+      for (let i = 0; i < total; i += 1) {
+        if (i !== currentPage) targetPages.push(i);
+      }
+    } else if (targetMode === "following") {
+      for (let i = currentPage + 1; i < total; i += 1) {
+        targetPages.push(i);
+      }
+    } else if (targetMode === "even") {
+      for (let i = 0; i < total; i += 1) {
+        if (i !== currentPage && (i + 1) % 2 === 0) targetPages.push(i);
+      }
+    } else if (targetMode === "odd") {
+      for (let i = 0; i < total; i += 1) {
+        if (i !== currentPage && (i + 1) % 2 === 1) targetPages.push(i);
+      }
+    } else if (targetMode === "custom") {
+      const parsed = parsePageRange(
+        replicateCustomRangeInputEl?.value || "",
+        total,
+        currentPage
+      );
+      if (!parsed.ok || parsed.pages.length === 0) {
+        showReplicateError(t("regions.replicateInvalidRangeError", { max: total }));
+        replicateCustomRangeInputEl?.focus();
+        return;
+      }
+      targetPages = parsed.pages;
+    }
+
+    if (targetPages.length === 0) {
+      showReplicateError(t("regions.replicateNoTargetToast"));
+      return;
+    }
+
+    const copyText = Boolean(replicateCopyTextChkEl?.checked);
+    const toCreate = [];
+    for (const pIdx of targetPages) {
+      const existingOnTarget = regions.filter((r) => r.page === pIdx);
+      for (const src of sources) {
+        if (existingOnTarget.some((r) => boxIoU(r, src) > REPLICATE_DEDUP_IOU)) {
+          continue;
+        }
+        toCreate.push({
+          ...src,
+          page: pIdx,
+          text: copyText ? src.text : "",
+        });
+      }
+    }
+
+    if (toCreate.length === 0) {
+      closeReplicateModal();
+      showToast(t("regions.replicateNoneAddedToast"), "info");
+      return;
+    }
+
+    pushHistoryBeforeMutation();
+    const usedIds = new Set(regions.map((r) => r.id));
+    for (const item of toCreate) {
+      let newId = `r_${nextRegionSeq++}`;
+      while (usedIds.has(newId)) {
+        newId = `r_${nextRegionSeq++}`;
+      }
+      usedIds.add(newId);
+      item.id = newId;
+      regions.push(item);
+    }
+    syncSequenceCounters();
+    closeReplicateModal();
+    onChange?.();
+    syncAllUi();
+    refreshThumbnails(targetPages);
+    showToast(
+      t("regions.replicateDoneToast", {
+        count: toCreate.length,
+        pages: targetPages.length,
+      }),
+      "success"
+    );
+  }
+
+  detectAcroformBtn?.addEventListener("click", () => {
+    detectAcroformFields();
+  });
+  replicateBtn?.addEventListener("click", () => {
+    openReplicateModal();
+  });
+  replicateCloseBtn?.addEventListener("click", () => {
+    closeReplicateModal();
+  });
+  replicateCancelBtn?.addEventListener("click", () => {
+    closeReplicateModal();
+  });
+  replicateConfirmBtn?.addEventListener("click", () => {
+    confirmReplicateRegions();
+  });
+  replicateTargetSelectEl?.addEventListener("change", () => {
+    syncReplicateModalControls();
+    showReplicateError("");
+  });
+  replicateModalEl?.addEventListener("click", (e) => {
+    if (e.target === replicateModalEl) closeReplicateModal();
+  });
+
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && autofillModalEl && !autofillModalEl.classList.contains("is-hidden")) {
-      e.preventDefault();
-      closeJsonModal();
+    if (e.key === "Escape") {
+      if (replicateModalEl && !replicateModalEl.classList.contains("is-hidden")) {
+        e.preventDefault();
+        closeReplicateModal();
+        return;
+      }
+      if (autofillModalEl && !autofillModalEl.classList.contains("is-hidden")) {
+        e.preventDefault();
+        closeJsonModal();
+      }
     }
   });
 
@@ -2930,6 +3907,7 @@ export function createPdfRegionsEditor({
         showToast(res?.error || t("common.error"), "error");
         return;
       }
+      pushHistoryBeforeMutation();
       reg.escala = Number(res.escala);
       onChange?.();
       renderDetailCard({ forceSyncInputs: true });
@@ -2962,10 +3940,33 @@ export function createPdfRegionsEditor({
   textInputEl?.addEventListener("select", recordTextareaSelection);
 
   window.addEventListener("keydown", (e) => {
-    if (!isModeActive?.() || !selectedId) return;
-    if (e.key !== "Delete" && e.key !== "Backspace") return;
+    if (!isModeActive?.() || e.isComposing) return;
     if (hasOpenModal()) return;
     if (isEditableFocused()) return;
+
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey) {
+      const key = e.key.toLowerCase();
+      const isZ = e.code === "KeyZ" || key === "z";
+      const isY = e.code === "KeyY" || key === "y";
+      if (isZ && !e.shiftKey) {
+        if (undoStack.length > 0) {
+          e.preventDefault();
+          undo();
+        }
+        return;
+      }
+      if (isY || (isZ && e.shiftKey)) {
+        if (redoStack.length > 0) {
+          e.preventDefault();
+          redo();
+        }
+        return;
+      }
+    }
+
+    if (!selectedId) return;
+    if (e.key !== "Delete" && e.key !== "Backspace") return;
     e.preventDefault();
     deleteRegionById(selectedId);
   });
@@ -2973,6 +3974,10 @@ export function createPdfRegionsEditor({
   return {
     hasDocument: () => Boolean(docInfo),
     isShowingBoxes: () => Boolean(showBoxes && docInfo),
+    canUndo: () => undoStack.length > 0,
+    canRedo: () => redoStack.length > 0,
+    undo,
+    redo,
     shouldIgnorePan: (e) => {
       if (e?.button === 1 || preview?.isSpacePanActive?.()) return false;
       return Boolean(
@@ -3002,7 +4007,10 @@ export function createPdfRegionsEditor({
       thumbsSeq += 1;
       preview.setLoading(false);
       finishInteraction();
+      isComparingOriginal = false;
+      getStageHostEl()?.classList.remove("comparing-original");
       closeJsonModal({ force: true });
+      closeReplicateModal();
       syncOverlayVisibility();
       thumbsRailEl?.classList.add("is-hidden");
     },

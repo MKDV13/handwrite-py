@@ -15,9 +15,12 @@ export function createModals() {
     if (hasAction) {
       const actionBtn = document.createElement("button");
       actionBtn.type = "button";
-      actionBtn.className = "btn btn-sm toast-action";
+      actionBtn.className = "btn btn-sm toast-action toast-action-btn";
       actionBtn.textContent = options.actionLabel;
+      let acted = false;
       actionBtn.addEventListener("click", () => {
+        if (acted) return;
+        acted = true;
         toast.remove();
         options.onAction();
       });
@@ -87,13 +90,80 @@ export function createModals() {
     });
   }
 
+  function chooseAction(title, message, options = null) {
+    if (activeConfirmResolve) {
+      return Promise.resolve("cancel");
+    }
+
+    const modal = document.getElementById("modal-confirm");
+    const titleEl = document.getElementById("modal-confirm-title");
+    const msgEl = document.getElementById("modal-confirm-message");
+    const yesBtn = document.getElementById("btn-confirm-yes");
+    const noBtn = document.getElementById("btn-confirm-no");
+
+    const origYesLabel = yesBtn.textContent;
+    const origNoLabel = noBtn.textContent;
+    if (options?.replaceLabel) {
+      yesBtn.textContent = String(options.replaceLabel);
+    }
+    if (options?.cancelLabel) {
+      noBtn.textContent = String(options.cancelLabel);
+    }
+
+    const appendBtn = document.createElement("button");
+    appendBtn.type = "button";
+    appendBtn.className = "btn";
+    appendBtn.textContent = String(options?.appendLabel || "Append");
+    if (yesBtn.parentElement) {
+      yesBtn.parentElement.insertBefore(appendBtn, yesBtn);
+    }
+
+    titleEl.textContent = title;
+    msgEl.textContent = message;
+    modal.classList.remove("is-hidden");
+
+    return new Promise((resolve) => {
+      activeConfirmResolve = resolve;
+      const cleanup = (answer) => {
+        modal.classList.add("is-hidden");
+        yesBtn.textContent = origYesLabel;
+        noBtn.textContent = origNoLabel;
+        appendBtn.remove();
+        yesBtn.removeEventListener("click", onReplace);
+        appendBtn.removeEventListener("click", onAppend);
+        noBtn.removeEventListener("click", onCancel);
+        window.removeEventListener("keydown", onKeyDown);
+        activeConfirmResolve = null;
+        resolve(answer);
+      };
+      const onReplace = () => cleanup("replace");
+      const onAppend = () => cleanup("append");
+      const onCancel = () => cleanup("cancel");
+      const onKeyDown = (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          cleanup("cancel");
+        }
+      };
+      yesBtn.addEventListener("click", onReplace);
+      appendBtn.addEventListener("click", onAppend);
+      noBtn.addEventListener("click", onCancel);
+      window.addEventListener("keydown", onKeyDown);
+    });
+  }
+
   function isAnyModalOpen() {
-    for (const id of ["modal-confirm", "modal-new-profile", "modal-digital-pad"]) {
+    for (const id of [
+      "modal-confirm",
+      "modal-new-profile",
+      "modal-digital-pad",
+      "replicate-regions-modal",
+    ]) {
       const el = document.getElementById(id);
       if (el && !el.classList.contains("is-hidden")) return true;
     }
     return false;
   }
 
-  return { showToast, confirmAction, isAnyModalOpen };
+  return { showToast, confirmAction, chooseAction, isAnyModalOpen };
 }

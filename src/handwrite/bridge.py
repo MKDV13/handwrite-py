@@ -59,6 +59,10 @@ from handwrite.profiles import (
 )
 
 _LAZY_BRIDGE_EXPORTS: dict[str, tuple[str, str]] = {
+    "extrair_campos_acroform_pdf": (
+        "handwrite.acroform",
+        "extrair_campos_acroform_pdf",
+    ),
     **{
         name: ("handwrite.artbook", name)
         for name in (
@@ -776,6 +780,7 @@ class HandwriteBridge(
                 self._resource_dir = self._base_dir
 
         self._state_lock = threading.RLock()
+        self._pdf_doc_mutation_lock = threading.RLock()
         self._window = window
         self._native_drop_enabled: bool = False
         self._figures: dict[str, dict[str, Any]] = {}

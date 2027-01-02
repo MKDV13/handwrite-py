@@ -436,6 +436,15 @@
                   <span id="pdf-doc-name" class="paper-filename" data-i18n="regions.noDoc">Nenhuma lista carregada</span>
                 </div>
 
+                <div class="regions-tools-bar" role="toolbar" aria-label="Ferramentas de regiões" data-i18n-aria-label="regions.toolsBarAria">
+                  <div class="regions-history-group">
+                    <button id="btn-regions-undo" class="btn btn-sm" type="button" disabled data-i18n="regions.undoBtn" data-i18n-title="regions.undoTitle" data-i18n-aria-label="regions.undoTitle" title="Desfazer última ação em regiões (Ctrl+Z)" aria-label="Desfazer última ação em regiões (Ctrl+Z)">↶</button>
+                    <button id="btn-regions-redo" class="btn btn-sm" type="button" disabled data-i18n="regions.redoBtn" data-i18n-title="regions.redoTitle" data-i18n-aria-label="regions.redoTitle" title="Refazer última ação em regiões (Ctrl+Y)" aria-label="Refazer última ação em regiões (Ctrl+Y)">↷</button>
+                  </div>
+                  <button id="btn-detect-acroform" class="btn btn-sm" type="button" disabled data-i18n="regions.detectAcroformBtn" data-i18n-title="regions.detectAcroformTitle" title="Detectar campos preenchíveis AcroForm neste PDF">AcroForm</button>
+                  <button id="btn-replicate-regions" class="btn btn-sm" type="button" disabled data-i18n="regions.replicateBtn" data-i18n-title="regions.replicateTitle" title="Replicar caixa selecionada ou da página atual para outras páginas">Replicar</button>
+                </div>
+
                 <div id="regions-page-ops" class="regions-page-ops is-hidden">
                   <button id="btn-page-move-prev" class="btn btn-sm" type="button" data-i18n="regions.movePagePrev">← Mover</button>
                   <button id="btn-page-move-next" class="btn btn-sm" type="button" data-i18n="regions.movePageNext">Mover →</button>
@@ -1019,6 +1028,7 @@
 
                   <div class="preview-zoom">
                     <button id="btn-toggle-regions-overlay" class="btn btn-sm preview-hud-btn is-hidden" type="button" data-i18n="regions.toggleBoxesHide">Ocultar caixas</button>
+                    <button id="btn-regions-compare-original" class="btn btn-sm preview-hud-btn is-hidden" type="button" aria-pressed="false" data-i18n="regions.compareOriginal" data-i18n-title="regions.compareOriginalTitle" title="Alternar visualização da página base original limpa">Ver original</button>
                     <button
                       id="btn-zoom-out"
                       class="btn btn-sm preview-hud-btn"
@@ -1625,6 +1635,46 @@
       <div class="modal-actions">
         <button id="btn-confirm-no" class="btn" type="button" data-i18n="common.cancel">Cancelar</button>
         <button id="btn-confirm-yes" class="btn btn-primary" type="button" data-i18n="common.confirm">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Replicar Caixas entre Páginas -->
+  <div id="replicate-regions-modal" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="replicate-regions-modal-title">
+    <div class="modal-card modal-card-replicate">
+      <div class="modal-autofill-header">
+        <h3 id="replicate-regions-modal-title" class="modal-title" data-i18n="regions.replicateModalTitle">Replicar caixas</h3>
+        <button id="btn-replicate-close" class="region-item-delete" type="button" data-i18n-aria-label="common.cancel" data-i18n-title="common.cancel" aria-label="Cancelar" title="Cancelar">×</button>
+      </div>
+      <div class="field-row">
+        <label class="control-label" for="replicate-source-select" data-i18n="regions.replicateSourceLabel">Origem</label>
+        <select id="replicate-source-select" class="select">
+          <option value="selected" data-i18n="regions.replicateSourceSelected">Caixa selecionada</option>
+          <option value="page_all" data-i18n="regions.replicateSourcePageAll">Todas as caixas da página atual</option>
+        </select>
+      </div>
+      <div class="field-row">
+        <label class="control-label" for="replicate-target-select" data-i18n="regions.replicateTargetLabel">Páginas de destino</label>
+        <select id="replicate-target-select" class="select">
+          <option value="all" data-i18n="regions.replicateTargetAll">Todas as outras páginas</option>
+          <option value="following" data-i18n="regions.replicateTargetFollowing">Páginas seguintes</option>
+          <option value="even" data-i18n="regions.replicateTargetEven">Páginas pares</option>
+          <option value="odd" data-i18n="regions.replicateTargetOdd">Páginas ímpares</option>
+          <option value="custom" data-i18n="regions.replicateTargetCustom">Intervalo personalizado</option>
+        </select>
+      </div>
+      <div id="replicate-custom-range-wrap" class="field-row is-hidden">
+        <label class="control-label" for="replicate-custom-range-input" data-i18n="regions.replicateRangeLabel">Intervalo (ex.: 2-5, 8)</label>
+        <input id="replicate-custom-range-input" class="input" type="text" placeholder="2-5, 8" data-i18n-placeholder="regions.replicateRangePlaceholder" />
+      </div>
+      <label class="check-row">
+        <input id="chk-replicate-copy-text" type="checkbox" />
+        <span data-i18n="regions.replicateCopyText">Copiar também o texto das caixas</span>
+      </label>
+      <div id="replicate-regions-error" class="status-box is-error is-hidden"></div>
+      <div class="modal-actions">
+        <button id="btn-replicate-cancel" class="btn" type="button" data-i18n="common.cancel">Cancelar</button>
+        <button id="btn-replicate-confirm" class="btn btn-primary" type="button" data-i18n="regions.replicateConfirmBtn">Replicar</button>
       </div>
     </div>
   </div>

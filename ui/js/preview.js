@@ -115,6 +115,7 @@ export function createPreview({
 
   function updateTransform() {
     stageEl.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+    stageEl.style.setProperty("--preview-zoom", String(zoom));
     zoomLabelEl.textContent = `${Math.round(zoom * 100)}%`;
     updatePanClasses();
   }
@@ -265,8 +266,10 @@ export function createPreview({
     pages = [];
     currentIndex = 0;
     isManualZoom = false;
+    zoom = 1.0;
     panX = 0;
     panY = 0;
+    stageEl.style.setProperty("--preview-zoom", "1");
     lastElapsedMs = null;
     lastMissing = [];
     if (externalNavHandler) {
@@ -321,6 +324,7 @@ export function createPreview({
 
   prevBtn.disabled = true;
   nextBtn.disabled = true;
+  stageEl.style.setProperty("--preview-zoom", String(zoom));
 
   // Controls
   prevBtn.addEventListener("click", () => {
@@ -522,6 +526,7 @@ export function createPreview({
     setExternalNavHandler,
     clear,
     fitToViewport,
+    getZoom: () => zoom,
     isSpacePanActive: () => isSpacePressed,
     syncInteractionMode: () => updatePanClasses(),
     refreshLabels: () => {

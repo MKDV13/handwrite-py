@@ -236,7 +236,7 @@ function getApi() {
 }
 
 const modalController = createModals();
-const { showToast, confirmAction } = modalController;
+const { showToast, confirmAction, chooseAction } = modalController;
 // The modal module owns activeConfirmResolve and its listener cleanup.
 
 function isShortcutsModalOpen() {
@@ -262,7 +262,9 @@ function isAnyModalOpen() {
   if (isShortcutsModalOpen()) return true;
   if (isTemplatesModalOpen()) return true;
   const autofillModal = document.getElementById("modal-autofill-json");
-  return Boolean(autofillModal && !autofillModal.classList.contains("is-hidden"));
+  if (autofillModal && !autofillModal.classList.contains("is-hidden")) return true;
+  const replicateModal = document.getElementById("replicate-regions-modal");
+  return Boolean(replicateModal && !replicateModal.classList.contains("is-hidden"));
 }
 
 function isEditableShortcutTarget(el) {
@@ -562,6 +564,8 @@ async function initApp() {
   const editorFooterEl = writeEditorPanel?.querySelector(".editor-footer");
   const regionsEditorPane = document.getElementById("regions-editor-pane");
   const btnToggleRegionsOverlay = document.getElementById("btn-toggle-regions-overlay");
+  const btnRegionsCompareOriginal = document.getElementById("btn-regions-compare-original");
+  const previewStageEl = document.getElementById("preview-stage");
   const regionsOverlayEl = document.getElementById("regions-overlay");
 
   const btnInsertFigure = document.getElementById("btn-insert-figure");
@@ -1155,6 +1159,22 @@ async function initApp() {
     elements: {
       loadDocBtn: document.getElementById("btn-load-pdf-doc"),
       appendPagesBtn: document.getElementById("btn-append-pdf-pages"),
+      undoBtn: document.getElementById("btn-regions-undo"),
+      redoBtn: document.getElementById("btn-regions-redo"),
+      detectAcroformBtn: document.getElementById("btn-detect-acroform"),
+      replicateBtn: document.getElementById("btn-replicate-regions"),
+      compareOriginalBtn: btnRegionsCompareOriginal,
+      previewStageEl,
+      replicateModalEl: document.getElementById("replicate-regions-modal"),
+      replicateCloseBtn: document.getElementById("btn-replicate-close"),
+      replicateCancelBtn: document.getElementById("btn-replicate-cancel"),
+      replicateConfirmBtn: document.getElementById("btn-replicate-confirm"),
+      replicateSourceSelectEl: document.getElementById("replicate-source-select"),
+      replicateTargetSelectEl: document.getElementById("replicate-target-select"),
+      replicateCustomRangeWrapEl: document.getElementById("replicate-custom-range-wrap"),
+      replicateCustomRangeInputEl: document.getElementById("replicate-custom-range-input"),
+      replicateCopyTextChkEl: document.getElementById("chk-replicate-copy-text"),
+      replicateErrorEl: document.getElementById("replicate-regions-error"),
       pageOpsBarEl: document.getElementById("regions-page-ops"),
       movePagePrevBtn: document.getElementById("btn-page-move-prev"),
       movePageNextBtn: document.getElementById("btn-page-move-next"),
@@ -1236,6 +1256,7 @@ async function initApp() {
     preview,
     showToast,
     confirmAction,
+    chooseAction,
     onChange: () => markDirty(),
     onPageMetrics: (metrics) => {
       state.lastPdfPageMetrics = metrics;
@@ -1299,8 +1320,10 @@ async function initApp() {
     editorFooterEl?.classList.toggle("is-hidden", isRegions);
     regionsEditorPane?.classList.toggle("is-hidden", !isRegions);
     btnToggleRegionsOverlay?.classList.toggle("is-hidden", !isRegions);
+    btnRegionsCompareOriginal?.classList.toggle("is-hidden", !isRegions);
     if (!isRegions) {
       regionsOverlayEl?.classList.add("is-hidden");
+      previewStageEl?.classList.remove("comparing-original");
     }
 
     updateDropOverlayHint();
@@ -1482,10 +1505,12 @@ async function initApp() {
       const newProf = document.getElementById("modal-new-profile");
       const conf = document.getElementById("modal-confirm");
       const autofill = document.getElementById("modal-autofill-json");
+      const replicate = document.getElementById("replicate-regions-modal");
       return (
         Boolean(newProf && !newProf.classList.contains("is-hidden")) ||
         Boolean(conf && !conf.classList.contains("is-hidden")) ||
         Boolean(autofill && !autofill.classList.contains("is-hidden")) ||
+        Boolean(replicate && !replicate.classList.contains("is-hidden")) ||
         isShortcutsModalOpen() ||
         isTemplatesModalOpen()
       );

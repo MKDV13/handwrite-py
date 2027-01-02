@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import math
+import random
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
@@ -485,6 +486,110 @@ def ajustar_imagem_para_pagina(
     finally:
         if owns_src:
             src_rgb.close()
+
+
+def aplicar_variacao_optica_pagina_normal(
+    page_rgba: np.ndarray,
+    page_index: int,
+    rng: random.Random,
+    *,
+    is_custom_bg: bool = False,
+    pauta: bool = False,
+    dpi_scale: float = 1.0,
+) -> np.ndarray:
+    """Aplica micro-variacao optica deterministica por pagina no modo normal (page_index > 0)."""
+    if int(page_index) <= 0 or page_rgba.size == 0:
+        return page_rgba
+
+    h, w = int(page_rgba.shape[0]), int(page_rgba.shape[1])
+    if h <= 0 or w <= 0:
+        return page_rgba
+
+    oversize = w >= 32767 or h >= 32767
+    rgb = page_rgba[:, :, :3]
+
+    if is_custom_bg:
+        dt = [rng.choice((-2, -1, 0, 1, 2)) for _ in range(3)]
+        if not any(v < 0 for v in dt):
+            dt[rng.randrange(3)] = rng.choice((-2, -1))
+        if not oversize:
+            angle_deg = rng.uniform(0.08, 0.18) * rng.choice((-1.0, 1.0))
+            shift_mag = rng.uniform(1.0, 2.0) * max(0.5, float(dpi_scale))
+            tx = shift_mag * rng.choice((-1.0, 1.0))
+            ty = rng.uniform(1.0, 2.0) * max(0.5, float(dpi_scale)) * rng.choice((-1.0, 1.0))
+            mat = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), angle_deg, 1.0)
+            mat[0, 2] += tx
+            mat[1, 2] += ty
+            rgb[:] = cv2.warpAffine(
+                rgb,
+                mat,
+                (w, h),
+                flags=cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_REFLECT_101,
+            )
+        pos_s = tuple(max(0, dv) for dv in dt) + (0,)
+        neg_s = tuple(max(0, -dv) for dv in dt) + (0,)
+        if any(pos_s):
+            cv2.add(page_rgba, pos_s, dst=page_rgba)
+        if any(neg_s):
+            cv2.subtract(page_rgba, neg_s, dst=page_rgba)
+        return page_rgba
+
+    if pauta:
+        dt = [rng.choice((-2, -1, 0, 1)) for _ in range(3)]
+    else:
+        dt = [rng.choice((-2, -1, 0)) for _ in range(3)]
+    if not any(v < 0 for v in dt):
+        dt[rng.randrange(3)] = rng.choice((-2, -1))
+
+    np_rng = np.random.default_rng(rng.randrange(0, 2**32))
+    lo_w = min(64, max(2, w))
+    lo_h = min(64, max(2, h))
+    tex_lo = np_rng.integers(127, 130, size=(lo_h, lo_w), dtype=np.uint8)
+    if oversize:
+        tex_pil = Image.fromarray(tex_lo, mode="L")
+        try:
+            tex_up = tex_pil.resize((w, h), resample=Image.Resampling.BILINEAR)
+            try:
+                tex_u8 = np.array(tex_up, dtype=np.uint8, copy=True)
+            finally:
+                tex_up.close()
+        finally:
+            tex_pil.close()
+    else:
+        tex_u8 = cv2.resize(tex_lo, (w, h), interpolation=cv2.INTER_LINEAR)
+
+    paper_mask = (rgb[:, :, 0] >= 245) if pauta else None
+    pos_tex = cv2.subtract(tex_u8, 128)
+    neg_tex = cv2.subtract(128, tex_u8)
+    del tex_u8
+
+    pos_s = tuple(max(0, dv) for dv in dt) + (0,)
+    neg_s = tuple(max(0, -dv) for dv in dt) + (0,)
+    pos_rgba = cv2.cvtColor(pos_tex, cv2.COLOR_GRAY2RGBA)
+    neg_rgba = cv2.cvtColor(neg_tex, cv2.COLOR_GRAY2RGBA)
+    pos_rgba[:, :, 3] = 0
+    neg_rgba[:, :, 3] = 0
+    del pos_tex, neg_tex
+
+    if paper_mask is not None:
+        if not np.any(paper_mask):
+            return page_rgba
+        mod_rgba = cv2.add(page_rgba, pos_rgba)
+        cv2.subtract(mod_rgba, neg_rgba, dst=mod_rgba)
+        if any(pos_s):
+            cv2.add(mod_rgba, pos_s, dst=mod_rgba)
+        if any(neg_s):
+            cv2.subtract(mod_rgba, neg_s, dst=mod_rgba)
+        page_rgba[paper_mask] = mod_rgba[paper_mask]
+    else:
+        cv2.add(page_rgba, pos_rgba, dst=page_rgba)
+        cv2.subtract(page_rgba, neg_rgba, dst=page_rgba)
+        if any(pos_s):
+            cv2.add(page_rgba, pos_s, dst=page_rgba)
+        if any(neg_s):
+            cv2.subtract(page_rgba, neg_s, dst=page_rgba)
+    return page_rgba
 
 
 def _criar_pagina_a4(

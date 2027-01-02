@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import random
 import statistics
@@ -26,6 +27,7 @@ from handwrite.latex import (
     TallOpToken,
 )
 from handwrite.markup import ImageBlock, parse_inline_spans
+from handwrite.paper import aplicar_variacao_optica_pagina_normal
 
 
 LineMeta = list[
@@ -366,6 +368,8 @@ class RenderPageContext:
     _page_template_rgba: np.ndarray | None = None
     stroke_width_px: float | None = None
     char_optical_metrics: Any | None = None
+    page_index: int = 0
+    base_seed: int | None = None
 
 
 def _desenhar_ops(
@@ -384,14 +388,27 @@ def _desenhar_ops(
         )
 
 
+def _derivar_rng_pagina_normal(ctx: RenderPageContext) -> random.Random:
+    if ctx.base_seed is not None:
+        hasher = hashlib.blake2b(digest_size=8)
+        hasher.update(str(int(ctx.base_seed)).encode("utf-8"))
+        hasher.update(b"|normal_paper|")
+        hasher.update(str(int(ctx.page_index)).encode("utf-8"))
+        return random.Random(int.from_bytes(hasher.digest(), "big"))
+    return random.Random(ctx.rng.randrange(0, 2**64))
+
+
 def _nova_pagina(ctx: RenderPageContext) -> Any:
+    apply_normal_optics = (
+        not ctx.blend_transparent and not ctx.box_mode and int(ctx.page_index) > 0
+    )
     if not ctx.use_numpy_page_buffer:
         if ctx.blend_transparent:
             return Image.new("RGBA", (ctx.can_w, ctx.can_h), (0, 0, 0, 0))
         if ctx.fundo_base_img is not None:
-            return ctx.fundo_base_img.convert("RGBA")
-        if ctx.custom_page_margins:
-            return ctx._criar_pagina_a4(
+            page_pil = ctx.fundo_base_img.convert("RGBA")
+        elif ctx.custom_page_margins:
+            page_pil = ctx._criar_pagina_a4(
                 ctx.pauta,
                 ctx.first_baseline_y,
                 ctx.line_height_px,
@@ -400,13 +417,27 @@ def _nova_pagina(ctx: RenderPageContext) -> Any:
                 margin_left_px=ctx.margin_left_x,
                 margin_bottom_px=ctx.margin_bottom_px,
             )
-        return ctx._criar_pagina_a4(
-            ctx.pauta,
-            ctx.first_baseline_y,
-            ctx.line_height_px,
-            ctx.can_w,
-            ctx.can_h,
-        )
+        else:
+            page_pil = ctx._criar_pagina_a4(
+                ctx.pauta,
+                ctx.first_baseline_y,
+                ctx.line_height_px,
+                ctx.can_w,
+                ctx.can_h,
+            )
+        if apply_normal_optics:
+            arr_pil = np.array(page_pil, dtype=np.uint8, copy=True)
+            page_pil.close()
+            aplicar_variacao_optica_pagina_normal(
+                arr_pil,
+                ctx.page_index,
+                _derivar_rng_pagina_normal(ctx),
+                is_custom_bg=(ctx.fundo_base_img is not None),
+                pauta=ctx.pauta,
+                dpi_scale=ctx.dpi_scale,
+            )
+            return Image.fromarray(arr_pil, mode="RGBA")
+        return page_pil
 
     if ctx.blend_transparent:
         return _PageBuffer(np.zeros((ctx.can_h, ctx.can_w, 4), dtype=np.uint8))
@@ -447,7 +478,17 @@ def _nova_pagina(ctx: RenderPageContext) -> Any:
                 ctx._page_template_rgba = np.array(base_pil, dtype=np.uint8, copy=True)
             finally:
                 base_pil.close()
-    return _PageBuffer(ctx._page_template_rgba.copy())
+    buf = _PageBuffer(ctx._page_template_rgba.copy())
+    if apply_normal_optics:
+        aplicar_variacao_optica_pagina_normal(
+            buf.rgba,
+            ctx.page_index,
+            _derivar_rng_pagina_normal(ctx),
+            is_custom_bg=(ctx.fundo_base_img is not None),
+            pauta=ctx.pauta,
+            dpi_scale=ctx.dpi_scale,
+        )
+    return buf
 
 
 def _baseline_em_idx(ctx: RenderPageContext, idx_b: int) -> float:
@@ -463,6 +504,7 @@ def _iniciar_nova_pagina(ctx: RenderPageContext) -> bool:
         if ctx.info_out is not None:
             ctx.info_out["truncated"] = True
         return False
+    ctx.page_index = int(ctx.page_index) + 1
     ctx.paginas.append(_nova_pagina(ctx))
     ctx.baseline_y = ctx.start_baseline_y
     ctx.linha_idx = ctx.start_linha_idx

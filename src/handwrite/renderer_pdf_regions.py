@@ -34,6 +34,157 @@ from handwrite.comics import (
     desenhar_fundo_balao_rgba,
     rotacionar_regiao_rgba,
 )
+from handwrite.scanner import (
+    OpticaPaginaBase,
+    _encontrar_bbox_alfa,
+    analisar_optica_pagina_base,
+)
+
+
+def _optica_requer_casamento(
+    optica: OpticaPaginaBase | dict[str, Any] | None,
+) -> bool:
+    if optica is None:
+        return False
+    return (
+        float(optica["blur_sigma"]) > 0.05
+        or int(round(float(optica["black_point"]))) > 0
+        or float(optica["noise_sigma"]) > 0.0
+    )
+
+
+def _regiao_elegivel_casamento_optico(
+    reg: dict[str, Any],
+    cor_padrao: str,
+) -> bool:
+    if not str(reg.get("text") or "").strip():
+        return False
+    if str(reg.get("bg_fill") or "transparent") == "white":
+        return False
+    if int(reg.get("outline_px") or 0) > 0:
+        return False
+    r, g, b = parse_hex_color(str(reg.get("cor_hex") or cor_padrao))
+    lum = 0.2126 * float(r) + 0.7152 * float(g) + 0.0722 * float(b)
+    return lum < 170.0
+
+
+def aplicar_casamento_optico_tinta(
+    region_rgba: Image.Image,
+    optica: OpticaPaginaBase | dict[str, Any] | None,
+    rng: random.Random,
+    *,
+    dpi: int = 300,
+) -> Image.Image:
+    """Ajusta blur/PSF, ponto de preto e micro-ruido da tinta ao documento base."""
+    src_rgba = (
+        region_rgba if region_rgba.mode == "RGBA" else region_rgba.convert("RGBA")
+    )
+    owns_src = src_rgba is not region_rgba
+    try:
+        arr = np.array(src_rgba, dtype=np.uint8, copy=True)
+    finally:
+        if owns_src:
+            src_rgba.close()
+
+    if not _optica_requer_casamento(optica):
+        return Image.fromarray(arr, mode="RGBA")
+
+    assert optica is not None
+    dpi_eff = max(36, int(dpi))
+    src_dpi = max(36, int(optica.get("source_dpi", dpi_eff) or dpi_eff))
+    dpi_scale_300 = float(dpi_eff) / 300.0
+
+    raw_sigma = max(0.0, float(optica["blur_sigma"]))
+    sigma_eff = min(
+        1.85 * dpi_scale_300,
+        raw_sigma * (float(dpi_eff) / float(src_dpi)),
+    )
+    apply_blur = sigma_eff > 0.05
+    k_blur = min(15, max(3, int(round(sigma_eff * 6.0)) | 1)) if apply_blur else 1
+    bp = max(0, min(65, int(round(float(optica["black_point"])))))
+    noise_raw = max(0.0, float(optica["noise_sigma"]))
+    noise_eff = min(10.0, noise_raw * (1.25 if dpi_eff > src_dpi else 1.0))
+
+    h, w = int(arr.shape[0]), int(arr.shape[1])
+    oversize = w >= 32767 or h >= 32767
+    margin = (k_blur // 2) + 1 if apply_blur else 1
+    bbox = _encontrar_bbox_alfa(arr[:, :, 3], margin)
+    if bbox is None:
+        return Image.fromarray(arr, mode="RGBA")
+
+    ry0, ry1, rx0, rx1 = bbox
+    roi = arr[ry0:ry1, rx0:rx1]
+    rh, rw = int(roi.shape[0]), int(roi.shape[1])
+    rgb_roi = roi[:, :, :3].astype(np.uint16)
+    a_u8 = roi[:, :, 3]
+
+    if bp > 0:
+        nz = a_u8 > 0
+        if np.any(nz):
+            lum = (
+                rgb_roi[:, :, 0] * np.uint16(77)
+                + rgb_roi[:, :, 1] * np.uint16(150)
+                + rgb_roi[:, :, 2] * np.uint16(29)
+            ) >> np.uint16(8)
+            weight = np.where(
+                lum <= np.uint16(160),
+                np.uint16(255),
+                np.where(
+                    lum >= np.uint16(215),
+                    np.uint16(0),
+                    ((np.uint16(215) - lum) * np.uint16(255)) // np.uint16(55),
+                ),
+            )[:, :, None]
+            c_lift = np.uint16(bp) + (
+                rgb_roi * np.uint16(255 - bp) + np.uint16(127)
+            ) // np.uint16(255)
+            blended = (
+                c_lift * weight
+                + rgb_roi * (np.uint16(255) - weight)
+                + np.uint16(127)
+            ) // np.uint16(255)
+            rgb_roi = np.where(nz[:, :, None], blended, rgb_roi)
+
+    if apply_blur and not oversize:
+        a16 = a_u8.astype(np.uint16)
+        pm_u16 = rgb_roi * a16[:, :, None]
+        a_scaled_u16 = a16 * np.uint16(255)
+        pm_blur = cv2.GaussianBlur(
+            pm_u16, (k_blur, k_blur), sigma_eff, borderType=cv2.BORDER_CONSTANT
+        )
+        a_blur = cv2.GaussianBlur(
+            a_scaled_u16, (k_blur, k_blur), sigma_eff, borderType=cv2.BORDER_CONSTANT
+        )
+        a_out_u16 = (a_blur + np.uint16(127)) // np.uint16(255)
+        a_out_u8 = np.clip(a_out_u16, 0, 255).astype(np.uint8)
+        nz_out = a_out_u16 > 0
+        safe_denom = np.where(nz_out, a_out_u16, np.uint16(1))[:, :, None]
+        rgb_unpm = (pm_blur + (safe_denom >> np.uint16(1))) // safe_denom
+        rgb_out_u8 = np.where(
+            nz_out[:, :, None],
+            np.clip(rgb_unpm, 0, 255),
+            0,
+        ).astype(np.uint8)
+    else:
+        a_out_u8 = a_u8.copy()
+        rgb_out_u8 = np.clip(rgb_roi, 0, 255).astype(np.uint8)
+
+    if noise_eff > 0.0:
+        nz_final = a_out_u8 > 0
+        if np.any(nz_final):
+            np_rng = np.random.default_rng(rng.randrange(0, 2**32))
+            sigma_n = np.float32(min(8.0, noise_eff * 0.85))
+            delta = np.rint(
+                np_rng.standard_normal(size=(rh, rw), dtype=np.float32) * sigma_n
+            ).astype(np.int16)
+            noisy = np.clip(
+                rgb_out_u8.astype(np.int16) + delta[:, :, None], 0, 255
+            ).astype(np.uint8)
+            rgb_out_u8 = np.where(nz_final[:, :, None], noisy, rgb_out_u8)
+
+    arr[ry0:ry1, rx0:rx1, :3] = rgb_out_u8
+    arr[ry0:ry1, rx0:rx1, 3] = a_out_u8
+    return Image.fromarray(arr, mode="RGBA")
 def _derivar_subseed(seed: int, *parts: Any) -> int:
     """Deriva sub-seed deterministica estavel entre processos e plataformas."""
     hasher = hashlib.blake2b(digest_size=8)
@@ -548,6 +699,7 @@ def _renderizar_regiao_lossless_em_pagina(
     preloaded_glyphs: Any,
     cell_height_px: float,
     cancel_event: threading.Event | None = None,
+    page_optica: OpticaPaginaBase | None = None,
 ) -> tuple[dict[str, Any], list[str], bool]:
     """Renderiza uma regiao vetorialmente sobre o canvas PDF lossless."""
     reg_rect_pt = (
@@ -729,6 +881,23 @@ def _renderizar_regiao_lossless_em_pagina(
             )
             region_rgba.close()
             region_rgba = fin_rgba
+
+        if _optica_requer_casamento(page_optica) and _regiao_elegivel_casamento_optico(
+            reg, cor_hex
+        ):
+            opt_seed = (
+                _derivar_subseed(seed, "opt_match", p_idx, r_idx, reg["id"])
+                if seed is not None
+                else None
+            )
+            opt_rgba = aplicar_casamento_optico_tinta(
+                region_rgba,
+                page_optica,
+                random.Random(opt_seed),
+                dpi=DOCUMENT_EXPORT_DPI,
+            )
+            region_rgba.close()
+            region_rgba = opt_rgba
 
         if reg_outline_px > 0:
             halo_rgba = aplicar_contorno_halo_rgba(
@@ -1018,9 +1187,14 @@ def renderizar_lista_pdf_regioes(
                         and str(reg.get("bg_fill") or "transparent") != "white"
                         for _, reg in page_regions
                     )
+                    needs_optics_a = any(
+                        _regiao_elegivel_casamento_optico(reg, cor_hex)
+                        for _, reg in page_regions
+                    )
                     ref_rgb: Image.Image | None = None
+                    page_optica_a: OpticaPaginaBase | None = None
                     try:
-                        if needs_line_detect:
+                        if needs_line_detect or needs_optics_a:
                             if target_mm is not None:
                                 ref_w_px = mm_to_px(target_mm[0], 150)
                                 ref_h_px = mm_to_px(target_mm[1], 150)
@@ -1034,6 +1208,10 @@ def renderizar_lista_pdf_regioes(
                             else:
                                 ref_rgb, _, _ = handle.rasterizar(
                                     p_idx, 150, adjustment=p_adj
+                                )
+                            if needs_optics_a and ref_rgb is not None:
+                                page_optica_a = analisar_optica_pagina_base(
+                                    ref_rgb, dpi=150
                                 )
                         for r_idx, reg in page_regions:
                             if cancel_event is not None and cancel_event.is_set():
@@ -1065,6 +1243,7 @@ def renderizar_lista_pdf_regioes(
                                 preloaded_glyphs=preloaded_glyphs,
                                 cell_height_px=cell_height_px,
                                 cancel_event=cancel_event,
+                                page_optica=page_optica_a,
                             )
                             if r_meta.get("cancelled") or (
                                 cancel_event is not None and cancel_event.is_set()
@@ -1126,6 +1305,15 @@ def renderizar_lista_pdf_regioes(
                     camada_tinta_page = (
                         Image.new("RGBA", (page_w, page_h), (0, 0, 0, 0))
                         if (apply_scan_full or apply_scan_ink)
+                        else None
+                    )
+                    needs_optics_b = any(
+                        _regiao_elegivel_casamento_optico(reg, cor_hex)
+                        for _, reg in page_regions
+                    )
+                    page_optica_b: OpticaPaginaBase | None = (
+                        analisar_optica_pagina_base(page_rgb, dpi=dpi)
+                        if needs_optics_b
                         else None
                     )
 
@@ -1331,6 +1519,26 @@ def renderizar_lista_pdf_regioes(
                             work_rgba = resized_rgba
                             owns_work = resized_rgba is not region_rgba
                             try:
+                                if _optica_requer_casamento(
+                                    page_optica_b
+                                ) and _regiao_elegivel_casamento_optico(reg, cor_hex):
+                                    opt_seed = (
+                                        _derivar_subseed(
+                                            seed, "opt_match", p_idx, r_idx, reg["id"]
+                                        )
+                                        if seed is not None
+                                        else None
+                                    )
+                                    opt_img = aplicar_casamento_optico_tinta(
+                                        work_rgba,
+                                        page_optica_b,
+                                        random.Random(opt_seed),
+                                        dpi=dpi,
+                                    )
+                                    if owns_work:
+                                        work_rgba.close()
+                                    work_rgba = opt_img
+                                    owns_work = True
                                 if needs_source_over:
                                     if apply_scan_ink or apply_scan_full:
                                         ink_seed = (
@@ -1475,6 +1683,7 @@ def renderizar_lista_pdf_regioes(
                             random.Random(scan_seed),
                             fundo_base=page_rgb,
                             dpi=dpi,
+                            page_index=p_idx,
                         )
                         if scanned_img.mode == "RGB":
                             final_page_img = scanned_img

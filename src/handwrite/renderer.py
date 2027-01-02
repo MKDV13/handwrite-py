@@ -113,8 +113,10 @@ from handwrite.profiles import (
 )
 from handwrite.projects import normalizar_regioes  # noqa: F401
 from handwrite.scanner import (
+    OpticaPaginaBase,  # noqa: F401
     _finalizar_pagina_escaneada,
     _finalizar_tinta_escaneada,  # noqa: F401
+    analisar_optica_pagina_base,  # noqa: F401
 )
 from handwrite.renderer_items import (
     RenderItemContext,
@@ -2151,6 +2153,8 @@ def _iter_renderizar_paginas_core_impl(
         use_numpy_page_buffer=True,
         stroke_width_px=profile_stroke_w,
         char_optical_metrics=char_optical_metrics,
+        page_index=0,
+        base_seed=seed,
     )
     def _finalizar_para_emissao(raw_page: Any, page_idx: int) -> Image.Image:
         if not (modo_escaneado and not box_mode):
@@ -2178,6 +2182,7 @@ def _iter_renderizar_paginas_core_impl(
                 dpi=effective_dpi,
                 margin_left_px=margin_left_x if custom_page_margins else None,
                 margin_bottom_px=margin_bottom_px if custom_page_margins else None,
+                page_index=page_idx,
             )
         finally:
             raw_page.close()
@@ -2219,6 +2224,7 @@ def _iter_renderizar_paginas_core_impl(
             rng.seed(page_seed)
 
         compose_ctx.max_paginas = 1
+        compose_ctx.page_index = eff_page_idx
         compose_ctx.baseline_y = compose_ctx.start_baseline_y
         compose_ctx.linha_idx = compose_ctx.start_linha_idx
         compose_ctx.paginas = [_nova_pagina(compose_ctx)]
@@ -2271,6 +2277,7 @@ def _iter_renderizar_paginas_core_impl(
             yield final_page
         return
 
+    compose_ctx.page_index = 0
     compose_ctx.paginas = [_nova_pagina(compose_ctx)]
     compose_ctx.recursos["paginas"] = compose_ctx.paginas
     compose_ctx.margem_drift = (

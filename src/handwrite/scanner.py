@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import math
 import random
+from dataclasses import dataclass
+from typing import Any
 
 import cv2
 import numpy as np
@@ -17,6 +21,307 @@ from handwrite.paper import (
 )
 
 _OPENCV_MAX_DIM = 32767
+_IMMERKAER_K = np.array(
+    [[1.0, -2.0, 1.0], [-2.0, 4.0, -2.0], [1.0, -2.0, 1.0]],
+    dtype=np.float32,
+)
+_OPTICS_K3 = np.ones((3, 3), dtype=np.uint8)
+_OPTICS_K5 = np.ones((5, 5), dtype=np.uint8)
+
+
+@dataclass(frozen=True)
+class OpticaPaginaBase:
+    """Metricas opticas estimadas uma unica vez para a pagina base de um documento."""
+
+    laplacian_var: float
+    blur_sigma: float
+    black_point: int
+    noise_sigma: float
+    source_dpi: int = DOCUMENT_EXPORT_DPI
+
+    def __getitem__(self, key: str) -> Any:
+        try:
+            return getattr(self, key)
+        except AttributeError as exc:
+            raise KeyError(key) from exc
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return getattr(self, key, default)
+
+
+def _u8_percentile(arr_u8: np.ndarray, q: float) -> float:
+    """Calcula percentil exato rapido para arrays uint8 via bincount."""
+    flat = arr_u8.ravel()
+    total = int(flat.size)
+    if total == 0:
+        return 0.0
+    hist = np.bincount(flat, minlength=256)
+    cdf = np.cumsum(hist)
+    target = max(1.0, min(float(total), (float(q) / 100.0) * float(total)))
+    return float(np.searchsorted(cdf, target, side="left"))
+
+
+def _subamostrar_1d(arr: np.ndarray, max_samples: int = 32768) -> np.ndarray:
+    size = int(arr.size)
+    if size <= max_samples:
+        return arr
+    step = max(1, size // max_samples)
+    return arr[::step]
+
+
+def analisar_optica_pagina_base(
+    page_rgb_or_img: Image.Image | np.ndarray,
+    *,
+    dpi: int = DOCUMENT_EXPORT_DPI,
+) -> OpticaPaginaBase:
+    """Estima nitidez/PSF, ponto de preto real e piso de ruido da pagina base."""
+    src_dpi = max(36, int(dpi))
+    if isinstance(page_rgb_or_img, np.ndarray):
+        arr = page_rgb_or_img
+    elif isinstance(page_rgb_or_img, Image.Image):
+        if page_rgb_or_img.mode in ("RGB", "RGBA", "L"):
+            arr = np.asarray(page_rgb_or_img, dtype=np.uint8)
+        else:
+            conv = page_rgb_or_img.convert("RGB")
+            try:
+                arr = np.array(conv, dtype=np.uint8, copy=True)
+            finally:
+                conv.close()
+    else:
+        raise TypeError("page_rgb_or_img deve ser PIL.Image ou numpy.ndarray.")
+
+    if arr.ndim < 2:
+        return OpticaPaginaBase(0.0, 0.0, 0, 0.0, src_dpi)
+    h, w = int(arr.shape[0]), int(arr.shape[1])
+    if h < 8 or w < 8:
+        return OpticaPaginaBase(0.0, 0.0, 0, 0.0, src_dpi)
+
+    is_color = arr.ndim == 3 and arr.shape[2] >= 3
+    if h * w <= 900_000:
+        content_tiles: list[tuple[int, int, int, int]] = [(0, h, 0, w)]
+        bg_tiles: list[tuple[int, int, int, int]] = [(0, h, 0, w)]
+    else:
+        stride = max(2, int(round(max(h, w) / 700.0)))
+        small = np.ascontiguousarray(
+            arr[::stride, ::stride, 1] if is_color else arr[::stride, ::stride]
+        )
+        gh, gw = 8, 4
+        sh, sw = int(small.shape[0]), int(small.shape[1])
+        sch = max(1, sh // gh)
+        scw = max(1, sw // gw)
+        ch = max(1, h // gh)
+        cw = max(1, w // gw)
+        t_scores: list[tuple[float, int, int, int, int]] = []
+        b_scores: list[tuple[int, float, int, int, int, int]] = []
+        for r in range(gh):
+            sy0 = r * sch
+            sy1 = sh if r == gh - 1 else (r + 1) * sch
+            ry0_cell = r * ch
+            ry1_cell = h if r == gh - 1 else (r + 1) * ch
+            for col in range(gw):
+                sx0 = col * scw
+                sx1 = sw if col == gw - 1 else (col + 1) * scw
+                rx0_cell = col * cw
+                rx1_cell = w if col == gw - 1 else (col + 1) * cw
+                blk = small[sy0:sy1, sx0:sx1]
+                if blk.size == 0:
+                    continue
+                lo = int(blk.min())
+                hi = int(blk.max())
+                mean = float(blk.mean())
+                ctr = hi - lo
+                if ctr >= 25:
+                    idx_min = int(np.argmin(blk))
+                    by, bx = divmod(idx_min, int(blk.shape[1]))
+                    cy = min(h - 1, (sy0 + by) * stride)
+                    cx = min(w - 1, (sx0 + bx) * stride)
+                    ty0 = max(0, min(h - 384, cy - 192)) if h > 384 else 0
+                    ty1 = min(h, ty0 + 384)
+                    tx0 = max(0, min(w - 384, cx - 192)) if w > 384 else 0
+                    tx1 = min(w, tx0 + 384)
+                    t_scores.append((float(ctr) * (255.0 - float(lo)), ty0, ty1, tx0, tx1))
+                if mean >= 165.0:
+                    my = (ry0_cell + ry1_cell) // 2
+                    mx = (rx0_cell + rx1_cell) // 2
+                    half_b = 128
+                    by0 = max(0, min(h - 2 * half_b, my - half_b)) if h > 2 * half_b else 0
+                    by1 = min(h, by0 + 2 * half_b)
+                    bx0 = max(0, min(w - 2 * half_b, mx - half_b)) if w > 2 * half_b else 0
+                    bx1 = min(w, bx0 + 2 * half_b)
+                    b_scores.append((ctr, -mean, by0, by1, bx0, bx1))
+        t_scores.sort(reverse=True)
+        b_scores.sort()
+        content_tiles = [(y0, y1, x0, x1) for _, y0, y1, x0, x1 in t_scores[:4]]
+        bg_tiles = [(y0, y1, x0, x1) for _, _, y0, y1, x0, x1 in b_scores[:4]]
+        if not content_tiles:
+            content_tiles = [(0, min(h, 384), 0, min(w, 384))]
+        if not bg_tiles:
+            bg_tiles = content_tiles[:2]
+
+    def _tile_to_gray_and_green(tile: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        if tile.ndim == 2:
+            return tile, tile
+        if tile.shape[2] >= 3:
+            g_tile = cv2.cvtColor(tile[:, :, :3], cv2.COLOR_RGB2GRAY)
+            return g_tile, tile[:, :, 1]
+        return tile[:, :, 0], tile[:, :, 0]
+
+    bg_vals: list[np.ndarray] = []
+    imm_gr_vals: list[np.ndarray] = []
+    imm_gy_vals: list[np.ndarray] = []
+    for y0, y1, x0, x1 in bg_tiles:
+        tile = arr[y0:y1, x0:x1]
+        if tile.shape[0] < 8 or tile.shape[1] < 8:
+            continue
+        g_tile, gr_tile = _tile_to_gray_and_green(tile)
+        bg_vals.append(g_tile[::2, ::2].ravel())
+        mgrad = cv2.dilate(g_tile, _OPTICS_K3) - cv2.erode(g_tile, _OPTICS_K3)
+        wref_t = _u8_percentile(g_tile[::2, ::2], 90.0)
+        bmask = (g_tile >= max(150.0, wref_t - 25.0)) & (mgrad <= 28)
+        bmask[:2, :] = False
+        bmask[-2:, :] = False
+        bmask[:, :2] = False
+        bmask[:, -2:] = False
+        if int(np.count_nonzero(bmask)) >= 64:
+            imm_gr = cv2.filter2D(gr_tile.astype(np.float32), cv2.CV_32F, _IMMERKAER_K)
+            imm_gy = (
+                imm_gr
+                if gr_tile is g_tile
+                else cv2.filter2D(g_tile.astype(np.float32), cv2.CV_32F, _IMMERKAER_K)
+            )
+            imm_gr_vals.append(_subamostrar_1d(np.abs(imm_gr[bmask]), 8192))
+            imm_gy_vals.append(_subamostrar_1d(np.abs(imm_gy[bmask]), 8192))
+
+    white_ref = _u8_percentile(np.concatenate(bg_vals), 90.0) if bg_vals else 255.0
+    if imm_gr_vals:
+        noise_ch = float(
+            1.4826 * float(np.median(_subamostrar_1d(np.concatenate(imm_gr_vals)))) / 6.0
+        )
+        noise_gray = float(
+            1.4826 * float(np.median(_subamostrar_1d(np.concatenate(imm_gy_vals)))) / 6.0
+        )
+    else:
+        noise_ch = 0.0
+        noise_gray = 0.0
+    noise_sigma = 0.0 if noise_ch < 1.5 else round(min(12.0, noise_ch), 3)
+
+    if white_ref < 150.0:
+        return OpticaPaginaBase(0.0, 0.0, 0, noise_sigma, src_dpi)
+
+    dark_thr = min(185.0, white_ref - max(35.0, 4.0 * noise_gray))
+    dark_vals: list[np.ndarray] = []
+    lap_vals: list[np.ndarray] = []
+    for y0, y1, x0, x1 in content_tiles:
+        tile = arr[y0:y1, x0:x1]
+        if tile.shape[0] < 8 or tile.shape[1] < 8:
+            continue
+        g_tile, _ = _tile_to_gray_and_green(tile)
+        dmask = g_tile < dark_thr
+        if int(np.count_nonzero(dmask)) < 16:
+            continue
+        dark_vals.append(g_tile[dmask])
+        dm_u8 = dmask.astype(np.uint8)
+        emask = (cv2.dilate(dm_u8, _OPTICS_K5) > 0) & (
+            cv2.erode(dm_u8, _OPTICS_K3) == 0
+        )
+        emask[:2, :] = False
+        emask[-2:, :] = False
+        emask[:, :2] = False
+        emask[:, -2:] = False
+        if int(np.count_nonzero(emask)) >= 32:
+            lap1 = cv2.Laplacian(g_tile.astype(np.float32), cv2.CV_32F, ksize=1)
+            lap_vals.append(lap1[emask])
+
+    if dark_vals:
+        all_dark = np.concatenate(dark_vals)
+        bp_raw = _u8_percentile(all_dark, 3.0) if all_dark.size >= 30 else 0.0
+        black_point = 0 if bp_raw <= 10.0 else int(min(65, round(bp_raw)))
+    else:
+        black_point = 0
+
+    lv_clean = 0.0
+    blur_sigma = 0.0
+    if lap_vals:
+        all_lap = np.concatenate(lap_vals)
+        if all_lap.size >= 32:
+            lv = float(np.var(all_lap))
+            lv_clean = max(lv * 0.10, lv - 20.0 * noise_gray * noise_gray) if lv > 0.0 else 0.0
+            if noise_gray > 0.5 and lv <= 22.0 * noise_gray * noise_gray:
+                lv_clean = max(1.0, lv - 18.0 * noise_gray * noise_gray)
+            contrast = max(30.0, white_ref - float(black_point))
+            lv_norm = lv_clean / (contrast * contrast)
+            ref_ln = 0.20
+            if lv_norm < ref_ln:
+                blur_sigma = min(
+                    1.8,
+                    max(0.0, 0.42 * math.log(ref_ln / max(lv_norm, 1e-4))),
+                )
+                if blur_sigma < 0.08:
+                    blur_sigma = 0.0
+            if (
+                white_ref >= 253.0
+                and noise_sigma == 0.0
+                and blur_sigma == 0.0
+                and black_point <= 22
+            ):
+                black_point = 0
+
+    return OpticaPaginaBase(
+        laplacian_var=round(lv_clean, 2),
+        blur_sigma=round(blur_sigma, 4),
+        black_point=black_point,
+        noise_sigma=noise_sigma,
+        source_dpi=src_dpi,
+    )
+
+
+def _derivar_page_rng_scanner(rng: random.Random, page_index: int) -> random.Random:
+    """Deriva RNG deterministico por (estado do rng, page_index)."""
+    base_token = rng.randrange(0, 2**64)
+    h = hashlib.blake2b(digest_size=8)
+    h.update(base_token.to_bytes(8, "big"))
+    h.update(b"|scan_page_opt|")
+    h.update(int(page_index).to_bytes(8, "big", signed=True))
+    return random.Random(int.from_bytes(h.digest(), "big"))
+
+
+def _gerar_campo_iluminacao_scanner(
+    lo_w: int,
+    lo_h: int,
+    page_index: int,
+    page_rng: random.Random,
+    *,
+    attenuation: float = 1.0,
+) -> tuple[np.ndarray, tuple[float, float, float]]:
+    """Gera campo multiplicativo (gradiente + vinheta + lombada alternada) em baixa resolucao."""
+    u = np.linspace(-1.0, 1.0, lo_w, dtype=np.float32)[None, :]
+    v = np.linspace(-1.0, 1.0, lo_h, dtype=np.float32)[:, None]
+
+    angle = page_rng.uniform(0.0, math.tau)
+    g_str = np.float32(page_rng.uniform(0.010, 0.020) * attenuation)
+    dir_f = np.float32(1.0) + g_str * (
+        u * np.float32(math.cos(angle)) + v * np.float32(math.sin(angle))
+    )
+
+    r2 = np.float32(0.5) * (u * u + v * v)
+    v_str = np.float32(page_rng.uniform(0.016, 0.034) * attenuation)
+    vig_f = np.float32(1.0) - v_str * r2
+
+    if int(page_index) % 2 == 1:
+        x_edge = np.linspace(0.0, 1.0, lo_w, dtype=np.float32)[None, :]
+    else:
+        x_edge = np.linspace(1.0, 0.0, lo_w, dtype=np.float32)[None, :]
+    spine_w = np.float32(page_rng.uniform(0.065, 0.105))
+    spine_str = np.float32(page_rng.uniform(0.022, 0.038) * attenuation)
+    spine_f = np.float32(1.0) - spine_str * np.exp(-x_edge / spine_w)
+
+    illum_lo = np.clip(dir_f * vig_f * spine_f, np.float32(0.85), np.float32(1.03))
+    dt = (
+        page_rng.uniform(-2.0, 2.0),
+        page_rng.uniform(-2.0, 2.0),
+        page_rng.uniform(-2.0, 2.0),
+    )
+    return illum_lo, dt
 
 
 def _encontrar_bbox_alfa(
@@ -51,8 +356,10 @@ def _finalizar_pagina_escaneada(
     dpi: int = DOCUMENT_EXPORT_DPI,
     margin_left_px: float | None = None,
     margin_bottom_px: float | None = None,
+    page_index: int = 0,
 ) -> Image.Image:
-    """Compoe papel off-white (ou fundo personalizado), pauta, tinta multiply, textura e micro-rotacao em RGB uint8."""
+    """Compoe papel off-white (ou fundo personalizado), pauta, tinta multiply, iluminacao, rotacao e textura."""
+    page_rng = _derivar_page_rng_scanner(rng, int(page_index))
     oversize = can_w >= _OPENCV_MAX_DIM or can_h >= _OPENCV_MAX_DIM
     dpi_scale = max(36.0, float(dpi)) / float(DOCUMENT_EXPORT_DPI)
     line_w = max(1, int(round(2.0 * dpi_scale)))
@@ -76,6 +383,9 @@ def _finalizar_pagina_escaneada(
         x_start = int(round(120 * sx))
         x_end = can_w - int(round(120 * sx))
         margin_x = int(round((MARGIN_LEFT_PX - 20) * sx))
+
+    lo_w = min(96, max(2, can_w))
+    lo_h = min(96, max(2, can_h))
 
     if fundo_base is not None:
         base_rgb = fundo_base.convert("RGB")
@@ -102,17 +412,63 @@ def _finalizar_pagina_escaneada(
         med = np.median(amostras, axis=0)
         del amostras
         border_value = (int(round(med[0])), int(round(med[1])), int(round(med[2])))
+
+        illum_lo, dt = _gerar_campo_iluminacao_scanner(
+            lo_w, lo_h, page_index, page_rng, attenuation=0.75
+        )
+        illum_rgb_lo = np.empty((lo_h, lo_w, 3), dtype=np.uint8)
+        for ch_idx, dt_c in enumerate(dt):
+            scale_c = np.float32(240.0 * (1.0 + dt_c / 245.0))
+            illum_rgb_lo[:, :, ch_idx] = np.clip(
+                np.rint(illum_lo * scale_c), 170, 255
+            ).astype(np.uint8)
+        del illum_lo
+
+        if oversize:
+            ilo_pil = Image.fromarray(illum_rgb_lo, mode="RGB")
+            del illum_rgb_lo
+            try:
+                i_up_pil = ilo_pil.resize(
+                    (can_w, can_h), resample=Image.Resampling.BILINEAR
+                )
+                try:
+                    illum_rgb_u8 = np.asarray(i_up_pil, dtype=np.uint8)
+                    paper_u8 = np.clip(
+                        (
+                            paper_u8.astype(np.uint16)
+                            * illum_rgb_u8.astype(np.uint16)
+                            + np.uint16(120)
+                        )
+                        // np.uint16(240),
+                        0,
+                        255,
+                    ).astype(np.uint8)
+                finally:
+                    i_up_pil.close()
+            finally:
+                ilo_pil.close()
+        else:
+            illum_rgb_u8 = cv2.resize(
+                illum_rgb_lo, (can_w, can_h), interpolation=cv2.INTER_LINEAR
+            )
+            del illum_rgb_lo
+            cv2.multiply(paper_u8, illum_rgb_u8, dst=paper_u8, scale=1.0 / 240.0)
+            del illum_rgb_u8
     else:
-        lo_w = min(64, max(2, can_w))
-        lo_h = min(64, max(2, can_h))
-        gx_lo = np.linspace(1.004, 0.968, lo_w, dtype=np.float32)[None, :]
-        gy_lo = np.linspace(1.003, 0.962, lo_h, dtype=np.float32)[:, None]
-        illum_lo = gx_lo * gy_lo
+        illum_lo, dt = _gerar_campo_iluminacao_scanner(
+            lo_w, lo_h, page_index, page_rng, attenuation=1.0
+        )
         paper_lo = np.empty((lo_h, lo_w, 3), dtype=np.uint8)
-        paper_lo[:, :, 0] = np.clip(np.rint(illum_lo * np.float32(246.0)), 0, 255).astype(np.uint8)
-        paper_lo[:, :, 1] = np.clip(np.rint(illum_lo * np.float32(244.0)), 0, 255).astype(np.uint8)
-        paper_lo[:, :, 2] = np.clip(np.rint(illum_lo * np.float32(239.0)), 0, 255).astype(np.uint8)
-        del gx_lo, gy_lo, illum_lo
+        paper_lo[:, :, 0] = np.clip(
+            np.rint(illum_lo * np.float32(246.0 + dt[0])), 0, 255
+        ).astype(np.uint8)
+        paper_lo[:, :, 1] = np.clip(
+            np.rint(illum_lo * np.float32(244.0 + dt[1])), 0, 255
+        ).astype(np.uint8)
+        paper_lo[:, :, 2] = np.clip(
+            np.rint(illum_lo * np.float32(239.0 + dt[2])), 0, 255
+        ).astype(np.uint8)
+        del illum_lo
 
         if oversize:
             plo_pil = Image.fromarray(paper_lo, mode="RGB")
@@ -204,7 +560,37 @@ def _finalizar_pagina_escaneada(
             )
     del ink_u8
 
-    np_rng = np.random.default_rng(rng.randrange(0, 2**32))
+    # Micro-rotacao ANTES do grao de fibra/sensor para eliminar cunha solida nos cantos.
+    angle_deg = page_rng.uniform(0.08, 0.30) * page_rng.choice((-1.0, 1.0))
+    if oversize:
+        comp_pil = Image.fromarray(paper_u8, mode="RGB")
+        del paper_u8
+        try:
+            rot_pil = comp_pil.rotate(
+                angle_deg,
+                resample=Image.Resampling.BICUBIC,
+                expand=False,
+                fillcolor=border_value,
+            )
+            try:
+                paper_u8 = np.array(rot_pil, dtype=np.uint8, copy=True)
+            finally:
+                rot_pil.close()
+        finally:
+            comp_pil.close()
+    else:
+        matriz = cv2.getRotationMatrix2D((can_w / 2.0, can_h / 2.0), angle_deg, 1.0)
+        rotated = cv2.warpAffine(
+            paper_u8,
+            matriz,
+            (can_w, can_h),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REFLECT_101,
+        )
+        del paper_u8
+        paper_u8 = rotated
+
+    np_rng = np.random.default_rng(page_rng.randrange(0, 2**32))
     coarse_div = max(1.0, 4.0 * dpi_scale)
     coarse_h = max(
         8,
@@ -228,7 +614,7 @@ def _finalizar_pagina_escaneada(
         0,
         255,
     ).astype(np.uint8)
-    grao_lim_eff = int(round((1 if fundo_base is not None else 2) * dpi_scale))
+    grao_lim_eff = max(1, int(round((1 if fundo_base is not None else 2) * dpi_scale)))
 
     if oversize:
         fibra_pil = Image.fromarray(coarse_u8, mode="L")
@@ -295,31 +681,7 @@ def _finalizar_pagina_escaneada(
         cv2.subtract(paper_u8, cv2.cvtColor(neg_u8, cv2.COLOR_GRAY2RGB), dst=paper_u8)
         del neg_u8
 
-    angle_deg = rng.uniform(0.08, 0.30) * rng.choice((-1.0, 1.0))
-    if oversize:
-        comp_pil = Image.fromarray(paper_u8, mode="RGB")
-        del paper_u8
-        try:
-            return comp_pil.rotate(
-                angle_deg,
-                resample=Image.Resampling.BICUBIC,
-                expand=False,
-                fillcolor=border_value,
-            )
-        finally:
-            comp_pil.close()
-
-    matriz = cv2.getRotationMatrix2D((can_w / 2.0, can_h / 2.0), angle_deg, 1.0)
-    rotated = cv2.warpAffine(
-        paper_u8,
-        matriz,
-        (can_w, can_h),
-        flags=cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=border_value,
-    )
-    del paper_u8
-    return Image.fromarray(rotated, mode="RGB")
+    return Image.fromarray(paper_u8, mode="RGB")
 
 
 def _finalizar_tinta_escaneada(

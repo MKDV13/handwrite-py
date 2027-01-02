@@ -654,4 +654,27 @@ export default {
     "shortcuts.uiSplitterReset": "Reset splitter widths",
     "shortcuts.uiDigitalPad": "Digital Pad: save / clear or close",
     "shortcuts.uiCloseModals": "Close modals and popovers",
+
+    "demo.bootText": "[u]Quick Notes — Welcome[/u]\n\nType here and watch your handwriting appear with [hl]hand-drawn highlights[/hl] and math:\n\n$$\n\\int_{0}^{1} x^2\\,dx = \\frac{1}{3}\n$$",
+    "preview.updating": "Updating...",
+
+    "capture.switchAria": "Handwriting capture method",
+    "capture.drawOnScreen": "Draw on Screen",
+    "capture.printAndScan": "Print & Scan",
+    "capture.openCaptureHint": "Capture letters:",
+    "profiles.demoCalloutTitle": "Demo profile (read-only)",
+    "profiles.demoCalloutDesc": "The Demo profile is ready to try. Create your own profile to draw on screen or import scanned guide sheets.",
+    "profiles.demoCreateCta": "Create my handwriting",
+    "sheets.omrVarsOk": "3× variations (automatic OMR default)",
+    "sheets.omrVarsWarn": "Note: automatic OMR marker detection expects 3 variations per character. With a different count, select layout.json manually.",
+
+    "templates.openBtn": "Templates",
+    "templates.openTitle": "Open ready-made templates gallery",
+    "templates.modalTitle": "Templates",
+    "templates.modalSubtitle": "Pick a starter kit to configure paper, pen, page format, and sample text in one click.",
+    "templates.closeAria": "Close templates gallery",
+    "templates.loading": "Loading templates...",
+    "templates.loadError": "Could not load templates.",
+    "templates.applyCta": "Use template",
+    "templates.appliedToast": "Template \"{name}\" applied.",
   };

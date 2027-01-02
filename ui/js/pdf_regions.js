@@ -5,6 +5,7 @@ const MIN_DRAW_H = 0.015;
 const MIN_BOX_W = 0.02;
 const MIN_BOX_H = 0.015;
 const PREVIEW_DEBOUNCE_MS = 280;
+const GLOBAL_PREVIEW_DEBOUNCE_MS = 240;
 
 function clamp(val, lo, hi) {
   return Math.min(hi, Math.max(lo, val));
@@ -112,6 +113,7 @@ export function createPdfRegionsEditor({
   isModeActive,
   onInvalidHex = null,
   isAnyModalOpen = null,
+  onRenderStateChange = null,
 }) {
   const {
     loadDocBtn,
@@ -918,8 +920,18 @@ export function createPdfRegionsEditor({
     clearTimeout(previewTimer);
     if (!docInfo || !isModeActive?.()) return;
     previewTimer = setTimeout(() => {
-      renderCurrentPagePreview({ forceFit: false });
+      previewTimer = null;
+      renderCurrentPagePreview({ forceFit: false, showOverlay: false });
     }, PREVIEW_DEBOUNCE_MS);
+  }
+
+  function scheduleGlobalAutoPreview({ forceFit = false } = {}) {
+    clearTimeout(previewTimer);
+    if (!docInfo || !isModeActive?.()) return;
+    previewTimer = setTimeout(() => {
+      previewTimer = null;
+      renderCurrentPagePreview({ forceFit, showOverlay: false });
+    }, GLOBAL_PREVIEW_DEBOUNCE_MS);
   }
 
   function deleteRegionById(regId) {
@@ -1503,7 +1515,10 @@ export function createPdfRegionsEditor({
     }
   }
 
-  async function renderCurrentPagePreview({ forceFit = false } = {}) {
+  async function renderCurrentPagePreview({
+    forceFit = false,
+    showOverlay = true,
+  } = {}) {
     if (!isModeActive?.()) return;
     const a = api();
     if (!a || !docInfo) {
@@ -1511,6 +1526,7 @@ export function createPdfRegionsEditor({
       return;
     }
     const reqId = ++renderSeq;
+    const pillToken = Symbol("regions-render");
     const settings = getRenderSettings?.() || {};
     const finishMode = settings.finish_mode || (settings.modo_escaneado ? "flat_scanner" : "clean");
     const penInstrument = settings.pen_instrument || "ballpoint";
@@ -1518,7 +1534,10 @@ export function createPdfRegionsEditor({
       finishMode !== "clean" && settings.scan_effect_scope === "full_page";
     const hasContent = getPageRegions(currentPage).some((r) => r.text.trim());
 
-    preview.setLoading(true);
+    onRenderStateChange?.(true, pillToken);
+    if (showOverlay) {
+      preview.setLoading(true);
+    }
     try {
       if (
         !hasContent &&
@@ -1597,6 +1616,7 @@ export function createPdfRegionsEditor({
       if (reqId !== renderSeq || !isModeActive?.()) return;
       showToast(err?.message || t("common.error"), "error");
     } finally {
+      onRenderStateChange?.(false, pillToken);
       if (reqId === renderSeq) {
         preview.setLoading(false);
       }
@@ -2998,6 +3018,7 @@ export function createPdfRegionsEditor({
     refreshThumbnails,
     goToPage,
     renderCurrentPagePreview,
+    scheduleGlobalAutoPreview,
     exportFilledPdf,
     wrapSelection,
     applyColor,

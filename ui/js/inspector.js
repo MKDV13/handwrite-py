@@ -213,6 +213,7 @@ export function createInspector({
     setCoverageCard(elements.covMathStats, elements.covMathBar, cob.math || cob.matematica);
 
     elements.readonlyBadge.classList.toggle("is-hidden", !currentData?.readonly);
+    elements.demoCallout?.classList.toggle("is-hidden", !currentData?.readonly);
   }
 
   function matchesQuery(itemChar, itemLabel, itemUnicode) {
@@ -654,7 +655,8 @@ export function createInspector({
     render();
   });
 
-  elements.newProfileBtn.addEventListener("click", openNewProfileModal);
+  elements.newProfileBtn.addEventListener("click", () => openNewProfileModal());
+  elements.demoCreateProfileBtn?.addEventListener("click", () => openNewProfileModal());
   elements.cancelNewProfileBtn.addEventListener("click", closeNewProfileModal);
   elements.confirmNewProfileBtn.addEventListener("click", submitNewProfile);
   elements.newProfileNameInput.addEventListener("keydown", (e) => {

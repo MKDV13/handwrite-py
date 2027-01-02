@@ -337,6 +337,51 @@ class BridgeUtilsMixin:
         except Exception as exc:
             return _err(exc)
 
+    def list_templates(self, lang: str | None = None) -> dict[str, Any]:
+        """Lista os 6 kits/templates estruturais com metadados localizados."""
+        try:
+            raw_lang = lang if lang is not None else self._load_ui_preferences().get("language")
+            norm_lang = _bridge._resolve_lazy_export("normalizar_idioma_template")(raw_lang)
+            items = _bridge._resolve_lazy_export("list_templates")(norm_lang)
+            return _ok({"language": norm_lang, "templates": items})
+        except Exception as exc:
+            return _err(exc, {"templates": []})
+
+    def get_template(
+        self,
+        template_id: str,
+        lang: str | None = None,
+    ) -> dict[str, Any]:
+        """Retorna metadados e estado inicial normalizado de um template."""
+        try:
+            tid = str(template_id or "").strip()
+            raw_lang = lang if lang is not None else self._load_ui_preferences().get("language")
+            norm_lang = _bridge._resolve_lazy_export("normalizar_idioma_template")(raw_lang)
+            meta = _bridge._resolve_lazy_export("get_template_metadata")(tid, norm_lang)
+            raw_state = _bridge._resolve_lazy_export("get_template_state")(tid, norm_lang)
+            normalized_state = _bridge._resolve_lazy_export("_normalizar_estado_projeto")(
+                raw_state
+            )
+            return _ok(
+                {
+                    "language": norm_lang,
+                    "template": meta,
+                    "state": normalized_state,
+                }
+            )
+        except KeyError:
+            return _err(f"Template desconhecido: {template_id!r}")
+        except Exception as exc:
+            return _err(exc)
+
+    def get_template_state(
+        self,
+        template_id: str,
+        lang: str | None = None,
+    ) -> dict[str, Any]:
+        """Alias para get_template(template_id, lang)."""
+        return self.get_template(template_id, lang)
+
     def get_initial_state(self) -> dict[str, Any]:
         """Retorna estado inicial do app: perfis, idioma/tema/seed padrao e metadados."""
         try:

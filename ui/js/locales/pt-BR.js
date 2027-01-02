@@ -654,4 +654,27 @@ export default {
     "shortcuts.uiSplitterReset": "Restaurar largura dos divisores",
     "shortcuts.uiDigitalPad": "Pad Digital: salvar / limpar ou fechar",
     "shortcuts.uiCloseModals": "Fechar modais e popovers",
+
+    "demo.bootText": "[u]Notas Rápidas — Bem-vindo[/u]\n\nEscreva aqui e veja sua caligrafia ganhar forma com [hl]destaques manuais[/hl] e matemática:\n\n$$\n\\int_{0}^{1} x^2\\,dx = \\frac{1}{3}\n$$",
+    "preview.updating": "Atualizando...",
+
+    "capture.switchAria": "Método de captura da caligrafia",
+    "capture.drawOnScreen": "Desenhar na Tela",
+    "capture.printAndScan": "Imprimir & Escanear",
+    "capture.openCaptureHint": "Capturar letra:",
+    "profiles.demoCalloutTitle": "Perfil Demo (somente leitura)",
+    "profiles.demoCalloutDesc": "O perfil Demo vem pronto para testar. Crie o seu para desenhar na tela ou importar folhas escaneadas.",
+    "profiles.demoCreateCta": "Criar minha caligrafia",
+    "sheets.omrVarsOk": "3× variações (padrão OMR automático)",
+    "sheets.omrVarsWarn": "Atenção: o recorte automático por marcadores OMR espera 3 variações por caractere. Com outro valor, use o layout.json manualmente.",
+
+    "templates.openBtn": "Modelos",
+    "templates.openTitle": "Abrir galeria de modelos prontos",
+    "templates.modalTitle": "Modelos prontos",
+    "templates.modalSubtitle": "Escolha um kit para configurar papel, instrumento, formato e exemplo em 1 clique.",
+    "templates.closeAria": "Fechar galeria de modelos",
+    "templates.loading": "Carregando modelos...",
+    "templates.loadError": "Não foi possível carregar os modelos.",
+    "templates.applyCta": "Usar modelo",
+    "templates.appliedToast": "Modelo \"{name}\" aplicado.",
   };

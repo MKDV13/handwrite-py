@@ -654,4 +654,27 @@ export default {
     "shortcuts.uiSplitterReset": "Сбросить ширину разделителей",
     "shortcuts.uiDigitalPad": "Планшет: сохранить / очистить или закрыть",
     "shortcuts.uiCloseModals": "Закрыть окна и всплывающие панели",
+
+    "demo.bootText": "[u]Быстрые заметки — Добро пожаловать[/u]\n\nПишите здесь и смотрите на свой почерк с [hl]ручным выделением[/hl] и формулами:\n\n$$\n\\int_{0}^{1} x^2\\,dx = \\frac{1}{3}\n$$",
+    "preview.updating": "Обновление...",
+
+    "capture.switchAria": "Способ захвата почерка",
+    "capture.drawOnScreen": "Рисовать на экране",
+    "capture.printAndScan": "Печать и скан",
+    "capture.openCaptureHint": "Создать буквы:",
+    "profiles.demoCalloutTitle": "Демо-профиль (только чтение)",
+    "profiles.demoCalloutDesc": "Демо-профиль готов для проверки. Создайте свой, чтобы рисовать на экране или импортировать сканы листов.",
+    "profiles.demoCreateCta": "Создать мой почерк",
+    "sheets.omrVarsOk": "3× варианта (автоматический OMR)",
+    "sheets.omrVarsWarn": "Внимание: автоопределение маркеров OMR рассчитано на 3 варианта символа. При другом значении выберите layout.json вручную.",
+
+    "templates.openBtn": "Шаблоны",
+    "templates.openTitle": "Открыть галерею готовых шаблонов",
+    "templates.modalTitle": "Шаблоны",
+    "templates.modalSubtitle": "Выберите набор, чтобы настроить бумагу, ручку, формат страницы и пример в 1 клик.",
+    "templates.closeAria": "Закрыть галерею шаблонов",
+    "templates.loading": "Загрузка шаблонов...",
+    "templates.loadError": "Не удалось загрузить шаблоны.",
+    "templates.applyCta": "Выбрать шаблон",
+    "templates.appliedToast": "Шаблон «{name}» применён.",
   };

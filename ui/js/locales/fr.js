@@ -654,4 +654,27 @@ export default {
     "shortcuts.uiSplitterReset": "Réinitialiser la largeur des séparateurs",
     "shortcuts.uiDigitalPad": "Pavé numérique : enregistrer / effacer ou fermer",
     "shortcuts.uiCloseModals": "Fermer les fenêtres et popovers",
+
+    "demo.bootText": "[u]Notes rapides — Bienvenue[/u]\n\nÉcrivez ici et voyez votre écriture prendre vie avec des [hl]surlignages[/hl] et des maths :\n\n$$\n\\int_{0}^{1} x^2\\,dx = \\frac{1}{3}\n$$",
+    "preview.updating": "Mise à jour...",
+
+    "capture.switchAria": "Méthode de capture d'écriture",
+    "capture.drawOnScreen": "Dessiner à l'écran",
+    "capture.printAndScan": "Imprimer et scanner",
+    "capture.openCaptureHint": "Capturer les lettres :",
+    "profiles.demoCalloutTitle": "Profil Démo (lecture seule)",
+    "profiles.demoCalloutDesc": "Le profil Démo est prêt à tester. Créez le vôtre pour dessiner à l'écran ou importer des feuilles scannées.",
+    "profiles.demoCreateCta": "Créer mon écriture",
+    "sheets.omrVarsOk": "3× variantes (OMR automatique par défaut)",
+    "sheets.omrVarsWarn": "Attention : la détection automatique OMR attend 3 variantes par caractère. Sinon, sélectionnez layout.json manuellement.",
+
+    "templates.openBtn": "Modèles",
+    "templates.openTitle": "Ouvrir la galerie de modèles prêts",
+    "templates.modalTitle": "Modèles",
+    "templates.modalSubtitle": "Choisissez un kit pour régler papier, stylo, format de page et texte d'exemple en 1 clic.",
+    "templates.closeAria": "Fermer la galerie de modèles",
+    "templates.loading": "Chargement des modèles...",
+    "templates.loadError": "Impossible de charger les modèles.",
+    "templates.applyCta": "Utiliser ce modèle",
+    "templates.appliedToast": "Modèle « {name} » appliqué.",
   };

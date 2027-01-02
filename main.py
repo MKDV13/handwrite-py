@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import logging
 import mimetypes
@@ -275,6 +276,69 @@ def _attach_native_drop(window: Any, bridge: Any) -> None:
         bridge._set_native_drop_enabled(False)
 
 
+MIN_WINDOW_WIDTH = 860
+MIN_WINDOW_HEIGHT = 560
+MAX_INITIAL_WINDOW_WIDTH = 1520
+MAX_INITIAL_WINDOW_HEIGHT = 960
+DEFAULT_WORK_AREA: tuple[int, int] = (1280, 800)
+SPI_GETWORKAREA = 0x0030
+
+
+def calcular_geometria_janela_inicial(work_w: int, work_h: int) -> tuple[int, int]:
+    """Calcula largura e altura iniciais seguras a partir da area util do monitor."""
+    if (
+        isinstance(work_w, bool)
+        or isinstance(work_h, bool)
+        or not isinstance(work_w, int)
+        or not isinstance(work_h, int)
+        or work_w <= 0
+        or work_h <= 0
+    ):
+        work_w, work_h = DEFAULT_WORK_AREA
+
+    target_w = round(work_w * 0.90)
+    target_h = round(work_h * 0.90)
+    width = min(
+        work_w,
+        max(MIN_WINDOW_WIDTH, min(MAX_INITIAL_WINDOW_WIDTH, target_w)),
+    )
+    height = min(
+        work_h,
+        max(MIN_WINDOW_HEIGHT, min(MAX_INITIAL_WINDOW_HEIGHT, target_h)),
+    )
+    return int(width), int(height)
+
+
+def _obter_work_area_windows() -> tuple[int, int]:
+    """Consulta SPI_GETWORKAREA no Windows para respeitar escala DPI e barra de tarefas."""
+    if sys.platform != "win32":
+        return DEFAULT_WORK_AREA
+    try:
+
+        class _RECT(ctypes.Structure):
+            _fields_ = [
+                ("left", ctypes.c_long),
+                ("top", ctypes.c_long),
+                ("right", ctypes.c_long),
+                ("bottom", ctypes.c_long),
+            ]
+
+        rect = _RECT()
+        ok = ctypes.windll.user32.SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            ctypes.byref(rect),
+            0,
+        )
+        work_w = int(rect.right - rect.left)
+        work_h = int(rect.bottom - rect.top)
+        if ok and work_w > 0 and work_h > 0:
+            return work_w, work_h
+    except Exception:
+        logger.debug("Falha ao consultar SPI_GETWORKAREA; usando fallback.", exc_info=True)
+    return DEFAULT_WORK_AREA
+
+
 def _cleanup_post_boot_update_artifacts(base_dir: Path) -> dict[str, Any]:
     """Remove passivamente backup .bak e staging/scripts apos boot de atualizacao."""
     from handwrite.updater import cleanup_post_update_backup
@@ -308,14 +372,16 @@ def main() -> None:
         demo_dir = resolve_demo_profile()
     effective_res_dir = demo_dir.parent.parent if (demo_dir / "metadados.json").is_file() else res_dir
 
+    work_w, work_h = _obter_work_area_windows()
+    win_width, win_height = calcular_geometria_janela_inicial(work_w, work_h)
     bridge = HandwriteBridge(base_dir=base_dir, resource_dir=effective_res_dir)
     window = webview.create_window(
         title="HandwritePy",
         url=str(index_path),
         js_api=bridge,
-        width=1240,
-        height=800,
-        min_size=(1020, 700),
+        width=win_width,
+        height=win_height,
+        min_size=(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT),
         text_select=True,
     )
     bridge._set_window(window)

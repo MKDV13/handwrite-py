@@ -654,4 +654,27 @@ export default {
     "shortcuts.uiSplitterReset": "Restablecer ancho de divisores",
     "shortcuts.uiDigitalPad": "Pad Digital: guardar / limpiar o cerrar",
     "shortcuts.uiCloseModals": "Cerrar modales y paneles flotantes",
+
+    "demo.bootText": "[u]Notas Rápidas — Bienvenido[/u]\n\nEscribe aquí y mira tu caligrafía cobrar vida con [hl]resaltados a mano[/hl] y matemáticas:\n\n$$\n\\int_{0}^{1} x^2\\,dx = \\frac{1}{3}\n$$",
+    "preview.updating": "Actualizando...",
+
+    "capture.switchAria": "Método de captura de caligrafía",
+    "capture.drawOnScreen": "Dibujar en pantalla",
+    "capture.printAndScan": "Imprimir y escanear",
+    "capture.openCaptureHint": "Capturar letra:",
+    "profiles.demoCalloutTitle": "Perfil Demo (solo lectura)",
+    "profiles.demoCalloutDesc": "El perfil Demo está listo para probar. Crea el tuyo para dibujar en pantalla o importar hojas escaneadas.",
+    "profiles.demoCreateCta": "Crear mi caligrafía",
+    "sheets.omrVarsOk": "3× variaciones (estándar OMR automático)",
+    "sheets.omrVarsWarn": "Atención: el recorte automático por marcas OMR espera 3 variaciones por carácter. Con otro valor, usa layout.json manualmente.",
+
+    "templates.openBtn": "Plantillas",
+    "templates.openTitle": "Abrir galería de plantillas listas",
+    "templates.modalTitle": "Plantillas",
+    "templates.modalSubtitle": "Elige un kit para configurar papel, instrumento, formato y ejemplo en 1 clic.",
+    "templates.closeAria": "Cerrar galería de plantillas",
+    "templates.loading": "Cargando plantillas...",
+    "templates.loadError": "No se pudieron cargar las plantillas.",
+    "templates.applyCta": "Usar plantilla",
+    "templates.appliedToast": "Plantilla \"{name}\" aplicada.",
   };

@@ -133,11 +133,21 @@ _LAZY_BRIDGE_EXPORTS: dict[str, tuple[str, str]] = {
             "VALID_PEN_INSTRUMENTS",
             "limpar_texto_ia",
             "load_project",
+            "_normalizar_estado_projeto",
             "normalizar_finish_mode_estado",
             "normalizar_fold_mode_estado",
             "normalizar_pen_instrument_estado",
             "normalizar_regioes",
             "save_project",
+        )
+    },
+    **{
+        name: ("handwrite.templates", name)
+        for name in (
+            "get_template_metadata",
+            "get_template_state",
+            "list_templates",
+            "normalizar_idioma_template",
         )
     },
     **{

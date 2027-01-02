@@ -41,6 +41,17 @@
           </span>
           <button id="btn-open-project" class="btn btn-sm" type="button" data-i18n="topbar.open">Abrir</button>
           <button id="btn-save-project" class="btn btn-sm" type="button" data-i18n="topbar.save">Salvar</button>
+          <button
+            id="btn-open-templates"
+            class="btn btn-sm topbar-templates-btn"
+            type="button"
+            aria-haspopup="dialog"
+            aria-controls="templates-modal"
+            aria-expanded="false"
+            title="Abrir galeria de modelos prontos"
+            data-i18n="templates.openBtn"
+            data-i18n-title="templates.openTitle"
+          >Modelos</button>
         </div>
       </div>
 
@@ -986,6 +997,17 @@
                   </div>
                 </div>
 
+                <div
+                  id="preview-updating-pill"
+                  class="preview-updating-pill is-hidden"
+                  role="status"
+                  aria-live="polite"
+                  hidden
+                >
+                  <span class="preview-updating-dot" aria-hidden="true"></span>
+                  <span data-i18n="preview.updating">Atualizando...</span>
+                </div>
+
                 <div class="preview-toolbar preview-hud-pill" role="toolbar" aria-label="Controles da prévia" data-i18n-aria-label="preview.hudAria">
                   <div class="preview-nav">
                     <button id="btn-prev-page" class="btn btn-sm preview-hud-btn" type="button" title="Anterior" data-i18n-title="preview.prevPage" disabled>&lt;</button>
@@ -1043,6 +1065,22 @@
                 <span id="inspector-readonly-badge" class="readonly-pill is-hidden" data-i18n="profiles.readonly">Somente leitura</span>
               </div>
               <button id="btn-new-profile" class="btn btn-primary" type="button" data-i18n="profiles.newProfile">+ Novo Perfil</button>
+            </div>
+
+            <div class="capture-method-switch" role="group" aria-label="Método de captura da caligrafia" data-i18n-aria-label="capture.switchAria">
+              <span class="capture-method-label" data-i18n="capture.openCaptureHint">Capturar letra:</span>
+              <div class="segmented capture-method-segmented">
+                <button id="btn-profiles-go-digital" class="segmented-btn" type="button" data-capture-target="digital" data-i18n="capture.drawOnScreen">Desenhar na Tela</button>
+                <button id="btn-profiles-go-sheets" class="segmented-btn" type="button" data-capture-target="sheets" data-i18n="capture.printAndScan">Imprimir &amp; Escanear</button>
+              </div>
+            </div>
+
+            <div id="inspector-demo-callout" class="demo-profile-callout is-hidden" role="status">
+              <div class="demo-profile-callout-copy">
+                <strong class="demo-profile-callout-title" data-i18n="profiles.demoCalloutTitle">Perfil Demo (somente leitura)</strong>
+                <span class="demo-profile-callout-desc" data-i18n="profiles.demoCalloutDesc">O perfil Demo vem pronto para testar. Crie o seu para desenhar na tela ou importar folhas escaneadas.</span>
+              </div>
+              <button id="btn-demo-create-profile" class="btn btn-primary btn-sm" type="button" data-i18n="profiles.demoCreateCta">Criar minha caligrafia</button>
             </div>
 
             <div class="coverage-grid">
@@ -1129,6 +1167,14 @@
         <!-- Screen 3: Folha-Guia & Scan -->
         <section id="view-sheets" class="view">
           <div class="scroll-view">
+            <div class="capture-method-switch" role="group" aria-label="Método de captura da caligrafia" data-i18n-aria-label="capture.switchAria">
+              <span class="capture-method-label" data-i18n="capture.openCaptureHint">Capturar letra:</span>
+              <div class="segmented capture-method-segmented">
+                <button id="btn-sheets-method-digital" class="segmented-btn is-active" type="button" data-capture-jump="digital" data-i18n="capture.drawOnScreen">Desenhar na Tela</button>
+                <button id="btn-sheets-method-printed" class="segmented-btn" type="button" data-capture-jump="printed" data-i18n="capture.printAndScan">Imprimir &amp; Escanear</button>
+              </div>
+            </div>
+
             <!-- Captura Digital Direta (Zero Impressão) -->
             <div id="digital-capture-panel" class="panel digital-capture-panel">
               <div class="panel-header">
@@ -1176,7 +1222,7 @@
                   </div>
                 </div>
 
-                <div id="digital-readonly-alert" class="status-box is-error is-hidden" data-i18n="digital.readonlyWarn">
+                <div id="digital-readonly-alert" class="status-box demo-profile-callout is-hidden" data-i18n="digital.readonlyWarn">
                   O perfil Demo é somente leitura. Crie ou escolha outro perfil para salvar desenhos.
                 </div>
 
@@ -1232,7 +1278,7 @@
               </div>
             </div>
 
-            <div class="sheets-workflow">
+            <div id="sheets-printed-workflow" class="sheets-workflow">
               <div class="sheets-workflow-header">
                 <h2 class="sheets-workflow-title" data-i18n="sheets.printedSectionTitle">Fluxo impresso (Folha-Guia A4 &amp; Scan)</h2>
                 <p class="sheets-workflow-desc" data-i18n="sheets.printedSectionDesc">Prefere escrever no papel? Gere a folha-guia, digitalize e revise os glifos extraídos.</p>
@@ -1264,6 +1310,7 @@
                     <div class="field-row">
                       <label class="control-label" for="guide-variations-input" data-i18n="sheets.variations">Variações por caractere</label>
                       <input id="guide-variations-input" class="input" type="number" min="1" max="10" value="3" />
+                      <div id="sheets-omr-vars-notice" class="omr-vars-notice" role="status" aria-live="polite" data-i18n="sheets.omrVarsOk">3× variações (padrão OMR automático)</div>
                     </div>
 
                     <div class="field-row">
@@ -1325,7 +1372,10 @@
 
                     <div class="field-row">
                       <label class="control-label" for="scan-profile-select" data-i18n="sheets.destProfile">Perfil de destino</label>
-                      <select id="scan-profile-select" class="select"></select>
+                      <div class="path-picker-row">
+                        <select id="scan-profile-select" class="select"></select>
+                        <button id="btn-sheets-new-profile" class="btn btn-sm" type="button" data-i18n="digital.newProfileBtn">+ Novo</button>
+                      </div>
                     </div>
 
                     <label class="check-row">
@@ -1734,6 +1784,40 @@
           </ul>
         </section>
       </div>
+    </div>
+  </div>
+
+  <!-- Modal: Galeria de Modelos (Templates) -->
+  <div
+    id="templates-modal"
+    class="modal-backdrop templates-modal is-hidden"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="templates-modal-title"
+    hidden
+  >
+    <div class="modal-card modal-card-templates">
+      <div class="shortcuts-modal-header">
+        <div class="shortcuts-modal-heading">
+          <h3 id="templates-modal-title" class="modal-title" data-i18n="templates.modalTitle">Modelos prontos</h3>
+          <p class="shortcuts-modal-subtitle" data-i18n="templates.modalSubtitle">Escolha um kit para configurar papel, instrumento, formato e exemplo em 1 clique.</p>
+        </div>
+        <button
+          id="btn-close-templates-modal"
+          class="btn btn-icon btn-ghost shortcuts-close-btn"
+          type="button"
+          aria-label="Fechar galeria de modelos"
+          title="Fechar galeria de modelos"
+          data-i18n-aria-label="templates.closeAria"
+          data-i18n-title="templates.closeAria"
+        >
+          <svg class="topbar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+      <div id="templates-grid" class="templates-grid" role="list"></div>
     </div>
   </div>
 

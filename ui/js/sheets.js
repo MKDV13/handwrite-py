@@ -27,6 +27,7 @@ export function createSheets({
   api,
   onProfilesChanged,
   onGuideLanguageChange,
+  onOpenNewProfile,
   showToast,
 }) {
   let lastGeneratedPdfPath = "";
@@ -150,11 +151,33 @@ export function createSheets({
     }
   }
 
+  function updateOmrVarsNotice() {
+    if (!elements.omrVarsNotice || !elements.guideVariationsInput) return;
+    const vars = Number.parseInt(elements.guideVariationsInput.value, 10);
+    const isOmrDefault = Number.isInteger(vars) && vars === 3;
+    elements.omrVarsNotice.classList.toggle("is-warning", !isOmrDefault);
+    elements.omrVarsNotice.textContent = isOmrDefault
+      ? t("sheets.omrVarsOk")
+      : t("sheets.omrVarsWarn");
+  }
+
+  function setSelectedProfile(profilePath) {
+    if (!profilePath || !elements.scanProfileSelect) return;
+    if (
+      Array.from(elements.scanProfileSelect.options).some(
+        (opt) => opt.value === profilePath
+      )
+    ) {
+      elements.scanProfileSelect.value = profilePath;
+    }
+  }
+
   function refreshLabels() {
     renderBoxStatus(elements.guideStatusBox, guideStatusState);
     renderBoxStatus(elements.scanStatusBox, scanStatusState);
     updateScanFilesDisplay();
     updateLayoutModeUI();
+    updateOmrVarsNotice();
   }
 
   function addScanFiles(files) {
@@ -224,6 +247,12 @@ export function createSheets({
     if (["pt", "en", "es", "ru", "fr"].includes(tipo)) {
       onGuideLanguageChange?.(tipo);
     }
+  });
+
+  elements.guideVariationsInput?.addEventListener("input", updateOmrVarsNotice);
+  elements.guideVariationsInput?.addEventListener("change", updateOmrVarsNotice);
+  elements.newProfileBtn?.addEventListener("click", () => {
+    onOpenNewProfile?.();
   });
 
   elements.pickGuideDirBtn.addEventListener("click", async () => {
@@ -462,6 +491,7 @@ export function createSheets({
   return {
     setBaseDir,
     setProfiles,
+    setSelectedProfile,
     refreshLabels,
     addScanFiles,
     clearScanFiles,

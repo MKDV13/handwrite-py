@@ -32,6 +32,11 @@ import {
   uiLangToContentLang,
 } from "./settings.js";
 const PREVIEW_MAX_PAGES = 10;
+const AUTO_PREVIEW_TEXT_SHORT_MS = 320;
+const AUTO_PREVIEW_TEXT_LONG_MS = 650;
+const AUTO_PREVIEW_LONG_TEXT_CHARS = 1200;
+const AUTO_PREVIEW_CONTROL_MS = 180;
+const UPDATING_PILL_DELAY_MS = 120;
 
 const STORAGE_SIDEBAR_COLLAPSED_KEY = "handwrite_sidebar_collapsed";
 const STORAGE_ACCORDIONS_KEY = "handwrite_inspector_accordions";
@@ -243,9 +248,19 @@ function isShortcutsModalOpen() {
   );
 }
 
+function isTemplatesModalOpen() {
+  const templatesModal = document.getElementById("templates-modal");
+  return Boolean(
+    templatesModal &&
+      !templatesModal.hidden &&
+      !templatesModal.classList.contains("is-hidden")
+  );
+}
+
 function isAnyModalOpen() {
   if (modalController.isAnyModalOpen()) return true;
   if (isShortcutsModalOpen()) return true;
+  if (isTemplatesModalOpen()) return true;
   const autofillModal = document.getElementById("modal-autofill-json");
   return Boolean(autofillModal && !autofillModal.classList.contains("is-hidden"));
 }
@@ -345,8 +360,38 @@ async function initApp() {
   let isSavingProject = false;
   let previewRequestId = 0;
   let previewTimer = null;
+  let currentContinuousPageIndex = 0;
+  let isDemoBootTextActive = false;
+  let hasBooted = false;
+  let updatingPillTimer = null;
+  const activePreviewRenderTokens = new Set();
   let continuousPageCache = new Map();
   let continuousCacheKey = "";
+
+  function beginPreviewUpdating(token) {
+    activePreviewRenderTokens.add(token);
+    if (activePreviewRenderTokens.size === 1 && !updatingPillTimer) {
+      updatingPillTimer = setTimeout(() => {
+        updatingPillTimer = null;
+        if (activePreviewRenderTokens.size > 0 && previewUpdatingPill) {
+          previewUpdatingPill.hidden = false;
+          previewUpdatingPill.classList.remove("is-hidden");
+        }
+      }, UPDATING_PILL_DELAY_MS);
+    }
+  }
+
+  function endPreviewUpdating(token) {
+    activePreviewRenderTokens.delete(token);
+    if (activePreviewRenderTokens.size === 0) {
+      clearTimeout(updatingPillTimer);
+      updatingPillTimer = null;
+      if (previewUpdatingPill) {
+        previewUpdatingPill.hidden = true;
+        previewUpdatingPill.classList.add("is-hidden");
+      }
+    }
+  }
 
   function invalidateContinuousPreview() {
     clearTimeout(previewTimer);
@@ -357,6 +402,42 @@ async function initApp() {
     preview.setLoading(false);
   }
 
+  function scheduleAutoPreview(reason = "control") {
+    if (!hasBooted || state.activeView !== "write") return;
+    if (state.writeMode === "pdf_regions") {
+      if (pdfRegions.hasDocument()) {
+        pdfRegions.scheduleGlobalAutoPreview({
+          forceFit: reason === "page_size",
+        });
+      }
+      return;
+    }
+
+    clearTimeout(previewTimer);
+    const plain = editor.getPlainText();
+    if (!plain.trim() && state.figures.length === 0) {
+      invalidateContinuousPreview();
+      preview.clear(t("preview.noText"), "preview.noText");
+      return;
+    }
+
+    const delayMs =
+      reason === "text"
+        ? plain.length > AUTO_PREVIEW_LONG_TEXT_CHARS
+          ? AUTO_PREVIEW_TEXT_LONG_MS
+          : AUTO_PREVIEW_TEXT_SHORT_MS
+        : AUTO_PREVIEW_CONTROL_MS;
+
+    previewTimer = setTimeout(() => {
+      previewTimer = null;
+      requestContinuousPage(currentContinuousPageIndex, {
+        forceFit: reason === "page_size",
+        resetCache: true,
+        showOverlay: false,
+      });
+    }, delayMs);
+  }
+
   // DOM References
   const appShell = document.getElementById("app-shell");
   const btnToggleSidebar = document.getElementById("btn-toggle-sidebar");
@@ -364,6 +445,17 @@ async function initApp() {
   const btnSettingsOpenShortcuts = document.getElementById("btn-settings-open-shortcuts");
   const shortcutsModalEl = document.getElementById("shortcuts-modal");
   const btnCloseShortcutsModal = document.getElementById("btn-close-shortcuts-modal");
+  const btnOpenTemplates = document.getElementById("btn-open-templates");
+  const templatesModalEl = document.getElementById("templates-modal");
+  const btnCloseTemplatesModal = document.getElementById("btn-close-templates-modal");
+  const templatesGridEl = document.getElementById("templates-grid");
+  const previewUpdatingPill = document.getElementById("preview-updating-pill");
+  const btnProfilesGoDigital = document.getElementById("btn-profiles-go-digital");
+  const btnProfilesGoSheets = document.getElementById("btn-profiles-go-sheets");
+  const btnSheetsMethodDigital = document.getElementById("btn-sheets-method-digital");
+  const btnSheetsMethodPrinted = document.getElementById("btn-sheets-method-printed");
+  const digitalCapturePanelEl = document.getElementById("digital-capture-panel");
+  const sheetsPrintedWorkflowEl = document.getElementById("sheets-printed-workflow");
   const btnSheetsOpenProfiles = document.getElementById("btn-sheets-open-profiles");
   const btnQuickPrefs = document.getElementById("btn-quick-prefs");
   const quickPrefsPopover = document.getElementById("quick-prefs-popover");
@@ -729,6 +821,8 @@ async function initApp() {
   let quickPrefsOpen = false;
   let sidebarResizeTimer = null;
   let shortcutsReturnFocusEl = null;
+  let templatesReturnFocusEl = null;
+  let templatesRequestId = 0;
   const accordionStates = readAccordionStates();
 
   function getShortcutsFocusableElements() {
@@ -766,6 +860,145 @@ async function initApp() {
     btnShortcutsHelp?.classList.remove("is-active");
     const target = shortcutsReturnFocusEl || btnShortcutsHelp;
     shortcutsReturnFocusEl = null;
+    if (restoreFocus && target && typeof target.focus === "function") {
+      target.focus();
+    }
+  }
+
+  function getTemplatesFocusableElements() {
+    if (!templatesModalEl) return [];
+    return Array.from(
+      templatesModalEl.querySelectorAll(
+        'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+      )
+    ).filter((el) => !el.hidden && el.offsetParent !== null);
+  }
+
+  function setTemplatesStatusMessage(message) {
+    if (!templatesGridEl) return;
+    templatesGridEl.replaceChildren();
+    const note = document.createElement("div");
+    note.className = "status-box";
+    note.textContent = message;
+    templatesGridEl.appendChild(note);
+  }
+
+  async function applyTemplateById(templateId) {
+    if (!templateId || typeof api.get_template !== "function") return;
+    if (state.dirty && !(await confirmDiscardUnsavedChanges())) {
+      return;
+    }
+    try {
+      const res = await api.get_template(templateId, getLanguage());
+      if (!res?.ok || !res.state) {
+        showToast(res?.error || t("templates.loadError"), "error");
+        return;
+      }
+      isDemoBootTextActive = false;
+      closeTemplatesModal({ restoreFocus: false });
+      const title = res.template?.title || templateId;
+      await applyLoadedProject(res.state, null, title, [], null);
+      switchView("write");
+      showToast(t("templates.appliedToast", { name: title }), "success");
+    } catch (err) {
+      showToast(err?.message || t("templates.loadError"), "error");
+    }
+  }
+
+  function renderTemplateCards(templates) {
+    if (!templatesGridEl) return;
+    templatesGridEl.replaceChildren();
+    const items = Array.isArray(templates) ? templates : [];
+    for (const tpl of items) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "template-card";
+      card.setAttribute("role", "listitem");
+      card.dataset.templateId = tpl.id;
+
+      const topRow = document.createElement("div");
+      topRow.className = "template-card-top";
+      const cat = document.createElement("span");
+      cat.className = "template-card-category";
+      cat.textContent = tpl.category || "";
+      const cta = document.createElement("span");
+      cta.className = "template-card-cta";
+      cta.textContent = t("templates.applyCta");
+      topRow.append(cat, cta);
+
+      const title = document.createElement("span");
+      title.className = "template-card-title";
+      title.textContent = tpl.title || tpl.id;
+
+      const desc = document.createElement("span");
+      desc.className = "template-card-desc";
+      desc.textContent = tpl.description || "";
+
+      const badgesRow = document.createElement("div");
+      badgesRow.className = "template-card-badges";
+      for (const badgeText of Array.isArray(tpl.badges) ? tpl.badges : []) {
+        const badge = document.createElement("span");
+        badge.className = "template-badge";
+        badge.textContent = badgeText;
+        badgesRow.appendChild(badge);
+      }
+
+      card.append(topRow, title, desc, badgesRow);
+      card.addEventListener("click", () => {
+        applyTemplateById(tpl.id);
+      });
+      templatesGridEl.appendChild(card);
+    }
+  }
+
+  async function loadTemplatesGallery() {
+    if (!templatesGridEl || typeof api.list_templates !== "function") {
+      setTemplatesStatusMessage(t("templates.loadError"));
+      return;
+    }
+    const reqId = ++templatesRequestId;
+    setTemplatesStatusMessage(t("templates.loading"));
+    try {
+      const res = await api.list_templates(getLanguage());
+      if (reqId !== templatesRequestId) return;
+      if (!res?.ok) {
+        setTemplatesStatusMessage(res?.error || t("templates.loadError"));
+        return;
+      }
+      renderTemplateCards(res.templates || []);
+    } catch (err) {
+      if (reqId !== templatesRequestId) return;
+      setTemplatesStatusMessage(err?.message || t("templates.loadError"));
+    }
+  }
+
+  function openTemplatesModal(triggerEl = null) {
+    if (!templatesModalEl || isTemplatesModalOpen()) return;
+    if (quickPrefsOpen) {
+      setQuickPrefsOpen(false);
+    }
+    editor.closeLatexPopover();
+    const candidate = triggerEl || document.activeElement;
+    templatesReturnFocusEl =
+      candidate && typeof candidate.focus === "function" ? candidate : null;
+    templatesModalEl.hidden = false;
+    templatesModalEl.classList.remove("is-hidden");
+    btnOpenTemplates?.setAttribute("aria-expanded", "true");
+    btnOpenTemplates?.classList.add("is-active");
+    if (btnCloseTemplatesModal) {
+      btnCloseTemplatesModal.focus();
+    }
+    loadTemplatesGallery();
+  }
+
+  function closeTemplatesModal({ restoreFocus = true } = {}) {
+    if (!templatesModalEl || !isTemplatesModalOpen()) return;
+    templatesModalEl.hidden = true;
+    templatesModalEl.classList.add("is-hidden");
+    btnOpenTemplates?.setAttribute("aria-expanded", "false");
+    btnOpenTemplates?.classList.remove("is-active");
+    const target = templatesReturnFocusEl || btnOpenTemplates;
+    templatesReturnFocusEl = null;
     if (restoreFocus && target && typeof target.focus === "function") {
       target.focus();
     }
@@ -867,6 +1100,17 @@ async function initApp() {
     renderFiguresStrip();
     pdfRegions.refreshLabels();
     syncPageSizeUI();
+    if (isTemplatesModalOpen()) {
+      loadTemplatesGallery();
+    }
+    if (
+      hasBooted &&
+      isDemoBootTextActive &&
+      !state.dirty &&
+      state.writeMode === "continuous"
+    ) {
+      applyDemoBootText({ render: true });
+    }
   }
 
   // Submodules
@@ -1000,6 +1244,13 @@ async function initApp() {
     isModeActive: () =>
       state.activeView === "write" && state.writeMode === "pdf_regions",
     isAnyModalOpen,
+    onRenderStateChange: (active, token) => {
+      if (active) {
+        beginPreviewUpdating(token);
+      } else {
+        endPreviewUpdating(token);
+      }
+    },
     onInvalidHex: () => showToast(t("toast.invalidHex"), "warning"),
     getRenderSettings: () => {
       const microRatio = sliderMicroVariation
@@ -1094,7 +1345,11 @@ async function initApp() {
     cleanAiBtn: document.getElementById("btn-clean-ai"),
     statsEl: document.getElementById("editor-stats"),
     onInvalidHex: () => showToast(t("toast.invalidHex"), "warning"),
-    onChange: () => markDirty(),
+    onChange: () => {
+      isDemoBootTextActive = false;
+      markDirty();
+      scheduleAutoPreview("text");
+    },
     isActive: () => state.writeMode === "continuous",
     onCleanAi: async (plainText) => {
       try {
@@ -1124,6 +1379,8 @@ async function initApp() {
     elements: {
       profileSelect: document.getElementById("inspector-profile-select"),
       readonlyBadge: document.getElementById("inspector-readonly-badge"),
+      demoCallout: document.getElementById("inspector-demo-callout"),
+      demoCreateProfileBtn: document.getElementById("btn-demo-create-profile"),
       newProfileBtn: document.getElementById("btn-new-profile"),
       covTextStats: document.getElementById("cov-text-stats"),
       covTextBar: document.getElementById("cov-text-bar"),
@@ -1229,7 +1486,8 @@ async function initApp() {
         Boolean(newProf && !newProf.classList.contains("is-hidden")) ||
         Boolean(conf && !conf.classList.contains("is-hidden")) ||
         Boolean(autofill && !autofill.classList.contains("is-hidden")) ||
-        isShortcutsModalOpen()
+        isShortcutsModalOpen() ||
+        isTemplatesModalOpen()
       );
     },
     isSheetsViewActive: () => state.activeView === "sheets",
@@ -1253,6 +1511,8 @@ async function initApp() {
       pickLayoutFileBtn: document.getElementById("btn-pick-layout-file"),
       clearLayoutFileBtn: document.getElementById("btn-clear-layout-file"),
       scanProfileSelect: document.getElementById("scan-profile-select"),
+      newProfileBtn: document.getElementById("btn-sheets-new-profile"),
+      omrVarsNotice: document.getElementById("sheets-omr-vars-notice"),
       accumulateCheckbox: document.getElementById("chk-accumulate-glyphs"),
       extractGlyphsBtn: document.getElementById("btn-extract-glyphs"),
       scanProgressBar: document.getElementById("scan-progress-bar"),
@@ -1261,6 +1521,13 @@ async function initApp() {
     api: getApi,
     showToast,
     onGuideLanguageChange: (lang) => setContentLanguage(lang, true),
+    onOpenNewProfile: () => {
+      inspector.openNewProfileModal(async (created) => {
+        if (created?.caminho) {
+          sheets.setSelectedProfile(created.caminho);
+        }
+      });
+    },
     onProfilesChanged: async (preferredPath = null) => {
       await refreshProfiles(preferredPath);
     },
@@ -1332,6 +1599,9 @@ async function initApp() {
     topbarProfileSelect.value = profilePath;
     if (changed && markProjectDirty) {
       markDirty();
+    }
+    if (changed) {
+      scheduleAutoPreview("control");
     }
     if (reloadInspector && state.activeView === "profiles") {
       inspector.loadGlyphs(profilePath);
@@ -1498,6 +1768,7 @@ async function initApp() {
           state.figures = Array.isArray(res.figures) ? res.figures : [];
           renderFiguresStrip();
           markDirty();
+          scheduleAutoPreview("control");
           showToast(t("toast.figureRemoved", { id: fig.id }), "info");
         } catch (err) {
           showToast(err?.message || t("common.error"), "error");
@@ -1570,12 +1841,14 @@ async function initApp() {
       }
     }
 
+    isDemoBootTextActive = false;
     editor.replaceSegments(importedSegs);
     if (Array.isArray(res.figures)) {
       state.figures = res.figures;
       renderFiguresStrip();
     }
     markDirty();
+    scheduleAutoPreview("text");
 
     if (importedFigs.length > 0) {
       showToast(
@@ -1676,7 +1949,7 @@ async function initApp() {
 
   async function requestContinuousPage(
     targetPageIndex = 0,
-    { forceFit = true, resetCache = false } = {}
+    { forceFit = true, resetCache = false, showOverlay = true, silent = false } = {}
   ) {
     if (state.writeMode !== "continuous") return;
     const text = editor.getPlainText();
@@ -1687,6 +1960,7 @@ async function initApp() {
     }
 
     const safeTargetIdx = Math.max(0, Number.parseInt(targetPageIndex, 10) || 0);
+    currentContinuousPageIndex = safeTargetIdx;
     const basePayload = { ...buildProjectState(), max_paginas: PREVIEW_MAX_PAGES };
     const nextCacheKey = JSON.stringify(basePayload);
     if (resetCache || nextCacheKey !== continuousCacheKey) {
@@ -1707,19 +1981,26 @@ async function initApp() {
     }
 
     const requestId = ++previewRequestId;
-    preview.setLoading(true);
+    const pillToken = Symbol("continuous-render");
+    beginPreviewUpdating(pillToken);
+    if (showOverlay) {
+      preview.setLoading(true);
+    }
     try {
       const payload = { ...basePayload, page_index: safeTargetIdx };
       const res = await api.render_preview(payload);
       if (requestId !== previewRequestId || state.writeMode !== "continuous") return;
       if (res?.cancelled) return;
       if (!res?.ok) {
-        showToast(res?.error || t("common.error"), "error");
+        if (!silent) {
+          showToast(res?.error || t("common.error"), "error");
+        }
         return;
       }
       const imgSrc =
         res.image || (Array.isArray(res.pages) && res.pages.length > 0 ? res.pages[0] : null);
       const effIdx = Number.isInteger(res.page_index) ? res.page_index : safeTargetIdx;
+      currentContinuousPageIndex = effIdx;
       const totalPages = Math.max(
         0,
         Number(res.total_pages ?? res.num_pages ?? (imgSrc ? 1 : 0))
@@ -1740,7 +2021,7 @@ async function initApp() {
         missing: ausentes,
         forceFit,
       });
-      if (res.truncated && resetCache) {
+      if (res.truncated && resetCache && !silent) {
         showToast(
           t("preview.truncatedToast", { max: res.max_pages || PREVIEW_MAX_PAGES }),
           "info"
@@ -1748,11 +2029,34 @@ async function initApp() {
       }
     } catch (err) {
       if (requestId !== previewRequestId || state.writeMode !== "continuous") return;
-      showToast(err?.message || t("common.error"), "error");
+      if (!silent) {
+        showToast(err?.message || t("common.error"), "error");
+      }
     } finally {
+      endPreviewUpdating(pillToken);
       if (requestId === previewRequestId) {
         preview.setLoading(false);
       }
+    }
+  }
+
+  function applyDemoBootText({ render = true } = {}) {
+    const demoText = t("demo.bootText");
+    isDemoBootTextActive = true;
+    currentContinuousPageIndex = 0;
+    editor.setState({
+      segments: [[demoText, editor.getDefaultColor()]],
+      defaultColor: editor.getDefaultColor(),
+    });
+    state.dirty = false;
+    updateProjectBadge();
+    if (render && state.activeView === "write" && state.writeMode === "continuous") {
+      requestContinuousPage(0, {
+        forceFit: true,
+        resetCache: true,
+        showOverlay: false,
+        silent: true,
+      });
     }
   }
 
@@ -1769,6 +2073,8 @@ async function initApp() {
     pdfDocInfo = null
   ) {
     invalidateContinuousPreview();
+    isDemoBootTextActive = false;
+    currentContinuousPageIndex = 0;
     state.currentProjectPath = path || null;
     state.currentProjectDisplayName = path ? null : displayName || null;
     state.dirty = false;
@@ -2460,6 +2766,42 @@ async function initApp() {
     }
   });
 
+  btnOpenTemplates?.addEventListener("click", () => {
+    if (isTemplatesModalOpen()) {
+      closeTemplatesModal({ restoreFocus: true });
+    } else {
+      openTemplatesModal(btnOpenTemplates);
+    }
+  });
+
+  btnCloseTemplatesModal?.addEventListener("click", () => {
+    closeTemplatesModal({ restoreFocus: true });
+  });
+
+  templatesModalEl?.addEventListener("click", (e) => {
+    if (e.target === templatesModalEl) {
+      closeTemplatesModal({ restoreFocus: true });
+    }
+  });
+
+  function jumpToCaptureMethod(method) {
+    const isPrinted = method === "printed" || method === "sheets";
+    btnSheetsMethodDigital?.classList.toggle("is-active", !isPrinted);
+    btnSheetsMethodPrinted?.classList.toggle("is-active", isPrinted);
+    if (state.activeView !== "sheets") {
+      switchView("sheets");
+    }
+    const target = isPrinted ? sheetsPrintedWorkflowEl : digitalCapturePanelEl;
+    requestAnimationFrame(() => {
+      target?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+
+  btnProfilesGoDigital?.addEventListener("click", () => jumpToCaptureMethod("digital"));
+  btnProfilesGoSheets?.addEventListener("click", () => jumpToCaptureMethod("printed"));
+  btnSheetsMethodDigital?.addEventListener("click", () => jumpToCaptureMethod("digital"));
+  btnSheetsMethodPrinted?.addEventListener("click", () => jumpToCaptureMethod("printed"));
+
   btnSheetsOpenProfiles?.addEventListener("click", () => {
     switchView("profiles");
   });
@@ -2468,6 +2810,28 @@ async function initApp() {
     "keydown",
     (e) => {
       if (e.isComposing) return;
+      if (isTemplatesModalOpen()) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          closeTemplatesModal({ restoreFocus: true });
+          return;
+        }
+        if (e.key === "Tab") {
+          const focusables = getTemplatesFocusableElements();
+          if (focusables.length === 0) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+        return;
+      }
       if (isShortcutsModalOpen()) {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -2760,36 +3124,32 @@ async function initApp() {
   selectPaperPreset.addEventListener("change", () => {
     syncPageSizeUI();
     markDirty();
+    scheduleAutoPreview("control");
   });
 
   selectPenInstrument?.addEventListener("change", () => {
     state.penInstrument = selectPenInstrument.value || "ballpoint";
     markDirty();
-    if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
-      pdfRegions.renderCurrentPagePreview({ forceFit: false });
-    }
+    scheduleAutoPreview("control");
   });
 
   selectFoldMode?.addEventListener("change", () => {
     state.foldMode = selectFoldMode.value || "none";
     markDirty();
+    scheduleAutoPreview("control");
   });
 
   selectFinishMode?.addEventListener("change", () => {
     state.finishMode = selectFinishMode.value || "clean";
-    syncExportQualityUI();
+    syncPhysicalArsenalUI();
     markDirty();
-    if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
-      pdfRegions.renderCurrentPagePreview({ forceFit: false });
-    }
+    scheduleAutoPreview("control");
   });
 
   selectPageSizePreset?.addEventListener("change", () => {
     applyNamedPageSizePreset(selectPageSizePreset.value);
     markDirty();
-    if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
-      pdfRegions.renderCurrentPagePreview({ forceFit: true });
-    }
+    scheduleAutoPreview("page_size");
   });
 
   function handleCustomPageDimChange() {
@@ -2807,9 +3167,7 @@ async function initApp() {
     state.pageOrientation = wMm > hMm ? "landscape" : "portrait";
     syncPageSizeUI();
     markDirty();
-    if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
-      pdfRegions.renderCurrentPagePreview({ forceFit: true });
-    }
+    scheduleAutoPreview("page_size");
   }
 
   inputPageWidthCm?.addEventListener("change", handleCustomPageDimChange);
@@ -2830,18 +3188,14 @@ async function initApp() {
       state.pageOrientation === "landscape" ? "portrait" : "landscape";
     syncPageSizeUI();
     markDirty();
-    if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
-      pdfRegions.renderCurrentPagePreview({ forceFit: true });
-    }
+    scheduleAutoPreview("page_size");
   });
 
   selectPageFitMode?.addEventListener("change", () => {
     state.pageFitMode = selectPageFitMode.value || "contain";
     syncPageSizeUI();
     markDirty();
-    if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
-      pdfRegions.renderCurrentPagePreview({ forceFit: true });
-    }
+    scheduleAutoPreview("page_size");
   });
 
   selectExportQuality?.addEventListener("change", () => {
@@ -2881,9 +3235,7 @@ async function initApp() {
     state.scanEffectScope = selectScanScope.value || "ink_only";
     syncExportQualityUI();
     markDirty();
-    if (state.writeMode === "pdf_regions" && pdfRegions.hasDocument()) {
-      pdfRegions.renderCurrentPagePreview({ forceFit: false });
-    }
+    scheduleAutoPreview("control");
   });
 
   btnPickPaper.addEventListener("click", async () => {
@@ -2899,6 +3251,7 @@ async function initApp() {
         updateCustomPaperLabel();
         syncPageSizeUI();
         markDirty();
+        scheduleAutoPreview("control");
       }
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
@@ -2908,17 +3261,20 @@ async function initApp() {
   sliderScale.addEventListener("input", () => {
     valScale.textContent = Number.parseFloat(sliderScale.value).toFixed(2);
     markDirty();
+    scheduleAutoPreview("control");
   });
 
   sliderSpacing.addEventListener("input", () => {
     valSpacing.textContent = Number.parseFloat(sliderSpacing.value).toFixed(2);
     markDirty();
+    scheduleAutoPreview("control");
   });
 
   if (sliderMicroVariation) {
     sliderMicroVariation.addEventListener("input", () => {
       syncMicroVariationUI();
       markDirty();
+      scheduleAutoPreview("control");
     });
   }
 
@@ -2928,6 +3284,7 @@ async function initApp() {
         syncMicroVariationUI();
       }
       markDirty();
+      scheduleAutoPreview("control");
     });
   });
 
@@ -3090,6 +3447,16 @@ async function initApp() {
   updatePreviewPanHint();
   updateProjectBadge();
   updateVersionUI();
+
+  hasBooted = true;
+  if (
+    !state.currentProjectPath &&
+    !state.dirty &&
+    state.writeMode === "continuous" &&
+    !editor.getPlainText().trim()
+  ) {
+    applyDemoBootText({ render: true });
+  }
 
   await updates.loadCapabilities();
   await updates.syncDownloadStatus();

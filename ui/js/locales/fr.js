@@ -567,4 +567,15 @@ export default {
     "importDoc.pdfScannedWarning": "Ce PDF semble numérisé (sans couche de texte). Utilisez le mode « Remplir PDF (Zones) » ou un OCR avant l’importation.",
     "importDoc.emptyWarning": "Aucun texte lisible trouvé dans « {name} ».",
     "importDoc.error": "Impossible d’importer le document.",
+
+    "topbar.toggleSidebarCollapse": "Réduire la barre latérale",
+    "topbar.toggleSidebarExpand": "Développer la barre latérale",
+    "topbar.quickPrefsAria": "Apparence et langue",
+    "topbar.quickPrefsTitle": "Langue et thème",
+    "topbar.quickPrefsLang": "Langue",
+    "topbar.quickPrefsTheme": "Thème",
+    "inspector.accordionPaper": "Papier & Format",
+    "inspector.accordionCalligraphy": "Calligraphie & Finition",
+    "inspector.accordionExport": "Exportation & Autres formats",
+    "inspector.accordionExportHint": "PNG · CBZ · Livret",
   };

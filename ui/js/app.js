@@ -33,6 +33,80 @@ import {
 } from "./settings.js";
 const PREVIEW_MAX_PAGES = 10;
 
+const STORAGE_SIDEBAR_COLLAPSED_KEY = "handwrite_sidebar_collapsed";
+const STORAGE_ACCORDIONS_KEY = "handwrite_inspector_accordions";
+const DEFAULT_ACCORDION_STATES = {
+  paper: true,
+  calligraphy: true,
+  export: false,
+};
+
+function readSidebarCollapsed() {
+  try {
+    return localStorage.getItem(STORAGE_SIDEBAR_COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeSidebarCollapsed(collapsed) {
+  try {
+    localStorage.setItem(STORAGE_SIDEBAR_COLLAPSED_KEY, collapsed ? "1" : "0");
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function readAccordionStates() {
+  const states = { ...DEFAULT_ACCORDION_STATES };
+  try {
+    const raw = localStorage.getItem(STORAGE_ACCORDIONS_KEY);
+    if (!raw) return states;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return states;
+    }
+    for (const key of Object.keys(DEFAULT_ACCORDION_STATES)) {
+      if (typeof parsed[key] === "boolean") {
+        states[key] = parsed[key];
+      }
+    }
+  } catch {
+    return { ...DEFAULT_ACCORDION_STATES };
+  }
+  return states;
+}
+
+function writeAccordionStates(states) {
+  const safe = {};
+  for (const key of Object.keys(DEFAULT_ACCORDION_STATES)) {
+    safe[key] = Boolean(states?.[key]);
+  }
+  try {
+    localStorage.setItem(STORAGE_ACCORDIONS_KEY, JSON.stringify(safe));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function hydrateHudShellLayout() {
+  const shellEl = document.getElementById("app-shell");
+  if (shellEl) {
+    shellEl.classList.toggle("sidebar-collapsed", readSidebarCollapsed());
+  }
+  const accordionStates = readAccordionStates();
+  document
+    .querySelectorAll("details.inspector-accordion[data-accordion-id]")
+    .forEach((detailsEl) => {
+      const id = detailsEl.dataset.accordionId;
+      if (id && Object.prototype.hasOwnProperty.call(accordionStates, id)) {
+        detailsEl.open = Boolean(accordionStates[id]);
+      }
+    });
+}
+
+hydrateHudShellLayout();
+
 const DND_MAX_FILE_BYTES = 50 * 1024 * 1024;
 const DND_MAX_FILES = 64;
 const DND_MAX_BATCH_BYTES = 200 * 1024 * 1024;
@@ -138,6 +212,13 @@ async function initApp() {
   }
 
   // DOM References
+  const appShell = document.getElementById("app-shell");
+  const btnToggleSidebar = document.getElementById("btn-toggle-sidebar");
+  const btnQuickPrefs = document.getElementById("btn-quick-prefs");
+  const quickPrefsPopover = document.getElementById("quick-prefs-popover");
+  const inspectorAccordions = Array.from(
+    document.querySelectorAll("details.inspector-accordion[data-accordion-id]")
+  );
   const topbarProfileSelect = document.getElementById("topbar-profile-select");
   const btnUpdateAvailable = document.getElementById("btn-update-available");
   const updateAvailableLabel = document.getElementById("update-available-label");
@@ -477,6 +558,44 @@ async function initApp() {
     updates.refreshUI();
   }
 
+  let sidebarCollapsed = readSidebarCollapsed();
+  let quickPrefsOpen = false;
+  let sidebarResizeTimer = null;
+  const accordionStates = readAccordionStates();
+
+  function syncSidebarUI() {
+    if (appShell) {
+      appShell.classList.toggle("sidebar-collapsed", sidebarCollapsed);
+    }
+    if (!btnToggleSidebar) return;
+    const labelKey = sidebarCollapsed
+      ? "topbar.toggleSidebarExpand"
+      : "topbar.toggleSidebarCollapse";
+    const labelText = t(labelKey);
+    btnToggleSidebar.setAttribute("aria-expanded", String(!sidebarCollapsed));
+    btnToggleSidebar.classList.toggle("is-active", sidebarCollapsed);
+    btnToggleSidebar.setAttribute("data-i18n-title", labelKey);
+    btnToggleSidebar.setAttribute("data-i18n-aria-label", labelKey);
+    btnToggleSidebar.title = labelText;
+    btnToggleSidebar.setAttribute("aria-label", labelText);
+  }
+
+  function setQuickPrefsOpen(open, { restoreFocus = false } = {}) {
+    const next = Boolean(open);
+    if (quickPrefsOpen === next && (!quickPrefsPopover || quickPrefsPopover.classList.contains("is-hidden") === !next)) {
+      return;
+    }
+    quickPrefsOpen = next;
+    quickPrefsPopover?.classList.toggle("is-hidden", !next);
+    if (btnQuickPrefs) {
+      btnQuickPrefs.setAttribute("aria-expanded", String(next));
+      btnQuickPrefs.classList.toggle("is-active", next);
+      if (!next && restoreFocus) {
+        btnQuickPrefs.focus();
+      }
+    }
+  }
+
   function applyLanguage(lang, persistBackend = true) {
     const norm = setLanguage(lang);
     localStorage.setItem(STORAGE_LANG_KEY, norm);
@@ -496,6 +615,7 @@ async function initApp() {
     populatePaperPresets();
     updateCustomPaperLabel();
     updateProjectBadge();
+    syncSidebarUI();
     editor.refreshLabels();
     preview.refreshLabels();
     inspector.setProfiles(state.profiles, state.activeProfile);
@@ -1719,6 +1839,9 @@ async function initApp() {
 
   function switchView(name) {
     if (!views[name]) return;
+    if (quickPrefsOpen) {
+      setQuickPrefsOpen(false);
+    }
     state.activeView = name;
     updateDropOverlayHint();
     navButtons.forEach((btn) => {
@@ -1742,6 +1865,63 @@ async function initApp() {
   // Event Wiring
   navButtons.forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.nav));
+  });
+
+  btnToggleSidebar?.addEventListener("click", () => {
+    sidebarCollapsed = !sidebarCollapsed;
+    writeSidebarCollapsed(sidebarCollapsed);
+    syncSidebarUI();
+    if (state.activeView === "write") {
+      requestAnimationFrame(() => preview.fitToViewport());
+      clearTimeout(sidebarResizeTimer);
+      sidebarResizeTimer = setTimeout(() => {
+        sidebarResizeTimer = null;
+        if (state.activeView === "write") {
+          preview.fitToViewport();
+        }
+      }, 180);
+    }
+  });
+
+  btnQuickPrefs?.addEventListener("click", () => {
+    setQuickPrefsOpen(!quickPrefsOpen);
+  });
+
+  document.addEventListener("pointerdown", (e) => {
+    if (!quickPrefsOpen) return;
+    const target = e.target;
+    if (
+      quickPrefsPopover?.contains(target) ||
+      btnQuickPrefs?.contains(target)
+    ) {
+      return;
+    }
+    setQuickPrefsOpen(false);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (quickPrefsOpen && e.key === "Escape") {
+      e.preventDefault();
+      setQuickPrefsOpen(false, { restoreFocus: true });
+    }
+  });
+
+  // Hydrate inspector accordion open/closed state BEFORE binding toggle listeners
+  inspectorAccordions.forEach((detailsEl) => {
+    const id = detailsEl.dataset.accordionId;
+    if (id && Object.prototype.hasOwnProperty.call(accordionStates, id)) {
+      detailsEl.open = Boolean(accordionStates[id]);
+    }
+  });
+  inspectorAccordions.forEach((detailsEl) => {
+    detailsEl.addEventListener("toggle", () => {
+      const id = detailsEl.dataset.accordionId;
+      if (!id || !Object.prototype.hasOwnProperty.call(accordionStates, id)) {
+        return;
+      }
+      accordionStates[id] = Boolean(detailsEl.open);
+      writeAccordionStates(accordionStates);
+    });
   });
 
   topbarProfileSelect.addEventListener("change", () => {
@@ -2269,6 +2449,7 @@ async function initApp() {
       getLanguage()
   );
   applyLanguage(savedLang, false);
+  syncSidebarUI();
   updateProjectBadge();
   updateVersionUI();
 

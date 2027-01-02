@@ -567,4 +567,15 @@ export default {
     "importDoc.pdfScannedWarning": "This PDF appears to be scanned (no selectable text layer). Use \"Fill PDF (Regions)\" mode or OCR before importing.",
     "importDoc.emptyWarning": "No readable text found in \"{name}\".",
     "importDoc.error": "Could not import document.",
+
+    "topbar.toggleSidebarCollapse": "Collapse sidebar",
+    "topbar.toggleSidebarExpand": "Expand sidebar",
+    "topbar.quickPrefsAria": "Appearance and language",
+    "topbar.quickPrefsTitle": "Language and theme",
+    "topbar.quickPrefsLang": "Language",
+    "topbar.quickPrefsTheme": "Theme",
+    "inspector.accordionPaper": "Paper & Format",
+    "inspector.accordionCalligraphy": "Calligraphy & Finish",
+    "inspector.accordionExport": "Export & Other Formats",
+    "inspector.accordionExportHint": "PNG · CBZ · Booklet",
   };

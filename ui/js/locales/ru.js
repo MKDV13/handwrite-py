@@ -567,4 +567,15 @@ export default {
     "importDoc.pdfScannedWarning": "Похоже, этот PDF отсканирован (нет текстового слоя). Используйте режим «Заполнить PDF (Области)» или OCR перед импортом.",
     "importDoc.emptyWarning": "В файле «{name}» не найден читаемый текст.",
     "importDoc.error": "Не удалось импортировать документ.",
+
+    "topbar.toggleSidebarCollapse": "Свернуть боковую панель",
+    "topbar.toggleSidebarExpand": "Развернуть боковую панель",
+    "topbar.quickPrefsAria": "Оформление и язык",
+    "topbar.quickPrefsTitle": "Язык и тема",
+    "topbar.quickPrefsLang": "Язык",
+    "topbar.quickPrefsTheme": "Тема",
+    "inspector.accordionPaper": "Бумага и формат",
+    "inspector.accordionCalligraphy": "Почерк и отделка",
+    "inspector.accordionExport": "Экспорт и другие форматы",
+    "inspector.accordionExportHint": "PNG · CBZ · Буклет",
   };

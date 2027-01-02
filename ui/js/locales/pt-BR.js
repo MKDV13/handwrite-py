@@ -567,4 +567,15 @@ export default {
     "importDoc.pdfScannedWarning": "Este PDF parece ser escaneado (sem camada de texto). Use o modo \"Preencher PDF (Regiões)\" ou OCR antes de importar.",
     "importDoc.emptyWarning": "Nenhum texto legível encontrado em \"{name}\".",
     "importDoc.error": "Não foi possível importar o documento.",
+
+    "topbar.toggleSidebarCollapse": "Recolher barra lateral",
+    "topbar.toggleSidebarExpand": "Expandir barra lateral",
+    "topbar.quickPrefsAria": "Aparência e idioma",
+    "topbar.quickPrefsTitle": "Idioma e tema",
+    "topbar.quickPrefsLang": "Idioma",
+    "topbar.quickPrefsTheme": "Tema",
+    "inspector.accordionPaper": "Papel & Formato",
+    "inspector.accordionCalligraphy": "Caligrafia & Acabamento",
+    "inspector.accordionExport": "Exportação & Outros Formatos",
+    "inspector.accordionExportHint": "PNG · CBZ · Livreto",
   };

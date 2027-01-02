@@ -39,6 +39,7 @@ const DND_MAX_BATCH_BYTES = 200 * 1024 * 1024;
 const DND_DEDUP_WINDOW_MS = 2500;
 const DND_PROJECT_EXTS = new Set([".hwpy"]);
 const DND_LAYOUT_EXTS = new Set([".json"]);
+const DND_DOCUMENT_EXTS = new Set([".docx", ".md", ".markdown", ".txt"]);
 const DND_IMAGE_EXTS = new Set([
   ".png",
   ".jpg",
@@ -144,6 +145,7 @@ async function initApp() {
   const projectNameText = document.getElementById("project-name-text");
   const btnOpenProject = document.getElementById("btn-open-project");
   const btnSaveProject = document.getElementById("btn-save-project");
+  const btnImportDoc = document.getElementById("btn-import-doc");
   const btnExportPdf = document.getElementById("btn-export-pdf");
   const btnExportPngs = document.getElementById("btn-export-pngs");
   const btnExportCbz = document.getElementById("btn-export-cbz");
@@ -1135,6 +1137,136 @@ async function initApp() {
     }
   }
 
+  async function cleanupCancelledImportedFigures(importedFigs) {
+    if (!Array.isArray(importedFigs) || importedFigs.length === 0) return;
+    if (typeof api.remove_figure !== "function") return;
+    let latestFigures = state.figures;
+    for (const fig of importedFigs) {
+      if (!fig?.id) continue;
+      try {
+        const rem = await api.remove_figure(fig.id);
+        if (rem?.ok && Array.isArray(rem.figures)) {
+          latestFigures = rem.figures;
+        }
+      } catch {
+        // Ignore rollback errors
+      }
+    }
+    state.figures = latestFigures;
+    renderFiguresStrip();
+  }
+
+  async function applyImportedDocumentResult(res) {
+    if (!res || res.cancelled) return;
+    if (!res.ok) {
+      showToast(res.error || t("importDoc.error"), "error");
+      return;
+    }
+
+    const warningCodes = Array.isArray(res.warning_codes) ? res.warning_codes : [];
+    const warningsList = Array.isArray(res.warnings) ? res.warnings : [];
+    const importedSegs = Array.isArray(res.segments) ? res.segments : [];
+    const importedFigs = Array.isArray(res.imported_figures) ? res.imported_figures : [];
+    const docName = res.filename || "documento";
+    const hasText = importedSegs.some((seg) => {
+      const txt = Array.isArray(seg) ? seg[0] : seg?.text;
+      return String(txt || "").trim().length > 0;
+    });
+
+    if (!hasText && warningCodes.includes("pdf_scanned_no_text")) {
+      showToast(t("importDoc.pdfScannedWarning"), "warning", { durationMs: 6500 });
+      return;
+    }
+    if (!hasText && importedFigs.length === 0) {
+      showToast(t("importDoc.emptyWarning", { name: docName }), "warning");
+      return;
+    }
+
+    if (editor.getPlainText().trim().length > 0) {
+      const confirmed = await confirmAction(
+        t("importDoc.replaceTitle"),
+        t("importDoc.replaceMessage", { name: docName }),
+        {
+          confirmLabel: t("importDoc.replaceConfirm"),
+          cancelLabel: t("common.cancel"),
+        }
+      );
+      if (!confirmed) {
+        await cleanupCancelledImportedFigures(importedFigs);
+        return;
+      }
+    }
+
+    editor.replaceSegments(importedSegs);
+    if (Array.isArray(res.figures)) {
+      state.figures = res.figures;
+      renderFiguresStrip();
+    }
+    markDirty();
+
+    if (importedFigs.length > 0) {
+      showToast(
+        t("importDoc.successWithFigures", {
+          name: docName,
+          count: importedFigs.length,
+        }),
+        "success"
+      );
+    } else {
+      showToast(t("importDoc.success", { name: docName }), "success");
+    }
+
+    for (const warnMsg of warningsList) {
+      if (warnMsg) {
+        showToast(warnMsg, "warning", { durationMs: 6000 });
+      }
+    }
+  }
+
+  async function importDocumentFromPath(filePath) {
+    if (!filePath || typeof api.import_document !== "function") return;
+    try {
+      const res = await api.import_document(filePath, true);
+      await applyImportedDocumentResult(res);
+    } catch (err) {
+      showToast(err?.message || t("importDoc.error"), "error");
+    }
+  }
+
+  async function importDocumentFromBase64(filename, b64) {
+    if (
+      typeof api.receive_dropped_files !== "function" ||
+      typeof api.import_document !== "function"
+    ) {
+      return;
+    }
+    try {
+      const staged = await api.receive_dropped_files(
+        [{ name: filename, data_b64: b64 }],
+        "document"
+      );
+      if (!staged?.ok || !staged.path) {
+        showToast(staged?.error || t("importDoc.error"), "error");
+        return;
+      }
+      const res = await api.import_document(staged.path, true);
+      await applyImportedDocumentResult(res);
+    } catch (err) {
+      showToast(err?.message || t("importDoc.error"), "error");
+    }
+  }
+
+  async function handleImportDocumentClick() {
+    if (state.writeMode !== "continuous") return;
+    if (typeof api.import_document_dialog !== "function") return;
+    try {
+      const res = await api.import_document_dialog(true);
+      await applyImportedDocumentResult(res);
+    } catch (err) {
+      showToast(err?.message || t("importDoc.error"), "error");
+    }
+  }
+
   async function handleInsertFigureClick() {
     if (typeof api.attach_figure !== "function") return;
     try {
@@ -1567,6 +1699,7 @@ async function initApp() {
     DND_DEDUP_WINDOW_MS,
     DND_PROJECT_EXTS,
     DND_LAYOUT_EXTS,
+    DND_DOCUMENT_EXTS,
     DND_IMAGE_EXTS,
     DND_MEDIA_EXTS,
     selectPaperPreset,
@@ -1574,6 +1707,8 @@ async function initApp() {
     markDirty,
     runPreview,
     openProjectFromPath,
+    importDocumentFromPath,
+    importDocumentFromBase64,
     renderFiguresStrip,
     confirmDiscardUnsavedChanges,
     applyLoadedProject,
@@ -1612,6 +1747,7 @@ async function initApp() {
 
   btnOpenProject.addEventListener("click", handleOpenProject);
   btnSaveProject.addEventListener("click", handleSaveProject);
+  btnImportDoc?.addEventListener("click", handleImportDocumentClick);
   btnExportPdf.addEventListener("click", handleExportPdf);
   btnExportPngs?.addEventListener("click", () => handleExportPngs(btnExportPngs));
   btnExportCbz?.addEventListener("click", () => handleExportCbz(btnExportCbz));

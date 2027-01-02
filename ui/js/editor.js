@@ -17,11 +17,472 @@ export function normalizeHex(raw) {
   return null;
 }
 
+const NAMED_CSS_COLORS = {
+  black: "#000000",
+  white: "#FFFFFF",
+  red: "#FF0000",
+  crimson: "#DC143C",
+  firebrick: "#B22222",
+  darkred: "#8B0000",
+  blue: "#0000FF",
+  royalblue: "#4169E1",
+  navy: "#000080",
+  darkblue: "#00008B",
+  mediumblue: "#0000CD",
+  dodgerblue: "#1E90FF",
+  green: "#008000",
+  darkgreen: "#006400",
+  forestgreen: "#228B22",
+  limegreen: "#32CD32",
+  lime: "#00FF00",
+  lightgreen: "#90EE90",
+  yellow: "#FFFF00",
+  gold: "#FFD700",
+  lightyellow: "#FFFFE0",
+  orange: "#FFA500",
+  darkorange: "#FF8C00",
+  purple: "#800080",
+  rebeccapurple: "#663399",
+  violet: "#EE82EE",
+  magenta: "#FF00FF",
+  fuchsia: "#FF00FF",
+  pink: "#FFC0CB",
+  hotpink: "#FF69B4",
+  cyan: "#00FFFF",
+  aqua: "#00FFFF",
+  teal: "#008080",
+  brown: "#A52A2A",
+  gray: "#808080",
+  grey: "#808080",
+  silver: "#C0C0C0",
+  transparent: null,
+};
+
+const IGNORED_PASTE_TAGS = new Set([
+  "SCRIPT",
+  "STYLE",
+  "NOSCRIPT",
+  "META",
+  "LINK",
+  "TITLE",
+  "HEAD",
+  "TEMPLATE",
+  "SVG",
+  "IFRAME",
+  "OBJECT",
+  "EMBED",
+]);
+
+function hexToRgbTuple(hex) {
+  const norm = normalizeHex(hex);
+  if (!norm) return null;
+  return [
+    Number.parseInt(norm.slice(1, 3), 16),
+    Number.parseInt(norm.slice(3, 5), 16),
+    Number.parseInt(norm.slice(5, 7), 16),
+  ];
+}
+
+function rgbTupleToHex(r, g, b) {
+  const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  const toHex = (v) => clamp(v).toString(16).padStart(2, "0").toUpperCase();
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function parseCssColorToRgb(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s || s === "transparent" || s === "inherit" || s === "initial" || s === "unset" || s === "currentcolor") {
+    return null;
+  }
+  if (Object.prototype.hasOwnProperty.call(NAMED_CSS_COLORS, s)) {
+    const mapped = NAMED_CSS_COLORS[s];
+    return mapped ? hexToRgbTuple(mapped) : null;
+  }
+  const hex = normalizeHex(s);
+  if (hex) return hexToRgbTuple(hex);
+  const rgbMatch = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/.exec(s);
+  if (rgbMatch) {
+    if (rgbMatch[4] !== undefined) {
+      const alphaRaw = rgbMatch[4];
+      const alpha = alphaRaw.endsWith("%")
+        ? Number.parseFloat(alphaRaw) / 100
+        : Number.parseFloat(alphaRaw);
+      if (!Number.isFinite(alpha) || alpha < 0.08) return null;
+    }
+    return [
+      Number.parseFloat(rgbMatch[1]),
+      Number.parseFloat(rgbMatch[2]),
+      Number.parseFloat(rgbMatch[3]),
+    ].map((v) => Math.max(0, Math.min(255, Math.round(v))));
+  }
+  return null;
+}
+
+function extractInlineStyleValue(styleAttr, propName) {
+  const raw = String(styleAttr || "");
+  if (!raw) return "";
+  const escaped = propName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(?:^|;)\\s*${escaped}\\s*:\\s*([^;]+)`, "i");
+  const match = re.exec(raw);
+  return match ? match[1].trim() : "";
+}
+
+function isChromaticInkRgb(rgb) {
+  if (!rgb) return false;
+  const [r, g, b] = rgb;
+  const hi = Math.max(r, g, b);
+  const lo = Math.min(r, g, b);
+  // Ignore black, near-black, dark grays, white, near-white and light grays
+  if (hi <= 60 && hi - lo <= 18) return false;
+  if (r <= 45 && g <= 45 && b <= 45) return false;
+  if (r >= 220 && g >= 220 && b >= 220) return false;
+  if (hi - lo <= 20) return false;
+  return true;
+}
+
+function mapHighlightRgbToTag(rgb) {
+  if (!rgb) return null;
+  const [r, g, b] = rgb;
+  const hi = Math.max(r, g, b);
+  const lo = Math.min(r, g, b);
+  const spread = hi - lo;
+  // Ignore transparent/white, very dark backgrounds (dark-mode paste), and neutral grays (code blocks)
+  if (r >= 242 && g >= 242 && b >= 242) return null;
+  if (hi <= 90) return null;
+  if (spread < 28) return null;
+
+  // Approximate nearest highlighter color by hue/channel dominance
+  if (r >= 200 && g >= 180 && b <= 155) {
+    return "[hl]"; // yellow
+  }
+  if (r >= 200 && g >= 115 && g < 180 && b <= 125) {
+    return "[hl=laranja]";
+  }
+  if (g >= r + 15 && g >= b - 10) {
+    return "[hl=verde]";
+  }
+  if (b >= r + 15 && b >= g - 10) {
+    return "[hl=azul]";
+  }
+  if (r >= 170 && b >= 145 && g <= 165) {
+    return b > r ? "[hl=roxo]" : "[hl=rosa]";
+  }
+  if (r >= 180 && g <= 175 && b <= 180) {
+    return "[hl=rosa]";
+  }
+  return "[hl]";
+}
+
+function wrapStyledRunText(text, { hlOpen, underline, strike }) {
+  if (!text || (!hlOpen && !underline && !strike)) return text;
+  let openTags = "";
+  let closeTags = "";
+  if (hlOpen) {
+    openTags += hlOpen;
+    closeTags = `[/hl]${closeTags}`;
+  }
+  if (underline) {
+    openTags += "[u]";
+    closeTags = `[/u]${closeTags}`;
+  }
+  if (strike) {
+    openTags += "[s]";
+    closeTags = `[/s]${closeTags}`;
+  }
+  return text
+    .split("\n")
+    .map((part) => (part.trim() ? `${openTags}${part}${closeTags}` : part))
+    .join("\n");
+}
+
+function parseHtmlToSegments(html, fallbackColor = DEFAULT_COLOR) {
+  if (!html || typeof DOMParser === "undefined") return [];
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(String(html), "text/html");
+  const body = doc.body;
+  if (!body) return [];
+
+  const tokens = [];
+  const listStack = [];
+
+  function pushText(rawText, style) {
+    const clean = String(rawText || "")
+      .normalize("NFC")
+      .replace(/\r\n?/g, "\n")
+      .replace(/\u00a0/g, " ")
+      .replace(/[\u200b\u200c\u200d\ufeff]/g, "");
+    if (!clean) return;
+    tokens.push({
+      text: clean,
+      color: style.color || fallbackColor,
+      hlOpen: style.hlOpen || null,
+      underline: Boolean(style.underline),
+      strike: Boolean(style.strike),
+    });
+  }
+
+  function lastEndedWithNewlines(count = 1) {
+    let seen = 0;
+    for (let i = tokens.length - 1; i >= 0 && seen < count; i--) {
+      const txt = tokens[i].text;
+      for (let j = txt.length - 1; j >= 0 && seen < count; j--) {
+        if (txt[j] === "\n") seen += 1;
+        else return false;
+      }
+    }
+    return seen >= count;
+  }
+
+  function ensureBreak(count = 1, style = { color: fallbackColor }) {
+    if (tokens.length === 0) return;
+    if (count >= 2) {
+      if (!lastEndedWithNewlines(2)) {
+        pushText(lastEndedWithNewlines(1) ? "\n" : "\n\n", {
+          color: style.color || fallbackColor,
+          hlOpen: null,
+          underline: false,
+          strike: false,
+        });
+      }
+    } else if (!lastEndedWithNewlines(1)) {
+      pushText("\n", {
+        color: style.color || fallbackColor,
+        hlOpen: null,
+        underline: false,
+        strike: false,
+      });
+    }
+  }
+
+  function walk(node, inherited) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      pushText(node.nodeValue || "", inherited);
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const tag = node.tagName.toUpperCase();
+    if (IGNORED_PASTE_TAGS.has(tag)) return;
+
+    if (tag === "BR") {
+      pushText("\n", {
+        color: inherited.color,
+        hlOpen: null,
+        underline: false,
+        strike: false,
+      });
+      return;
+    }
+
+    const styleAttr = node.getAttribute("style") || "";
+    let color = inherited.color;
+    let hlOpen = inherited.hlOpen;
+    let underline = inherited.underline;
+    let strike = inherited.strike;
+
+    // Color attribute (<font color="..."> or inline style color)
+    const rawColor =
+      extractInlineStyleValue(styleAttr, "color") ||
+      (tag === "FONT" ? node.getAttribute("color") || "" : "");
+    if (rawColor) {
+      const rgb = parseCssColorToRgb(rawColor);
+      if (isChromaticInkRgb(rgb)) {
+        color = rgbTupleToHex(rgb[0], rgb[1], rgb[2]);
+      } else if (rgb) {
+        color = fallbackColor;
+      }
+    }
+
+    // Highlight (<mark> or non-neutral background-color)
+    if (tag === "MARK") {
+      const bgRaw =
+        extractInlineStyleValue(styleAttr, "background-color") ||
+        extractInlineStyleValue(styleAttr, "background");
+      const bgRgb = bgRaw ? parseCssColorToRgb(bgRaw) : null;
+      hlOpen = mapHighlightRgbToTag(bgRgb) || "[hl]";
+    } else {
+      const bgRaw =
+        extractInlineStyleValue(styleAttr, "background-color") ||
+        extractInlineStyleValue(styleAttr, "background");
+      if (bgRaw) {
+        const bgToken = bgRaw.split(/\s+/)[0];
+        const bgRgb = parseCssColorToRgb(bgToken);
+        const mappedHl = mapHighlightRgbToTag(bgRgb);
+        if (mappedHl) hlOpen = mappedHl;
+      }
+    }
+
+    // Underline & strikethrough
+    if (tag === "U" || tag === "INS") {
+      underline = true;
+    }
+    if (tag === "S" || tag === "DEL" || tag === "STRIKE") {
+      strike = true;
+    }
+    const textDec = (
+      extractInlineStyleValue(styleAttr, "text-decoration") ||
+      extractInlineStyleValue(styleAttr, "text-decoration-line")
+    ).toLowerCase();
+    if (textDec) {
+      if (textDec.includes("underline")) underline = true;
+      if (textDec.includes("line-through")) strike = true;
+      if (textDec === "none") {
+        underline = false;
+        strike = false;
+      }
+    }
+
+    const nextStyle = { color, hlOpen, underline, strike };
+    const isHeading = /^H[1-6]$/.test(tag);
+    const isParagraph = tag === "P" || tag === "BLOCKQUOTE" || tag === "PRE";
+    const isDiv = tag === "DIV" || tag === "SECTION" || tag === "ARTICLE" || tag === "HEADER";
+
+    if (tag === "UL") {
+      ensureBreak(1, nextStyle);
+      listStack.push({ type: "ul", index: 0 });
+      for (const child of node.childNodes) walk(child, nextStyle);
+      listStack.pop();
+      ensureBreak(1, nextStyle);
+      return;
+    }
+    if (tag === "OL") {
+      ensureBreak(1, nextStyle);
+      listStack.push({ type: "ol", index: 0 });
+      for (const child of node.childNodes) walk(child, nextStyle);
+      listStack.pop();
+      ensureBreak(1, nextStyle);
+      return;
+    }
+    if (tag === "LI") {
+      ensureBreak(1, nextStyle);
+      const top = listStack[listStack.length - 1];
+      let prefix = "- ";
+      if (top && top.type === "ol") {
+        top.index += 1;
+        prefix = `${top.index}. `;
+      }
+      pushText(prefix, { color: nextStyle.color, hlOpen: null, underline: false, strike: false });
+      for (const child of node.childNodes) walk(child, nextStyle);
+      ensureBreak(1, nextStyle);
+      return;
+    }
+    if (tag === "TR") {
+      ensureBreak(1, nextStyle);
+      const cells = Array.from(node.children).filter((el) => {
+        const ct = el.tagName.toUpperCase();
+        return ct === "TD" || ct === "TH";
+      });
+      cells.forEach((cell, idx) => {
+        if (idx > 0) {
+          pushText(" | ", { color: fallbackColor, hlOpen: null, underline: false, strike: false });
+        }
+        for (const child of cell.childNodes) walk(child, nextStyle);
+      });
+      ensureBreak(1, nextStyle);
+      return;
+    }
+
+    if (isHeading) {
+      ensureBreak(2, nextStyle);
+      const headingStyle = { ...nextStyle, underline: true };
+      for (const child of node.childNodes) walk(child, headingStyle);
+      ensureBreak(2, nextStyle);
+      return;
+    }
+    if (isParagraph) {
+      ensureBreak(2, nextStyle);
+      for (const child of node.childNodes) walk(child, nextStyle);
+      ensureBreak(2, nextStyle);
+      return;
+    }
+    if (isDiv) {
+      ensureBreak(1, nextStyle);
+      for (const child of node.childNodes) walk(child, nextStyle);
+      ensureBreak(1, nextStyle);
+      return;
+    }
+
+    for (const child of node.childNodes) walk(child, nextStyle);
+  }
+
+  walk(body, {
+    color: fallbackColor,
+    hlOpen: null,
+    underline: false,
+    strike: false,
+  });
+
+  // Coalesce adjacent tokens sharing identical style
+  const coalesced = [];
+  for (const tok of tokens) {
+    const prev = coalesced[coalesced.length - 1];
+    if (
+      prev &&
+      prev.color === tok.color &&
+      prev.hlOpen === tok.hlOpen &&
+      prev.underline === tok.underline &&
+      prev.strike === tok.strike
+    ) {
+      prev.text += tok.text;
+    } else {
+      coalesced.push({ ...tok });
+    }
+  }
+
+  const rawSegments = coalesced.map((tok) => [
+    wrapStyledRunText(tok.text, tok),
+    tok.color,
+  ]);
+  const merged = mergeSegments(rawSegments, fallbackColor);
+
+  // Collapse 3+ consecutive newlines across segment boundaries and trim outer newlines
+  let nlRun = 0;
+  const collapsed = [];
+  for (const [segText, segColor] of merged) {
+    let out = "";
+    for (let i = 0; i < segText.length; i++) {
+      const ch = segText[i];
+      if (ch === "\n") {
+        nlRun += 1;
+        if (nlRun <= 2) out += ch;
+      } else {
+        nlRun = 0;
+        out += ch;
+      }
+    }
+    if (out) collapsed.push([out, segColor]);
+  }
+  while (collapsed.length > 0) {
+    const trimmed = collapsed[0][0].replace(/^\n+/, "");
+    if (trimmed) {
+      collapsed[0][0] = trimmed;
+      break;
+    }
+    collapsed.shift();
+  }
+  while (collapsed.length > 0) {
+    const trimmed = collapsed[collapsed.length - 1][0].replace(/\n+$/, "");
+    if (trimmed) {
+      collapsed[collapsed.length - 1][0] = trimmed;
+      break;
+    }
+    collapsed.pop();
+  }
+  return mergeSegments(collapsed, fallbackColor);
+}
+
 function mergeSegments(segments, fallbackColor = DEFAULT_COLOR) {
   const out = [];
   for (const item of segments) {
-    const text = String(item[0] ?? "");
-    const color = normalizeHex(item[1]) || fallbackColor;
+    let text = "";
+    let rawColor = null;
+    if (Array.isArray(item)) {
+      text = String(item[0] ?? "");
+      rawColor = item[1];
+    } else if (item && typeof item === "object") {
+      text = String(item.text ?? "");
+      rawColor = item.color;
+    }
+    const color = normalizeHex(rawColor) || fallbackColor;
     if (!text) continue;
     if (out.length > 0 && out[out.length - 1][1] === color) {
       out[out.length - 1][0] += text;
@@ -195,6 +656,7 @@ export function createEditor({
   let isComposing = false;
   let compositionState = null;
   let inputDebounceTimer = null;
+  let plainPasteUntil = 0;
 
   const undoStack = [];
   const redoStack = [];
@@ -397,6 +859,10 @@ export function createEditor({
   }
 
   function replaceRangeWithText(start, end, replacementText, color = activeTypingColor) {
+    replaceRangeWithSegments(start, end, [[replacementText, color]]);
+  }
+
+  function replaceRangeWithSegments(start, end, insertedSegments) {
     const currentSegs = extractSegmentsFromDom();
     const before = [];
     const after = [];
@@ -421,12 +887,14 @@ export function createEditor({
       }
     }
 
+    const cleanInserted = mergeSegments(insertedSegments, activeTypingColor);
+    const insertedLen = cleanInserted.reduce((sum, [txt]) => sum + txt.length, 0);
     const nextSegs = mergeSegments(
-      [...before, [replacementText, color], ...after],
+      [...before, ...cleanInserted, ...after],
       defaultColor
     );
     renderSegmentsToDom(nextSegs);
-    const newCaret = start + replacementText.length;
+    const newCaret = start + insertedLen;
     surfaceEl.focus();
     restoreSelection(newCaret, newCaret);
     pushUndo({
@@ -640,6 +1108,22 @@ export function createEditor({
     onChange?.();
   }
 
+  function replaceSegments(segments) {
+    const nextSegs = mergeSegments(Array.isArray(segments) ? segments : [], defaultColor);
+    renderSegmentsToDom(nextSegs);
+    const endPos = nextSegs.reduce((sum, [txt]) => sum + txt.length, 0);
+    surfaceEl.focus();
+    restoreSelection(endPos, endPos);
+    pushUndo({
+      segments: cloneSegments(nextSegs),
+      selStart: endPos,
+      selEnd: endPos,
+      defaultColor,
+      activeTypingColor,
+    });
+    onChange?.();
+  }
+
   // Event bindings
   surfaceEl.addEventListener("beforeinput", (e) => {
     if (isComposing || e.isComposing) return;
@@ -699,9 +1183,26 @@ export function createEditor({
 
   surfaceEl.addEventListener("paste", (e) => {
     e.preventDefault();
-    const text = (e.clipboardData?.getData("text/plain") || "").replace(/\r\n?/g, "\n");
-    if (!text) return;
+    const forcePlain = Date.now() <= plainPasteUntil;
+    plainPasteUntil = 0;
     const sel = readSelection() || lastSelection;
+
+    if (!forcePlain) {
+      const html = e.clipboardData?.getData("text/html") || "";
+      if (html && html.trim()) {
+        const parsedSegs = parseHtmlToSegments(html, activeTypingColor);
+        const hasUsefulText = parsedSegs.some(([txt]) => txt.trim().length > 0);
+        if (hasUsefulText) {
+          replaceRangeWithSegments(sel.start, sel.end, parsedSegs);
+          return;
+        }
+      }
+    }
+
+    const text = (e.clipboardData?.getData("text/plain") || "")
+      .normalize("NFC")
+      .replace(/\r\n?/g, "\n");
+    if (!text) return;
     replaceRangeWithText(sel.start, sel.end, text, activeTypingColor);
   });
 
@@ -713,6 +1214,11 @@ export function createEditor({
       const key = e.key.toLowerCase();
       const isZ = e.code === "KeyZ" || key === "z";
       const isY = e.code === "KeyY" || key === "y";
+      const isV = e.code === "KeyV" || key === "v";
+      if (isV && e.shiftKey) {
+        plainPasteUntil = Date.now() + 1000;
+        return;
+      }
       if (isZ && !e.shiftKey) {
         e.preventDefault();
         undo();
@@ -821,6 +1327,7 @@ export function createEditor({
     syncColorUi,
     setState,
     replacePlainText,
+    replaceSegments,
     wrapSelection,
     insertBlockSnippet,
     refreshLabels: () => updateStats(),

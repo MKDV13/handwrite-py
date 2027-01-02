@@ -17,6 +17,7 @@ export function createDndHandlers(context) {
     DND_DEDUP_WINDOW_MS = 2500,
     DND_PROJECT_EXTS,
     DND_LAYOUT_EXTS,
+    DND_DOCUMENT_EXTS = new Set([".docx", ".md", ".markdown", ".txt"]),
     DND_IMAGE_EXTS,
     DND_MEDIA_EXTS,
     selectPaperPreset,
@@ -24,6 +25,8 @@ export function createDndHandlers(context) {
     markDirty,
     runPreview,
     openProjectFromPath,
+    importDocumentFromPath,
+    importDocumentFromBase64,
     renderFiguresStrip,
     confirmDiscardUnsavedChanges,
     applyLoadedProject,
@@ -173,6 +176,30 @@ export function createDndHandlers(context) {
           showToast(t("dnd.unsupportedFormat", { name: getBaseName(bad) }), "warning");
         }
         return;
+      }
+      if (state.writeMode !== "pdf_regions") {
+        const docPaths = paths.filter((p) =>
+          DND_DOCUMENT_EXTS.has(getFileExtension(p))
+        );
+        if (docPaths.length > 0 && typeof importDocumentFromPath === "function") {
+          try {
+            const res = await api.validate_dropped_paths([docPaths[0]], "document");
+            if (!res?.ok) {
+              showToast(res?.error || t("common.error"), "error");
+            } else if (res.path) {
+              await importDocumentFromPath(res.path);
+            }
+          } catch (err) {
+            showToast(err?.message || t("common.error"), "error");
+          }
+          const others = paths.filter(
+            (p) => !DND_DOCUMENT_EXTS.has(getFileExtension(p))
+          );
+          for (const bad of others) {
+            showToast(t("dnd.unsupportedFormat", { name: getBaseName(bad) }), "warning");
+          }
+          return;
+        }
       }
       if (lastDropInEditorPanel && typeof api.attach_figure === "function") {
         const figPaths = paths.filter((p) =>
@@ -390,6 +417,28 @@ export function createDndHandlers(context) {
           showToast(t("dnd.unsupportedFormat", { name: bad.name }), "warning");
         }
         return;
+      }
+      if (state.writeMode !== "pdf_regions") {
+        const docFiles = files.filter((f) =>
+          DND_DOCUMENT_EXTS.has(getFileExtension(f.name))
+        );
+        if (docFiles.length > 0 && typeof importDocumentFromBase64 === "function") {
+          if (checkSize(docFiles[0])) {
+            try {
+              const b64 = await readFileAsBase64(docFiles[0]);
+              await importDocumentFromBase64(docFiles[0].name, b64);
+            } catch (err) {
+              showToast(err?.message || t("common.error"), "error");
+            }
+          }
+          const others = files.filter(
+            (f) => !DND_DOCUMENT_EXTS.has(getFileExtension(f.name))
+          );
+          for (const bad of others) {
+            showToast(t("dnd.unsupportedFormat", { name: bad.name }), "warning");
+          }
+          return;
+        }
       }
       if (lastDropInEditorPanel && typeof api.attach_figure_base64 === "function") {
         const figFiles = files.filter((f) =>

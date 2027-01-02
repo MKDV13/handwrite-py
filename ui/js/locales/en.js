@@ -28,6 +28,8 @@ export default {
 
     "write.editorTitle": "Editor",
     "write.textLangAria": "Text language",
+    "write.importDoc": "Import doc",
+    "write.importDocTitle": "Import document (.docx, .md, .txt, or .pdf)",
     "write.cleanAi": "Clean AI text",
     "write.inkLabel": "Ink:",
   "write.instrumentLabel": "Instrument:",
@@ -258,7 +260,7 @@ export default {
     "toast.figureRemoved": "Figure \"{id}\" removed.",
 
     "dnd.overlayTitle": "Drop files here",
-    "dnd.overlayHintWrite": "Project (.hwpy) or background sheet (PDF / Image)",
+    "dnd.overlayHintWrite": "Project (.hwpy), document (.docx, .md, .txt), or background sheet (PDF / Image)",
     "dnd.overlayHintSheets": "Project (.hwpy), scanned sheets (PDF / Image), or layout (.json)",
     "dnd.overlayHintOther": "Project file (.hwpy)",
     "dnd.scansAdded": "{count} file(s) added to the scan list.",
@@ -552,4 +554,13 @@ export default {
     "autofill.fitAllNeedTextToast": "No regions have text to auto-fit.",
     "autofill.fitAllDoneToast": "Scale adjusted for {count} region(s).",
     "autofill.fitAllOverflowToast": "Scale adjusted for {count} region(s), but still overflow: {ids}.",
+
+    "importDoc.replaceTitle": "Replace editor text",
+    "importDoc.replaceMessage": "The editor already contains text. Replace it with the contents of \"{name}\"?",
+    "importDoc.replaceConfirm": "Replace",
+    "importDoc.success": "Document \"{name}\" imported successfully.",
+    "importDoc.successWithFigures": "Document \"{name}\" imported ({count} figure(s) extracted).",
+    "importDoc.pdfScannedWarning": "This PDF appears to be scanned (no selectable text layer). Use \"Fill PDF (Regions)\" mode or OCR before importing.",
+    "importDoc.emptyWarning": "No readable text found in \"{name}\".",
+    "importDoc.error": "Could not import document.",
   };

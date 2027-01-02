@@ -28,6 +28,8 @@ export default {
 
     "write.editorTitle": "Éditeur",
     "write.textLangAria": "Langue du texte",
+    "write.importDoc": "Importer doc",
+    "write.importDocTitle": "Importer un document (.docx, .md, .txt ou .pdf)",
     "write.cleanAi": "Nettoyer le texte IA",
     "write.inkLabel": "Encre :",
   "write.instrumentLabel": "Instrument :",
@@ -258,7 +260,7 @@ export default {
     "toast.figureRemoved": "Figure « {id} » supprimée.",
 
     "dnd.overlayTitle": "Déposez les fichiers ici",
-    "dnd.overlayHintWrite": "Projet (.hwpy) ou feuille de fond (PDF / Image)",
+    "dnd.overlayHintWrite": "Projet (.hwpy), document (.docx, .md, .txt) ou feuille de fond (PDF / Image)",
     "dnd.overlayHintSheets": "Projet (.hwpy), feuilles numérisées (PDF / Image) ou layout (.json)",
     "dnd.overlayHintOther": "Fichier de projet (.hwpy)",
     "dnd.scansAdded": "{count} fichier(s) ajouté(s) à la liste des scans.",
@@ -552,4 +554,13 @@ export default {
     "autofill.fitAllNeedTextToast": "Aucune zone ne contient de texte à ajuster.",
     "autofill.fitAllDoneToast": "Échelle ajustée pour {count} zone(s).",
     "autofill.fitAllOverflowToast": "Échelle ajustée pour {count} zone(s), mais débordent encore : {ids}.",
+
+    "importDoc.replaceTitle": "Remplacer le texte de l’éditeur",
+    "importDoc.replaceMessage": "L’éditeur contient déjà du texte. Le remplacer par le contenu de « {name} » ?",
+    "importDoc.replaceConfirm": "Remplacer",
+    "importDoc.success": "Document « {name} » importé avec succès.",
+    "importDoc.successWithFigures": "Document « {name} » importé ({count} figure(s) extraite(s)).",
+    "importDoc.pdfScannedWarning": "Ce PDF semble numérisé (sans couche de texte). Utilisez le mode « Remplir PDF (Zones) » ou un OCR avant l’importation.",
+    "importDoc.emptyWarning": "Aucun texte lisible trouvé dans « {name} ».",
+    "importDoc.error": "Impossible d’importer le document.",
   };

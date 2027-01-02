@@ -164,6 +164,16 @@ _LAZY_BRIDGE_EXPORTS: dict[str, tuple[str, str]] = {
         "calcular_escala_auto_ajuste",
     ),
     **{
+        name: ("handwrite.importers", name)
+        for name in (
+            "import_document_file",
+            "import_docx",
+            "import_markdown",
+            "import_pdf_text",
+            "import_text",
+        )
+    },
+    **{
         name: ("handwrite.sheets", name)
         for name in ("build_layout_for_sheet_type", "gerar_folha")
     },
@@ -207,6 +217,7 @@ EDITOR_SPLIT_RATIO_MAX = 0.72
 
 DROP_PROJECT_EXTS: frozenset[str] = frozenset({".hwpy"})
 DROP_LAYOUT_EXTS: frozenset[str] = frozenset({".json"})
+DROP_DOCUMENT_EXTS: frozenset[str] = frozenset({".docx", ".md", ".markdown", ".txt"})
 DROP_IMAGE_EXTS: frozenset[str] = frozenset(
     {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 )
@@ -549,6 +560,7 @@ def _allowed_exts_for_drop_kind(kind: str) -> tuple[str, frozenset[str]]:
         "paper": DROP_PAPER_EXTS,
         "pdf_list": DROP_PAPER_EXTS,
         "figure": DROP_IMAGE_EXTS,
+        "document": DROP_DOCUMENT_EXTS,
     }
     if kind_norm not in mapping:
         raise ValueError(f"Tipo de destino invalido para drag-and-drop: {kind!r}")
@@ -761,6 +773,7 @@ class HandwriteBridge(
             "layout": [],
             "pdf_list": [],
             "figure": [],
+            "document": [],
         }
         self._pdf_region_doc_path: Path | None = None
         self._pdf_region_doc_meta: dict[str, Any] | None = None
@@ -1512,6 +1525,163 @@ class HandwriteBridge(
             return _ok({"texto": limpo, "changed": limpo != str(texto)})
         except Exception as exc:
             return _err(exc)
+
+    def import_document(
+        self,
+        file_path: str,
+        replace_existing: bool = True,
+        page_range: Any = None,
+    ) -> dict[str, Any]:
+        """Importa documento (.docx, .md, .txt, .pdf) e registra figuras extraidas."""
+        try:
+            safe_path = reject_unc_path(file_path, "Caminho de documento")
+            with self._track_operation(protected_paths=[safe_path]):
+                imported = _resolve_lazy_export("import_document_file")(
+                    safe_path,
+                    page_range=page_range,
+                )
+
+            raw_segments = list(imported.get("segments") or [])
+            warnings_list = list(imported.get("warnings") or [])
+            warning_codes = list(imported.get("warning_codes") or [])
+            imported_figures_meta: list[dict[str, Any]] = []
+            id_map: dict[str, str] = {}
+
+            for fig in imported.get("figures") or []:
+                placeholder_id = str(fig.get("id") or "").strip()
+                raw_bytes = fig.get("data")
+                fig_name = str(fig.get("name") or f"{placeholder_id or 'figure'}.png")
+                mime_hint = fig.get("mime")
+                if not isinstance(raw_bytes, (bytes, bytearray)) or not raw_bytes:
+                    continue
+                try:
+                    fig_meta, _ = self._register_imported_figure_bytes(
+                        bytes(raw_bytes),
+                        fig_name,
+                        mime_hint=mime_hint,
+                    )
+                except Exception as exc:
+                    warnings_list.append(
+                        f"Imagem '{fig_name}' nao pode ser registrada: {exc}"
+                    )
+                    if "docx_image_skipped" not in warning_codes:
+                        warning_codes.append("docx_image_skipped")
+                    continue
+                imported_figures_meta.append(fig_meta)
+                if placeholder_id:
+                    id_map[placeholder_id] = str(fig_meta["id"])
+
+            if id_map:
+                updated_segments: list[dict[str, Any]] = []
+                for seg in raw_segments:
+                    text = str(seg.get("text") or "")
+                    for old_id, new_id in id_map.items():
+                        pattern = re.compile(
+                            rf"(\[img:){re.escape(old_id)}(?=[|\]])",
+                            re.IGNORECASE,
+                        )
+                        text = pattern.sub(rf"\g<1>{new_id}", text)
+                    updated_segments.append(
+                        {"text": text, "color": seg.get("color")}
+                    )
+                raw_segments = updated_segments
+
+            # Remove tags de figuras que eventualmente falharam ao registrar
+            skipped_placeholders = {
+                str(fig.get("id") or "").strip()
+                for fig in (imported.get("figures") or [])
+                if str(fig.get("id") or "").strip()
+                and str(fig.get("id") or "").strip() not in id_map
+            }
+            if skipped_placeholders:
+                cleaned_segments: list[dict[str, Any]] = []
+                for seg in raw_segments:
+                    text = str(seg.get("text") or "")
+                    for old_id in skipped_placeholders:
+                        text = re.sub(
+                            rf"(?im)^[ \t]*\[img:{re.escape(old_id)}(?:\|[^\n\]]*)?\][ \t]*\n?",
+                            "",
+                            text,
+                        )
+                    if text:
+                        cleaned_segments.append(
+                            {"text": text, "color": seg.get("color")}
+                        )
+                raw_segments = cleaned_segments
+
+            payload: dict[str, Any] = {
+                "segments": raw_segments,
+                "figures": self._list_figures_meta(),
+                "imported_figures": imported_figures_meta,
+                "warnings": warnings_list,
+                "warning_codes": warning_codes,
+                "source_type": imported.get("source_type"),
+                "filename": imported.get("filename") or Path(safe_path).name,
+                "replace_existing": bool(replace_existing),
+            }
+            if "page_count" in imported:
+                payload["page_count"] = int(imported["page_count"])
+            return _ok(payload)
+        except Exception as exc:
+            return _err(
+                exc,
+                {
+                    "segments": [],
+                    "figures": self._list_figures_meta(),
+                    "imported_figures": [],
+                    "warnings": [],
+                    "warning_codes": [],
+                    "source_type": None,
+                    "filename": None,
+                },
+            )
+
+    def import_document_dialog(
+        self,
+        replace_existing: bool = True,
+    ) -> dict[str, Any]:
+        """Abre dialogo nativo para selecionar e importar .docx, .md, .txt ou .pdf."""
+        try:
+            escolhido = self._open_file_dialog(
+                "open",
+                allow_multiple=False,
+                file_types=(
+                    "Documentos (*.docx;*.md;*.markdown;*.txt;*.pdf)",
+                    "Word (*.docx)",
+                    "Markdown (*.md;*.markdown)",
+                    "Texto (*.txt)",
+                    "PDF (*.pdf)",
+                ),
+                directory=str(self._base_dir),
+            )
+            path = _extract_single_path(escolhido)
+            if not path:
+                return {
+                    "ok": False,
+                    "cancelled": True,
+                    "error": None,
+                    "segments": [],
+                    "figures": self._list_figures_meta(),
+                    "imported_figures": [],
+                    "warnings": [],
+                    "warning_codes": [],
+                    "source_type": None,
+                    "filename": None,
+                }
+            return self.import_document(path, replace_existing=replace_existing)
+        except Exception as exc:
+            return _err(
+                exc,
+                {
+                    "segments": [],
+                    "figures": self._list_figures_meta(),
+                    "imported_figures": [],
+                    "warnings": [],
+                    "warning_codes": [],
+                    "source_type": None,
+                    "filename": None,
+                },
+            )
 
     def save_project(
         self,

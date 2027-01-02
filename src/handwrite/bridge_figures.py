@@ -132,6 +132,29 @@ class BridgeFiguresMixin:
                 self._figure_meta(item) for item in self._figures.values()
             ]
 
+    def _register_imported_figure_bytes(
+        self,
+        raw_bytes: bytes,
+        filename: str,
+        mime_hint: str | None = None,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Registra bytes de figura extraidos de documento (.docx) gerando ID unico."""
+        mime_to_ext = {
+            "image/png": ".png",
+            "image/jpeg": ".jpg",
+            "image/webp": ".webp",
+            "image/bmp": ".bmp",
+            "image/tiff": ".tiff",
+        }
+        safe_name = _sanitize_dropped_filename(filename or "figure.png")
+        ext = Path(safe_name).suffix.lower()
+        if ext not in DROP_IMAGE_EXTS:
+            fallback_ext = mime_to_ext.get(str(mime_hint or "").strip().lower(), ".png")
+            stem = Path(safe_name).stem or "figure"
+            safe_name = f"{stem}{fallback_ext}"
+        entry = self._build_figure_entry(raw_bytes, safe_name, figure_id=None)
+        return self._commit_figure_entry(entry, explicit_id=False)
+
     def _prepare_session_figures(self, raw_figures: Any) -> dict[str, dict[str, Any]]:
         novas: dict[str, dict[str, Any]] = {}
         total_bytes = 0

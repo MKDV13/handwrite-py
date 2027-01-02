@@ -409,7 +409,7 @@ class BridgeDropsMixin:
                         if batch_dir not in tracked:
                             tracked.append(batch_dir)
                         should_replace = (
-                            (kind_norm == "layout")
+                            (kind_norm in ("layout", "document"))
                             if replace_existing is None
                             else bool(replace_existing)
                         )

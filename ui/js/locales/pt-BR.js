@@ -28,6 +28,8 @@ export default {
 
     "write.editorTitle": "Editor",
     "write.textLangAria": "Idioma do texto",
+    "write.importDoc": "Importar doc",
+    "write.importDocTitle": "Importar documento (.docx, .md, .txt ou .pdf)",
     "write.cleanAi": "Limpar texto de IA",
     "write.inkLabel": "Caneta:",
   "write.instrumentLabel": "Instrumento:",
@@ -258,7 +260,7 @@ export default {
     "toast.figureRemoved": "Figura \"{id}\" removida.",
 
     "dnd.overlayTitle": "Solte os arquivos aqui",
-    "dnd.overlayHintWrite": "Projeto (.hwpy) ou folha de fundo (PDF / Imagem)",
+    "dnd.overlayHintWrite": "Projeto (.hwpy), documento (.docx, .md, .txt) ou folha de fundo (PDF / Imagem)",
     "dnd.overlayHintSheets": "Projeto (.hwpy), folhas escaneadas (PDF / Imagem) ou layout (.json)",
     "dnd.overlayHintOther": "Arquivo de projeto (.hwpy)",
     "dnd.scansAdded": "{count} arquivo(s) adicionado(s) à lista de scans.",
@@ -552,4 +554,13 @@ export default {
     "autofill.fitAllNeedTextToast": "Nenhuma região possui texto para auto-ajustar.",
     "autofill.fitAllDoneToast": "Escala ajustada em {count} região(ões).",
     "autofill.fitAllOverflowToast": "Escala ajustada em {count} região(ões), mas ainda excedem o espaço: {ids}.",
+
+    "importDoc.replaceTitle": "Substituir texto do editor",
+    "importDoc.replaceMessage": "Já existe texto no editor. Deseja substituí-lo pelo conteúdo de \"{name}\"?",
+    "importDoc.replaceConfirm": "Substituir",
+    "importDoc.success": "Documento \"{name}\" importado com sucesso.",
+    "importDoc.successWithFigures": "Documento \"{name}\" importado ({count} figura(s) extraída(s)).",
+    "importDoc.pdfScannedWarning": "Este PDF parece ser escaneado (sem camada de texto). Use o modo \"Preencher PDF (Regiões)\" ou OCR antes de importar.",
+    "importDoc.emptyWarning": "Nenhum texto legível encontrado em \"{name}\".",
+    "importDoc.error": "Não foi possível importar o documento.",
   };

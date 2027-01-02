@@ -28,6 +28,8 @@ export default {
 
     "write.editorTitle": "Редактор",
     "write.textLangAria": "Язык текста",
+    "write.importDoc": "Импорт док.",
+    "write.importDocTitle": "Импортировать документ (.docx, .md, .txt или .pdf)",
     "write.cleanAi": "Очистить текст ИИ",
     "write.inkLabel": "Чернила:",
   "write.instrumentLabel": "Инструмент:",
@@ -258,7 +260,7 @@ export default {
     "toast.figureRemoved": "Рисунок «{id}» удалён.",
 
     "dnd.overlayTitle": "Перетащите файлы сюда",
-    "dnd.overlayHintWrite": "Проект (.hwpy) или фоновый лист (PDF / Изображение)",
+    "dnd.overlayHintWrite": "Проект (.hwpy), документ (.docx, .md, .txt) или фоновый лист (PDF / Изображение)",
     "dnd.overlayHintSheets": "Проект (.hwpy), сканы (PDF / Изображение) или файл разметки (.json)",
     "dnd.overlayHintOther": "Файл проекта (.hwpy)",
     "dnd.scansAdded": "Добавлено файлов в список сканов: {count}.",
@@ -552,4 +554,13 @@ export default {
     "autofill.fitAllNeedTextToast": "Нет областей с текстом для автоподбора.",
     "autofill.fitAllDoneToast": "Масштаб подобран для областей: {count}.",
     "autofill.fitAllOverflowToast": "Масштаб подобран для {count} обл., но не помещаются: {ids}.",
+
+    "importDoc.replaceTitle": "Заменить текст в редакторе",
+    "importDoc.replaceMessage": "В редакторе уже есть текст. Заменить его содержимым «{name}»?",
+    "importDoc.replaceConfirm": "Заменить",
+    "importDoc.success": "Документ «{name}» успешно импортирован.",
+    "importDoc.successWithFigures": "Документ «{name}» импортирован (извлечено рисунков: {count}).",
+    "importDoc.pdfScannedWarning": "Похоже, этот PDF отсканирован (нет текстового слоя). Используйте режим «Заполнить PDF (Области)» или OCR перед импортом.",
+    "importDoc.emptyWarning": "В файле «{name}» не найден читаемый текст.",
+    "importDoc.error": "Не удалось импортировать документ.",
   };

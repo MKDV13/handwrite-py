@@ -149,6 +149,29 @@
           </svg>
           <span class="nav-label" data-i18n="nav.settings">Configurações</span>
         </button>
+
+        <div class="sidebar-footer">
+          <button
+            id="btn-shortcuts-help"
+            class="sidebar-footer-btn"
+            type="button"
+            aria-haspopup="dialog"
+            aria-controls="shortcuts-modal"
+            aria-expanded="false"
+            title="Atalhos de teclado (Ctrl+/)"
+            aria-label="Abrir guia de atalhos de teclado"
+            data-i18n-title="shortcuts.openTitle"
+            data-i18n-aria-label="shortcuts.openAria"
+          >
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3" />
+              <line x1="12" y1="17" x2="12.01" y2="17" />
+            </svg>
+            <span class="sidebar-footer-label" data-i18n="shortcuts.sidebarBtn">Atalhos</span>
+            <kbd class="sidebar-footer-kbd" aria-hidden="true">Ctrl+/</kbd>
+          </button>
+        </div>
       </aside>
 
       <!-- Workspace Screens -->
@@ -1013,8 +1036,8 @@
         <!-- Screen 2: Minha Caligrafia -->
         <section id="view-profiles" class="view">
           <div class="scroll-view">
-            <div class="section-bar">
-              <div class="control-inline">
+            <div class="section-bar profiles-header-bar">
+              <div class="control-inline profiles-header-controls">
                 <label class="control-label" for="inspector-profile-select" data-i18n="profiles.selectLabel">Perfil ativo:</label>
                 <select id="inspector-profile-select" class="select"></select>
                 <span id="inspector-readonly-badge" class="readonly-pill is-hidden" data-i18n="profiles.readonly">Somente leitura</span>
@@ -1092,9 +1115,9 @@
                 placeholder="Buscar caractere ou Unicode..."
                 data-i18n-placeholder="profiles.searchPlaceholder"
               />
-              <div class="segmented" role="group">
-                <button id="filter-all-btn" class="segmented-btn is-active" type="button" data-filter="all" data-i18n="profiles.filterAll">Todos</button>
-                <button id="filter-missing-btn" class="segmented-btn" type="button" data-filter="missing" data-i18n="profiles.filterMissing">Faltando</button>
+              <div class="segmented" role="group" aria-label="Filtro de glifos" data-i18n-aria-label="profiles.filterGroupAria">
+                <button id="filter-all-btn" class="segmented-btn is-active" type="button" data-filter="all" aria-pressed="true" data-i18n="profiles.filterAll">Todos</button>
+                <button id="filter-missing-btn" class="segmented-btn" type="button" data-filter="missing" aria-pressed="false" data-i18n="profiles.filterMissing">Faltando</button>
               </div>
             </div>
 
@@ -1209,87 +1232,126 @@
               </div>
             </div>
 
-            <div class="sheets-grid">
-              <!-- Bloco 1: Gerar Folha-Guia -->
-              <div class="panel">
-                <div class="panel-header">
-                  <h2 class="panel-title" data-i18n="sheets.guideTitle">1. Gerar Folha-Guia A4</h2>
-                </div>
-                <div class="card-body">
-                  <div class="field-row">
-                    <label class="control-label" for="guide-type-select" data-i18n="sheets.guideType">Tipo de folha</label>
-                    <select id="guide-type-select" class="select">
-                      <option value="pt" data-i18n="sheets.typePt">Português (PT-BR)</option>
-                      <option value="en" data-i18n="sheets.typeEn">Inglês (EN)</option>
-                      <option value="es" data-i18n="sheets.typeEs">Espanhol (ES)</option>
-                      <option value="ru" data-i18n="sheets.typeRu">Russo (RU)</option>
-                      <option value="fr" data-i18n="sheets.typeFr">Francês (FR)</option>
-                      <option value="matematica" data-i18n="sheets.typeMath">Matemática e Física</option>
-                    </select>
-                  </div>
-
-                  <div class="field-row">
-                    <label class="control-label" for="guide-variations-input" data-i18n="sheets.variations">Variações por caractere</label>
-                    <input id="guide-variations-input" class="input" type="number" min="1" max="10" value="3" />
-                  </div>
-
-                  <div class="field-row">
-                    <label class="control-label" for="guide-output-dir" data-i18n="sheets.outputDir">Pasta de saída</label>
-                    <div class="path-picker-row">
-                      <input id="guide-output-dir" class="input" type="text" readonly />
-                      <button id="btn-pick-guide-dir" class="btn" type="button" data-i18n="common.choose">Escolher...</button>
-                    </div>
-                  </div>
-
-                  <div class="actions-row">
-                    <button id="btn-generate-guide" class="btn btn-primary" type="button" data-i18n="sheets.generateBtn">Gerar Folha-Guia</button>
-                    <button id="btn-open-guide-pdf" class="btn" type="button" disabled data-i18n="sheets.openPdf">Abrir PDF</button>
-                  </div>
-
-                  <div id="guide-status-box" class="status-box">Pronto para gerar a folha-guia.</div>
-                </div>
+            <div class="sheets-workflow">
+              <div class="sheets-workflow-header">
+                <h2 class="sheets-workflow-title" data-i18n="sheets.printedSectionTitle">Fluxo impresso (Folha-Guia A4 &amp; Scan)</h2>
+                <p class="sheets-workflow-desc" data-i18n="sheets.printedSectionDesc">Prefere escrever no papel? Gere a folha-guia, digitalize e revise os glifos extraídos.</p>
               </div>
 
-              <!-- Bloco 2: Importar Scan -->
-              <div class="panel">
-                <div class="panel-header">
-                  <h2 class="panel-title" data-i18n="sheets.scanTitle">2. Importar Scan e Extrair Glifos</h2>
+              <div class="sheets-grid sheets-steps-grid">
+                <!-- Etapa 1: Gerar Folha-Guia -->
+                <div class="panel step-card">
+                  <div class="panel-header step-card-header">
+                    <div class="step-title-row">
+                      <span class="step-badge" aria-hidden="true">1</span>
+                      <h2 class="panel-title" data-i18n="sheets.guideTitle">1. Gerar Folha-Guia A4</h2>
+                    </div>
+                    <p class="step-card-desc" data-i18n="sheets.step1Desc">Escolha o idioma ou conjunto matemático e gere o PDF com marcas de alinhamento.</p>
+                  </div>
+                  <div class="card-body">
+                    <div class="field-row">
+                      <label class="control-label" for="guide-type-select" data-i18n="sheets.guideType">Tipo de folha</label>
+                      <select id="guide-type-select" class="select">
+                        <option value="pt" data-i18n="sheets.typePt">Português (PT-BR)</option>
+                        <option value="en" data-i18n="sheets.typeEn">Inglês (EN)</option>
+                        <option value="es" data-i18n="sheets.typeEs">Espanhol (ES)</option>
+                        <option value="ru" data-i18n="sheets.typeRu">Russo (RU)</option>
+                        <option value="fr" data-i18n="sheets.typeFr">Francês (FR)</option>
+                        <option value="matematica" data-i18n="sheets.typeMath">Matemática e Física</option>
+                      </select>
+                    </div>
+
+                    <div class="field-row">
+                      <label class="control-label" for="guide-variations-input" data-i18n="sheets.variations">Variações por caractere</label>
+                      <input id="guide-variations-input" class="input" type="number" min="1" max="10" value="3" />
+                    </div>
+
+                    <div class="field-row">
+                      <label class="control-label" for="guide-output-dir" data-i18n="sheets.outputDir">Pasta de saída</label>
+                      <div class="path-picker-row">
+                        <input id="guide-output-dir" class="input" type="text" readonly />
+                        <button id="btn-pick-guide-dir" class="btn" type="button" data-i18n="common.choose">Escolher...</button>
+                      </div>
+                    </div>
+
+                    <div class="actions-row">
+                      <button id="btn-generate-guide" class="btn btn-primary" type="button" data-i18n="sheets.generateBtn">Gerar Folha-Guia</button>
+                      <button id="btn-open-guide-pdf" class="btn" type="button" disabled data-i18n="sheets.openPdf">Abrir PDF</button>
+                    </div>
+
+                    <div id="guide-status-box" class="status-box">Pronto para gerar a folha-guia.</div>
+                  </div>
                 </div>
-                <div class="card-body">
-                  <div class="field-row">
-                    <label class="control-label" data-i18n="sheets.scanFiles">Folha escaneada (PDF ou imagens)</label>
-                    <div class="path-picker-row">
-                      <input id="scan-files-display" class="input" type="text" readonly placeholder="Nenhum arquivo selecionado." data-i18n-placeholder="sheets.noFiles" />
-                      <button id="btn-pick-scan-files" class="btn" type="button" data-i18n="sheets.selectFiles">Selecionar...</button>
-                      <button id="btn-clear-scan-files" class="btn btn-sm btn-ghost is-hidden" type="button" data-i18n="sheets.clearFiles" data-i18n-title="sheets.clearFilesTitle" title="Limpar lista de arquivos selecionados">Limpar</button>
+
+                <!-- Etapa 2: Importar Scan -->
+                <div class="panel step-card">
+                  <div class="panel-header step-card-header">
+                    <div class="step-title-row">
+                      <span class="step-badge" aria-hidden="true">2</span>
+                      <h2 class="panel-title" data-i18n="sheets.scanTitle">2. Importar Scan e Extrair Glifos</h2>
                     </div>
+                    <p class="step-card-desc" data-i18n="sheets.step2Desc">Envie o PDF escaneado ou imagens das páginas para recortar e adicionar os glifos ao perfil.</p>
                   </div>
-
-                  <div id="scan-layout-field" class="field-row">
-                    <label class="control-label" for="scan-layout-input" data-i18n="sheets.layoutFile">Arquivo layout.json</label>
-                    <div class="path-picker-row">
-                      <input id="scan-layout-input" class="input" type="text" readonly placeholder="Automático (recomendado)" data-i18n-placeholder="sheets.layoutAutoPlaceholder" />
-                      <button id="btn-pick-layout-file" class="btn" type="button" data-i18n="common.choose">Escolher...</button>
-                      <button id="btn-clear-layout-file" class="btn btn-sm btn-ghost is-hidden" type="button" data-i18n="sheets.layoutResetAuto" data-i18n-title="sheets.layoutResetAutoTitle" title="Limpar seleção manual e voltar ao modo Automático">Automático</button>
+                  <div class="card-body">
+                    <div id="scan-dropzone" class="scan-dropzone">
+                      <div class="scan-dropzone-head">
+                        <span class="scan-dropzone-icon" aria-hidden="true">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                            <polyline points="17 8 12 3 7 8" />
+                            <line x1="12" y1="3" x2="12" y2="15" />
+                          </svg>
+                        </span>
+                        <div class="scan-dropzone-copy">
+                          <label class="control-label" for="scan-files-display" data-i18n="sheets.scanFiles">Folha escaneada (PDF ou imagens)</label>
+                          <span class="scan-dropzone-hint" data-i18n="sheets.dropzoneHint">Arraste o PDF ou imagens escaneadas para cá, ou use o botão abaixo.</span>
+                        </div>
+                      </div>
+                      <div class="path-picker-row">
+                        <input id="scan-files-display" class="input" type="text" readonly placeholder="Nenhum arquivo selecionado." data-i18n-placeholder="sheets.noFiles" />
+                        <button id="btn-pick-scan-files" class="btn" type="button" data-i18n="sheets.selectFiles">Selecionar...</button>
+                        <button id="btn-clear-scan-files" class="btn btn-sm btn-ghost is-hidden" type="button" data-i18n="sheets.clearFiles" data-i18n-title="sheets.clearFilesTitle" title="Limpar lista de arquivos selecionados">Limpar</button>
+                      </div>
                     </div>
+
+                    <div id="scan-layout-field" class="field-row">
+                      <label class="control-label" for="scan-layout-input" data-i18n="sheets.layoutFile">Arquivo layout.json</label>
+                      <div class="path-picker-row">
+                        <input id="scan-layout-input" class="input" type="text" readonly placeholder="Automático (recomendado)" data-i18n-placeholder="sheets.layoutAutoPlaceholder" />
+                        <button id="btn-pick-layout-file" class="btn" type="button" data-i18n="common.choose">Escolher...</button>
+                        <button id="btn-clear-layout-file" class="btn btn-sm btn-ghost is-hidden" type="button" data-i18n="sheets.layoutResetAuto" data-i18n-title="sheets.layoutResetAutoTitle" title="Limpar seleção manual e voltar ao modo Automático">Automático</button>
+                      </div>
+                    </div>
+
+                    <div class="field-row">
+                      <label class="control-label" for="scan-profile-select" data-i18n="sheets.destProfile">Perfil de destino</label>
+                      <select id="scan-profile-select" class="select"></select>
+                    </div>
+
+                    <label class="check-row">
+                      <input id="chk-accumulate-glyphs" type="checkbox" checked />
+                      <span data-i18n="sheets.accumulate">Acumular variações (manter glifos já existentes)</span>
+                    </label>
+
+                    <div class="actions-row">
+                      <button id="btn-extract-glyphs" class="btn btn-primary" type="button" data-i18n="sheets.extractBtn">Extrair Glifos</button>
+                    </div>
+
+                    <div id="scan-progress-bar" class="indeterminate-bar is-hidden"></div>
+                    <div id="scan-status-box" class="status-box">Selecione um PDF escaneado ou imagens das páginas.</div>
                   </div>
+                </div>
 
-                  <div class="field-row">
-                    <label class="control-label" for="scan-profile-select" data-i18n="sheets.destProfile">Perfil de destino</label>
-                    <select id="scan-profile-select" class="select"></select>
+                <!-- Etapa 3: Recortar & Revisar -->
+                <div class="panel step-card step-card-review">
+                  <div class="step-review-info">
+                    <div class="step-title-row">
+                      <span class="step-badge" aria-hidden="true">3</span>
+                      <h2 class="panel-title" data-i18n="sheets.step3Title">3. Recortar &amp; revisar</h2>
+                    </div>
+                    <p class="step-card-desc" data-i18n="sheets.step3Desc">Após extrair ou desenhar seus glifos, abra Minha Caligrafia para conferir o alinhamento na linha de base, ajustar variações e preencher caracteres ausentes.</p>
                   </div>
-
-                  <label class="check-row">
-                    <input id="chk-accumulate-glyphs" type="checkbox" checked />
-                    <span data-i18n="sheets.accumulate">Acumular variações (manter glifos já existentes)</span>
-                  </label>
-
-                  <div class="actions-row">
-                    <button id="btn-extract-glyphs" class="btn btn-primary" type="button" data-i18n="sheets.extractBtn">Extrair Glifos</button>
-                  </div>
-
-                  <div id="scan-progress-bar" class="indeterminate-bar is-hidden"></div>
-                  <div id="scan-status-box" class="status-box">Selecione um PDF escaneado ou imagens das páginas.</div>
+                  <button id="btn-sheets-open-profiles" class="btn" type="button" data-i18n="sheets.openProfilesBtn">Revisar em Minha Caligrafia</button>
                 </div>
               </div>
             </div>
@@ -1300,43 +1362,89 @@
         <section id="view-settings" class="view">
           <div class="scroll-view">
             <div class="settings-wrap">
-              <div class="panel">
-                <div class="panel-header">
-                  <h2 class="panel-title" data-i18n="settings.title">Configurações</h2>
-                </div>
-                <div class="card-body">
+              <div class="settings-page-header">
+                <h2 class="settings-page-title" data-i18n="settings.title">Configurações</h2>
+                <p class="settings-page-subtitle" data-i18n="settings.subtitle">Personalize idioma, tema, atualizações, diretórios locais e atalhos.</p>
+              </div>
+
+              <!-- Grupo 1: Aparência & Idioma -->
+              <section class="settings-group" aria-labelledby="settings-group-appearance">
+                <h3 id="settings-group-appearance" class="settings-group-title" data-i18n="settings.groupAppearance">Aparência &amp; Idioma</h3>
+                <div class="settings-card">
                   <div class="settings-row">
                     <div class="settings-row-info">
-                      <span class="settings-row-title" data-i18n="settings.languageTitle">Idioma</span>
+                      <label class="settings-row-title" for="settings-language-select" data-i18n="settings.languageTitle">Idioma</label>
                       <span class="settings-row-desc" data-i18n="settings.languageDesc">Define o idioma da interface do aplicativo.</span>
                     </div>
-                    <select id="settings-language-select" class="select">
-                      <option value="pt-BR">Português (PT-BR)</option>
-                      <option value="en">English (EN)</option>
-                      <option value="es">Español (ES)</option>
-                      <option value="ru">Русский (RU)</option>
-                      <option value="fr">Français (FR)</option>
-                    </select>
+                    <div class="settings-row-control">
+                      <select id="settings-language-select" class="select">
+                        <option value="pt-BR">Português (PT-BR)</option>
+                        <option value="en">English (EN)</option>
+                        <option value="es">Español (ES)</option>
+                        <option value="ru">Русский (RU)</option>
+                        <option value="fr">Français (FR)</option>
+                      </select>
+                    </div>
                   </div>
 
                   <div class="settings-row">
                     <div class="settings-row-info">
-                      <span class="settings-row-title" data-i18n="settings.themeTitle">Tema</span>
+                      <label class="settings-row-title" for="settings-theme-select" data-i18n="settings.themeTitle">Tema</label>
                       <span class="settings-row-desc" data-i18n="settings.themeDesc">Escolha entre o tema do sistema, claro ou escuro.</span>
                     </div>
-                    <select id="settings-theme-select" class="select">
-                      <option value="system" data-i18n="theme.system">Sistema</option>
-                      <option value="light" data-i18n="theme.light">Claro</option>
-                      <option value="dark" data-i18n="theme.dark">Escuro</option>
-                    </select>
+                    <div class="settings-row-control">
+                      <select id="settings-theme-select" class="select">
+                        <option value="system" data-i18n="theme.system">Sistema</option>
+                        <option value="light" data-i18n="theme.light">Claro</option>
+                        <option value="dark" data-i18n="theme.dark">Escuro</option>
+                      </select>
+                    </div>
                   </div>
+                </div>
+              </section>
 
+              <!-- Grupo 2: Atualizações -->
+              <section class="settings-group" aria-labelledby="settings-group-updates">
+                <h3 id="settings-group-updates" class="settings-group-title" data-i18n="settings.groupUpdates">Atualizações</h3>
+                <div class="settings-card">
                   <div class="settings-row">
                     <div class="settings-row-info">
-                      <span class="settings-row-title" data-i18n="settings.seedTitle">Seed de aleatoriedade (opcional)</span>
+                      <span class="settings-row-title" data-i18n="settings.updatesTitle">Atualizações</span>
+                      <span class="settings-row-desc">
+                        <span id="settings-app-version">v1.5.3</span>
+                        <span id="settings-update-status" class="update-status-inline"></span>
+                      </span>
+                      <span id="settings-update-channel-note" class="settings-row-desc update-channel-note is-hidden"></span>
+                      <div id="settings-update-progress-wrap" class="settings-update-progress is-hidden">
+                        <div class="progress-track">
+                          <div id="settings-update-progress-bar" class="progress-fill" style="width: 0%;"></div>
+                        </div>
+                        <span id="settings-update-progress-text" class="settings-row-desc"></span>
+                      </div>
+                    </div>
+                    <div class="settings-row-control actions-row">
+                      <button id="btn-download-update" class="btn btn-primary is-hidden" type="button" data-i18n="settings.downloadUpdate">Baixar atualização</button>
+                      <button id="btn-apply-update" class="btn btn-primary is-hidden" type="button" data-i18n="settings.applyUpdate">Reiniciar e atualizar</button>
+                      <button id="btn-cancel-update-download" class="btn btn-danger-ghost is-hidden" type="button" data-i18n="settings.cancelDownload">Cancelar download</button>
+                      <button id="btn-open-release-page" class="btn is-hidden" type="button" data-i18n="settings.openReleasePage">Abrir página da Release</button>
+                      <button id="btn-check-updates" class="btn" type="button" data-i18n="settings.checkUpdates">Verificar atualizações</button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Grupo 3: Diretórios & Diagnóstico -->
+              <section class="settings-group" aria-labelledby="settings-group-system">
+                <h3 id="settings-group-system" class="settings-group-title" data-i18n="settings.groupSystem">Diretórios &amp; Diagnóstico</h3>
+                <div class="settings-card">
+                  <div class="settings-row">
+                    <div class="settings-row-info">
+                      <label class="settings-row-title" for="settings-seed-input" data-i18n="settings.seedTitle">Seed de aleatoriedade (opcional)</label>
                       <span class="settings-row-desc" data-i18n="settings.seedDesc">Informe um número inteiro para resultados reproduzíveis ou deixe vazio para aleatório.</span>
                     </div>
-                    <input id="settings-seed-input" class="input" type="text" placeholder="Aleatório" data-i18n-placeholder="settings.seedPlaceholder" style="width: 140px;" />
+                    <div class="settings-row-control">
+                      <input id="settings-seed-input" class="input settings-seed-input" type="text" placeholder="Aleatório" data-i18n-placeholder="settings.seedPlaceholder" />
+                    </div>
                   </div>
 
                   <div class="settings-row">
@@ -1344,7 +1452,7 @@
                       <span class="settings-row-title" data-i18n="settings.foldersTitle">Pastas do sistema</span>
                       <span class="settings-row-desc" data-i18n="settings.foldersDesc">Abra rapidamente o diretório do aplicativo ou dos perfis salvos.</span>
                     </div>
-                    <div class="actions-row">
+                    <div class="settings-row-control actions-row">
                       <button id="btn-open-app-dir" class="btn" type="button" data-i18n="settings.openAppDir">Pasta do app</button>
                       <button id="btn-open-profiles-dir" class="btn" type="button" data-i18n="settings.openProfilesDir">Pasta de perfis</button>
                     </div>
@@ -1355,34 +1463,38 @@
                       <span class="settings-row-title" data-i18n="settings.shortcutTitle">Atalho na Área de Trabalho</span>
                       <span class="settings-row-desc" data-i18n="settings.shortcutDesc">Cria um atalho do HandwritePy com ícone na Área de Trabalho do Windows.</span>
                     </div>
-                    <button id="btn-create-desktop-shortcut" class="btn" type="button" data-i18n="settings.createShortcut">Criar atalho na Área de Trabalho</button>
+                    <div class="settings-row-control">
+                      <button id="btn-create-desktop-shortcut" class="btn" type="button" data-i18n="settings.createShortcut">Criar atalho na Área de Trabalho</button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Grupo 4: Sobre -->
+              <section class="settings-group" aria-labelledby="settings-group-about">
+                <h3 id="settings-group-about" class="settings-group-title" data-i18n="settings.groupAbout">Sobre</h3>
+                <div class="settings-card">
+                  <div class="settings-row">
+                    <div class="settings-row-info">
+                      <span class="settings-row-title" data-i18n="settings.aboutTitle">HandwritePy</span>
+                      <span class="settings-row-desc" data-i18n="settings.aboutDesc">Síntese offline de caligrafia pessoal a partir dos seus próprios glifos — seus textos, perfis e projetos ficam no seu computador.</span>
+                    </div>
                   </div>
 
                   <div class="settings-row">
                     <div class="settings-row-info">
-                      <span class="settings-row-title" data-i18n="settings.updatesTitle">Atualizações</span>
-                      <span class="settings-row-desc">
-                        <span id="settings-app-version">v1.5.3</span>
-                        <span id="settings-update-status" class="update-status-inline"></span>
-                      </span>
-                      <span id="settings-update-channel-note" class="settings-row-desc update-channel-note is-hidden"></span>
-                      <div id="settings-update-progress-wrap" class="is-hidden" style="margin-top: 8px; max-width: 340px;">
-                        <div class="progress-track">
-                          <div id="settings-update-progress-bar" class="progress-fill" style="width: 0%;"></div>
-                        </div>
-                        <span id="settings-update-progress-text" class="settings-row-desc"></span>
-                      </div>
+                      <span class="settings-row-title" data-i18n="settings.shortcutsRowTitle">Atalhos de teclado</span>
+                      <span class="settings-row-desc" data-i18n="settings.shortcutsRowDesc">Consulte todos os atalhos do editor, prévia, regiões e interface.</span>
                     </div>
-                    <div class="actions-row">
-                      <button id="btn-download-update" class="btn btn-primary is-hidden" type="button" data-i18n="settings.downloadUpdate">Baixar atualização</button>
-                      <button id="btn-apply-update" class="btn btn-primary is-hidden" type="button" data-i18n="settings.applyUpdate">Reiniciar e atualizar</button>
-                      <button id="btn-cancel-update-download" class="btn btn-danger-ghost is-hidden" type="button" data-i18n="settings.cancelDownload">Cancelar download</button>
-                      <button id="btn-open-release-page" class="btn is-hidden" type="button" data-i18n="settings.openReleasePage">Abrir página da Release</button>
-                      <button id="btn-check-updates" class="btn" type="button" data-i18n="settings.checkUpdates">Verificar atualizações</button>
+                    <div class="settings-row-control">
+                      <button id="btn-settings-open-shortcuts" class="btn" type="button">
+                        <span data-i18n="settings.openShortcutsBtn">Ver atalhos</span>
+                        <kbd class="kbd-inline" aria-hidden="true">Ctrl+/</kbd>
+                      </button>
                     </div>
                   </div>
                 </div>
-              </div>
+              </section>
             </div>
           </div>
         </section>
@@ -1494,6 +1606,133 @@
       <div class="modal-actions">
         <button id="btn-autofill-json-cancel" class="btn" type="button" data-i18n="common.cancel">Cancelar</button>
         <button id="btn-autofill-json-apply" class="btn btn-primary" type="button" data-i18n="autofill.applyBtn">Aplicar respostas</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Guia de Atalhos (Ctrl+/) -->
+  <div
+    id="shortcuts-modal"
+    class="modal-backdrop shortcuts-modal is-hidden"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="shortcuts-modal-title"
+    hidden
+  >
+    <div class="modal-card modal-card-shortcuts">
+      <div class="shortcuts-modal-header">
+        <div class="shortcuts-modal-heading">
+          <h3 id="shortcuts-modal-title" class="modal-title" data-i18n="shortcuts.modalTitle">Atalhos de teclado</h3>
+          <p class="shortcuts-modal-subtitle" data-i18n="shortcuts.modalSubtitle">Atalhos reais disponíveis no editor, na prévia e nas demais telas.</p>
+        </div>
+        <button
+          id="btn-close-shortcuts-modal"
+          class="btn btn-icon btn-ghost shortcuts-close-btn"
+          type="button"
+          aria-label="Fechar guia de atalhos"
+          title="Fechar guia de atalhos"
+          data-i18n-aria-label="shortcuts.closeAria"
+          data-i18n-title="shortcuts.closeAria"
+        >
+          <svg class="topbar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="shortcuts-grid">
+        <section class="shortcuts-group">
+          <h4 class="shortcuts-group-title" data-i18n="shortcuts.catEditor">Editor</h4>
+          <ul class="shortcuts-list">
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.editorUndo">Desfazer</span>
+              <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>Z</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.editorRedo">Refazer</span>
+              <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>Y</kbd><span class="kbd-or">/</span><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>Shift</kbd><span class="kbd-sep">+</span><kbd>Z</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.editorPlainPaste">Colar texto simples (sem formatação)</span>
+              <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>Shift</kbd><span class="kbd-sep">+</span><kbd>V</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.editorTab">Indentar (inserir tabulação)</span>
+              <span class="shortcut-keys"><kbd>Tab</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.projectSave">Salvar projeto</span>
+              <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>S</kbd></span>
+            </li>
+          </ul>
+        </section>
+
+        <section class="shortcuts-group">
+          <h4 class="shortcuts-group-title" data-i18n="shortcuts.catPreview">Prévia &amp; Zoom/Pan</h4>
+          <ul class="shortcuts-list">
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.previewZoom">Zoom suave na prévia</span>
+              <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd data-i18n="shortcuts.keyScroll">Scroll</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.previewPan">Mover a página na prévia</span>
+              <span class="shortcut-keys"><kbd data-i18n="shortcuts.keySpace">Espaço</kbd><span class="kbd-sep">+</span><kbd data-i18n="shortcuts.keyDrag">Arraste</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.previewMiddlePan">Mover a página com o botão central</span>
+              <span class="shortcut-keys"><kbd data-i18n="shortcuts.keyMiddleClick">Botão do meio</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.previewHScroll">Rolar horizontalmente com zoom</span>
+              <span class="shortcut-keys"><kbd>Shift</kbd><span class="kbd-sep">+</span><kbd data-i18n="shortcuts.keyScroll">Scroll</kbd></span>
+            </li>
+          </ul>
+        </section>
+
+        <section class="shortcuts-group">
+          <h4 class="shortcuts-group-title" data-i18n="shortcuts.catRegions">Modo Regiões</h4>
+          <ul class="shortcuts-list">
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.regionsPan">Mover página sem alterar as caixas</span>
+              <span class="shortcut-keys"><kbd data-i18n="shortcuts.keySpace">Espaço</kbd><span class="kbd-sep">+</span><kbd data-i18n="shortcuts.keyDrag">Arraste</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.regionsDelete">Excluir região selecionada</span>
+              <span class="shortcut-keys"><kbd>Delete</kbd><span class="kbd-or">/</span><kbd>Backspace</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.regionsApplyJson">Aplicar JSON de respostas (no modal)</span>
+              <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>Enter</kbd></span>
+            </li>
+          </ul>
+        </section>
+
+        <section class="shortcuts-group">
+          <h4 class="shortcuts-group-title" data-i18n="shortcuts.catInterface">Projeto &amp; Interface</h4>
+          <ul class="shortcuts-list">
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.uiHelp">Abrir ou fechar este guia</span>
+              <span class="shortcut-keys"><kbd>Ctrl</kbd><span class="kbd-sep">+</span><kbd>/</kbd><span class="kbd-or">/</span><kbd>?</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.uiSplitterMove">Redimensionar divisor em foco</span>
+              <span class="shortcut-keys"><kbd>←</kbd><span class="kbd-or">/</span><kbd>→</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.uiSplitterReset">Restaurar largura dos divisores</span>
+              <span class="shortcut-keys"><kbd>Home</kbd><span class="kbd-or">/</span><kbd>0</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.uiDigitalPad">Pad Digital: salvar / limpar ou fechar</span>
+              <span class="shortcut-keys"><kbd>Enter</kbd><span class="kbd-or">/</span><kbd>Esc</kbd></span>
+            </li>
+            <li class="shortcut-row">
+              <span class="shortcut-desc" data-i18n="shortcuts.uiCloseModals">Fechar modais e popovers</span>
+              <span class="shortcut-keys"><kbd>Esc</kbd></span>
+            </li>
+          </ul>
+        </section>
       </div>
     </div>
   </div>

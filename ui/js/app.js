@@ -234,10 +234,58 @@ const modalController = createModals();
 const { showToast, confirmAction } = modalController;
 // The modal module owns activeConfirmResolve and its listener cleanup.
 
+function isShortcutsModalOpen() {
+  const shortcutsModal = document.getElementById("shortcuts-modal");
+  return Boolean(
+    shortcutsModal &&
+      !shortcutsModal.hidden &&
+      !shortcutsModal.classList.contains("is-hidden")
+  );
+}
+
 function isAnyModalOpen() {
   if (modalController.isAnyModalOpen()) return true;
+  if (isShortcutsModalOpen()) return true;
   const autofillModal = document.getElementById("modal-autofill-json");
   return Boolean(autofillModal && !autofillModal.classList.contains("is-hidden"));
+}
+
+function isEditableShortcutTarget(el) {
+  if (!el || typeof el.tagName !== "string") return false;
+  const tag = el.tagName.toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    return true;
+  }
+  return Boolean(el.isContentEditable);
+}
+
+function isCtrlSlashShortcut(e) {
+  return Boolean(
+    (e.ctrlKey || e.metaKey) &&
+      !e.altKey &&
+      !e.shiftKey &&
+      (e.key === "/" || e.code === "Slash" || e.code === "IntlRo")
+  );
+}
+
+function isSecondaryShortcutsKey(e) {
+  const modShiftSlash = Boolean(
+    (e.ctrlKey || e.metaKey) &&
+      e.shiftKey &&
+      !e.altKey &&
+      (e.key === "?" || e.key === "/" || e.code === "Slash" || e.code === "IntlRo")
+  );
+  const plainQuestion = Boolean(
+    !e.ctrlKey && !e.metaKey && !e.altKey && e.key === "?"
+  );
+  if (!modShiftSlash && !plainQuestion) return false;
+  if (
+    isEditableShortcutTarget(e.target) ||
+    isEditableShortcutTarget(document.activeElement)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 async function initApp() {
@@ -312,6 +360,11 @@ async function initApp() {
   // DOM References
   const appShell = document.getElementById("app-shell");
   const btnToggleSidebar = document.getElementById("btn-toggle-sidebar");
+  const btnShortcutsHelp = document.getElementById("btn-shortcuts-help");
+  const btnSettingsOpenShortcuts = document.getElementById("btn-settings-open-shortcuts");
+  const shortcutsModalEl = document.getElementById("shortcuts-modal");
+  const btnCloseShortcutsModal = document.getElementById("btn-close-shortcuts-modal");
+  const btnSheetsOpenProfiles = document.getElementById("btn-sheets-open-profiles");
   const btnQuickPrefs = document.getElementById("btn-quick-prefs");
   const quickPrefsPopover = document.getElementById("quick-prefs-popover");
   const inspectorAccordions = Array.from(
@@ -675,7 +728,48 @@ async function initApp() {
   let workspaceWidths = readWorkspaceSplitWidths();
   let quickPrefsOpen = false;
   let sidebarResizeTimer = null;
+  let shortcutsReturnFocusEl = null;
   const accordionStates = readAccordionStates();
+
+  function getShortcutsFocusableElements() {
+    if (!shortcutsModalEl) return [];
+    return Array.from(
+      shortcutsModalEl.querySelectorAll(
+        'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+      )
+    ).filter((el) => !el.hidden && el.offsetParent !== null);
+  }
+
+  function openShortcutsModal(triggerEl = null) {
+    if (!shortcutsModalEl || isShortcutsModalOpen()) return;
+    if (quickPrefsOpen) {
+      setQuickPrefsOpen(false);
+    }
+    editor.closeLatexPopover();
+    const candidate = triggerEl || document.activeElement;
+    shortcutsReturnFocusEl =
+      candidate && typeof candidate.focus === "function" ? candidate : null;
+    shortcutsModalEl.hidden = false;
+    shortcutsModalEl.classList.remove("is-hidden");
+    btnShortcutsHelp?.setAttribute("aria-expanded", "true");
+    btnShortcutsHelp?.classList.add("is-active");
+    if (btnCloseShortcutsModal) {
+      btnCloseShortcutsModal.focus();
+    }
+  }
+
+  function closeShortcutsModal({ restoreFocus = true } = {}) {
+    if (!shortcutsModalEl || !isShortcutsModalOpen()) return;
+    shortcutsModalEl.hidden = true;
+    shortcutsModalEl.classList.add("is-hidden");
+    btnShortcutsHelp?.setAttribute("aria-expanded", "false");
+    btnShortcutsHelp?.classList.remove("is-active");
+    const target = shortcutsReturnFocusEl || btnShortcutsHelp;
+    shortcutsReturnFocusEl = null;
+    if (restoreFocus && target && typeof target.focus === "function") {
+      target.focus();
+    }
+  }
 
   function syncInspectorToggleUI() {
     if (writeGrid) {
@@ -1130,9 +1224,12 @@ async function initApp() {
     isOtherModalOpen: () => {
       const newProf = document.getElementById("modal-new-profile");
       const conf = document.getElementById("modal-confirm");
+      const autofill = document.getElementById("modal-autofill-json");
       return (
         Boolean(newProf && !newProf.classList.contains("is-hidden")) ||
-        Boolean(conf && !conf.classList.contains("is-hidden"))
+        Boolean(conf && !conf.classList.contains("is-hidden")) ||
+        Boolean(autofill && !autofill.classList.contains("is-hidden")) ||
+        isShortcutsModalOpen()
       );
     },
     isSheetsViewActive: () => state.activeView === "sheets",
@@ -1148,6 +1245,7 @@ async function initApp() {
       openGuidePdfBtn: document.getElementById("btn-open-guide-pdf"),
       guideStatusBox: document.getElementById("guide-status-box"),
       scanFilesDisplay: document.getElementById("scan-files-display"),
+      scanDropzone: document.getElementById("scan-dropzone"),
       pickScanFilesBtn: document.getElementById("btn-pick-scan-files"),
       clearScanFilesBtn: document.getElementById("btn-clear-scan-files"),
       scanLayoutField: document.getElementById("scan-layout-field"),
@@ -2339,6 +2437,79 @@ async function initApp() {
   btnQuickPrefs?.addEventListener("click", () => {
     setQuickPrefsOpen(!quickPrefsOpen);
   });
+
+  btnShortcutsHelp?.addEventListener("click", () => {
+    if (isShortcutsModalOpen()) {
+      closeShortcutsModal({ restoreFocus: true });
+    } else {
+      openShortcutsModal(btnShortcutsHelp);
+    }
+  });
+
+  btnSettingsOpenShortcuts?.addEventListener("click", () => {
+    openShortcutsModal(btnSettingsOpenShortcuts);
+  });
+
+  btnCloseShortcutsModal?.addEventListener("click", () => {
+    closeShortcutsModal({ restoreFocus: true });
+  });
+
+  shortcutsModalEl?.addEventListener("click", (e) => {
+    if (e.target === shortcutsModalEl) {
+      closeShortcutsModal({ restoreFocus: true });
+    }
+  });
+
+  btnSheetsOpenProfiles?.addEventListener("click", () => {
+    switchView("profiles");
+  });
+
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.isComposing) return;
+      if (isShortcutsModalOpen()) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          closeShortcutsModal({ restoreFocus: true });
+          return;
+        }
+        if (isCtrlSlashShortcut(e) || isSecondaryShortcutsKey(e)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          closeShortcutsModal({ restoreFocus: true });
+          return;
+        }
+        if (e.key === "Tab") {
+          const focusables = getShortcutsFocusableElements();
+          if (focusables.length === 0) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+        return;
+      }
+
+      if (isCtrlSlashShortcut(e) || isSecondaryShortcutsKey(e)) {
+        if (isAnyModalOpen()) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        openShortcutsModal(
+          document.activeElement && document.activeElement !== document.body
+            ? document.activeElement
+            : btnShortcutsHelp
+        );
+      }
+    },
+    true
+  );
 
   document.addEventListener("pointerdown", (e) => {
     if (!quickPrefsOpen) return;

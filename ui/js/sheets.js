@@ -119,11 +119,13 @@ export function createSheets({
     if (selectedScanFiles.length === 0) {
       elements.scanFilesDisplay.value = "";
       elements.scanFilesDisplay.title = "";
+      elements.scanDropzone?.classList.remove("has-files");
       if (elements.clearScanFilesBtn) {
         elements.clearScanFilesBtn.classList.add("is-hidden");
       }
       return;
     }
+    elements.scanDropzone?.classList.add("has-files");
     const names = selectedScanFiles
       .slice(0, 3)
       .map((p) => p.split(/[\\/]/).pop())
@@ -429,6 +431,31 @@ export function createSheets({
       elements.scanProgressBar.classList.add("is-hidden");
     }
   });
+
+  if (elements.scanDropzone) {
+    let dropzoneDragDepth = 0;
+    const clearDropzoneHighlight = () => {
+      dropzoneDragDepth = 0;
+      elements.scanDropzone.classList.remove("is-dragover");
+    };
+    const isFileDrag = (e) =>
+      Array.from(e.dataTransfer?.types || []).includes("Files");
+
+    elements.scanDropzone.addEventListener("dragenter", (e) => {
+      if (!isFileDrag(e)) return;
+      dropzoneDragDepth += 1;
+      elements.scanDropzone.classList.add("is-dragover");
+    });
+    elements.scanDropzone.addEventListener("dragleave", () => {
+      dropzoneDragDepth = Math.max(0, dropzoneDragDepth - 1);
+      if (dropzoneDragDepth === 0) {
+        elements.scanDropzone.classList.remove("is-dragover");
+      }
+    });
+    elements.scanDropzone.addEventListener("drop", clearDropzoneHighlight);
+    window.addEventListener("drop", clearDropzoneHighlight);
+    window.addEventListener("blur", clearDropzoneHighlight);
+  }
 
   refreshLabels();
 

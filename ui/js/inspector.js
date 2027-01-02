@@ -335,7 +335,7 @@ export function createInspector({
       rightGroup.className = "glyph-card-actions";
 
       const countSpan = document.createElement("span");
-      countSpan.className = "glyph-unicode";
+      countSpan.className = "glyph-unicode glyph-vars-badge";
       countSpan.textContent = t("profiles.variationsCount", {
         count: glyph.variacoes.length,
       });
@@ -446,8 +446,8 @@ export function createInspector({
         btnMinus.className = "btn btn-sm";
         btnMinus.textContent = "-1 px";
         btnMinus.title = isCenter
-          ? "Descer 1 px em relação à linha central"
-          : "Descer 1 px em relação à linha de base";
+          ? t("profiles.nudgeDownCenter")
+          : t("profiles.nudgeDownBase");
         btnMinus.disabled = readonly;
 
         const btnPlus = document.createElement("button");
@@ -455,8 +455,8 @@ export function createInspector({
         btnPlus.className = "btn btn-sm";
         btnPlus.textContent = "+1 px";
         btnPlus.title = isCenter
-          ? "Subir 1 px em relação à linha central"
-          : "Subir 1 px em relação à linha de base";
+          ? t("profiles.nudgeUpCenter")
+          : t("profiles.nudgeUpBase");
         btnPlus.disabled = readonly;
 
         const btnDelete = document.createElement("button");
@@ -640,6 +640,8 @@ export function createInspector({
     filterMode = "all";
     elements.filterAllBtn.classList.add("is-active");
     elements.filterMissingBtn.classList.remove("is-active");
+    elements.filterAllBtn.setAttribute("aria-pressed", "true");
+    elements.filterMissingBtn.setAttribute("aria-pressed", "false");
     render();
   });
 
@@ -647,6 +649,8 @@ export function createInspector({
     filterMode = "missing";
     elements.filterMissingBtn.classList.add("is-active");
     elements.filterAllBtn.classList.remove("is-active");
+    elements.filterMissingBtn.setAttribute("aria-pressed", "true");
+    elements.filterAllBtn.setAttribute("aria-pressed", "false");
     render();
   });
 

@@ -15,11 +15,136 @@ function formatUnicode(ch) {
   return `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
 }
 
-function calcBaselinePercent(variation) {
-  const h = Number(variation.altura) || 1;
-  const bo = Number(variation.baseline_offset) || 0;
-  const pct = (bo / h) * 100;
-  return Math.max(0, Math.min(100, pct));
+const STAGE_HEIGHT_PX = 92;
+const STAGE_WIDTH_PX = 108;
+const UPPERCASE_REF_RE = /^[A-Z]$/;
+const UPPERCASE_CYR_REF_RE = /^[А-Я]$/;
+const XHEIGHT_REF_CHARS = new Set([..."acemnorsuvwxz"]);
+const XHEIGHT_CYR_REF_CHARS = new Set([..."аеимнопрстухчшщъыьэюя"]);
+const DESCENDER_REF_CHARS = new Set([..."gjpqyдруфцщ"]);
+
+function computeMedian(values) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return (sorted[mid - 1] + sorted[mid]) * 0.5;
+}
+
+function computeProfileMetrics(glyphs) {
+  const capVals = [];
+  const capCyrVals = [];
+  const xVals = [];
+  const xCyrVals = [];
+  const descVals = [];
+  const allBaseAbove = [];
+  const centerHeights = [];
+
+  let maxBaseAbove = 0;
+  let maxBaseBelow = 0;
+  let maxCenterExtent = 0;
+
+  for (const glyph of glyphs || []) {
+    const ch = glyph?.char || "";
+    for (const variation of glyph?.variacoes || []) {
+      const h = Number(variation?.altura) || 0;
+      const bo = Number(variation?.baseline_offset) || 0;
+      const below = h - bo;
+
+      if (variation?.alinhamento === "centro") {
+        if (h > 0) centerHeights.push(h);
+        maxCenterExtent = Math.max(maxCenterExtent, Math.abs(bo), Math.abs(below));
+        continue;
+      }
+
+      if (bo > 0) {
+        allBaseAbove.push(bo);
+        if (UPPERCASE_REF_RE.test(ch)) capVals.push(bo);
+        else if (UPPERCASE_CYR_REF_RE.test(ch)) capCyrVals.push(bo);
+
+        if (XHEIGHT_REF_CHARS.has(ch)) xVals.push(bo);
+        else if (XHEIGHT_CYR_REF_CHARS.has(ch)) xCyrVals.push(bo);
+      }
+
+      if (below > 4 && DESCENDER_REF_CHARS.has(ch)) {
+        descVals.push(below);
+      }
+
+      maxBaseAbove = Math.max(maxBaseAbove, bo);
+      maxBaseBelow = Math.max(maxBaseBelow, below);
+    }
+  }
+
+  const medCap = computeMedian(capVals.length > 0 ? capVals : capCyrVals);
+  const medX = computeMedian(xVals.length > 0 ? xVals : xCyrVals);
+  const medDesc = computeMedian(descVals);
+  const medAllBase = computeMedian(allBaseAbove);
+
+  let refCapH;
+  if (medCap !== null) {
+    refCapH = Math.max(12, medCap);
+  } else if (medX !== null) {
+    refCapH = Math.max(18, medX / 0.65);
+  } else {
+    refCapH = Math.max(78, medAllBase ?? 90);
+  }
+
+  const refXH =
+    medX !== null
+      ? Math.max(8, Math.min(medX, refCapH * 0.85))
+      : refCapH * 0.65;
+  const refDescH =
+    medDesc !== null
+      ? Math.max(refCapH * 0.25, Math.min(medDesc, refCapH * 0.7))
+      : refCapH * 0.42;
+
+  const aboveVirtual = Math.max(
+    refCapH * 1.55,
+    Math.min(Math.max(0, maxBaseAbove) * 1.08, refCapH * 2.2)
+  );
+  const belowVirtual = Math.max(
+    refDescH * 1.55,
+    refCapH * 0.65,
+    Math.min(Math.max(0, maxBaseBelow) * 1.06, refCapH * 1.1)
+  );
+  const stageVirtualH = Math.max(24, aboveVirtual + belowVirtual);
+  const pxScale = STAGE_HEIGHT_PX / stageVirtualH;
+  const baselineY = aboveVirtual * pxScale;
+
+  const refCenterH = computeMedian(centerHeights) ?? refCapH * 1.9;
+  const centerVirtualH = Math.max(
+    stageVirtualH,
+    refCenterH / 0.76,
+    Math.min(Math.max(0, maxCenterExtent) * 2.08, refCenterH * 1.6)
+  );
+  const centerPxScale = STAGE_HEIGHT_PX / Math.max(24, centerVirtualH);
+  const centerY = STAGE_HEIGHT_PX * 0.5;
+
+  return {
+    refCapH,
+    refXH,
+    refDescH,
+    stageVirtualH,
+    pxScale,
+    baselineY,
+    centerVirtualH,
+    centerPxScale,
+    centerY,
+  };
+}
+
+function createGuideLine(className, topPx, labelText) {
+  const line = document.createElement("div");
+  line.className = `glyph-guide ${className}`;
+  line.style.top = `${topPx.toFixed(2)}px`;
+  if (labelText) {
+    line.title = labelText;
+    const label = document.createElement("span");
+    label.className = "glyph-guide-label";
+    label.textContent = labelText;
+    line.appendChild(label);
+  }
+  return line;
 }
 
 export function createInspector({
@@ -187,6 +312,7 @@ export function createInspector({
       return;
     }
 
+    const metrics = computeProfileMetrics(currentData?.glifos || []);
     const frag = document.createDocumentFragment();
 
     for (const glyph of glyphs) {
@@ -241,24 +367,67 @@ export function createInspector({
         const row = document.createElement("div");
         row.className = "variation-row";
 
+        const isCenter = variation.alinhamento === "centro";
+        const scale = isCenter ? metrics.centerPxScale : metrics.pxScale;
+        const refY = isCenter ? metrics.centerY : metrics.baselineY;
+
         const stage = document.createElement("div");
         stage.className = "glyph-stage";
+        stage.dataset.align = isCenter ? "centro" : "base";
 
-        const imgWrap = document.createElement("div");
-        imgWrap.className = "glyph-img-wrap";
+        const guides = document.createElement("div");
+        guides.className = "glyph-guides";
+        guides.setAttribute("aria-hidden", "true");
+
+        if (isCenter) {
+          guides.append(
+            createGuideLine("glyph-guide--top", 0.12 * STAGE_HEIGHT_PX, t("regions.valignTop")),
+            createGuideLine("glyph-guide--center", metrics.centerY, t("digital.guideCenter")),
+            createGuideLine("glyph-guide--bottom", 0.88 * STAGE_HEIGHT_PX, t("regions.valignBottom"))
+          );
+        } else {
+          guides.append(
+            createGuideLine(
+              "glyph-guide--asc",
+              metrics.baselineY - metrics.refCapH * metrics.pxScale,
+              t("digital.guideAsc")
+            ),
+            createGuideLine(
+              "glyph-guide--x",
+              metrics.baselineY - metrics.refXH * metrics.pxScale,
+              t("digital.guideX")
+            ),
+            createGuideLine("glyph-guide--base", metrics.baselineY, t("digital.guideBase")),
+            createGuideLine(
+              "glyph-guide--desc",
+              metrics.baselineY + metrics.refDescH * metrics.pxScale,
+              t("digital.guideDesc")
+            )
+          );
+        }
+        stage.appendChild(guides);
+
+        let glyphImg = null;
+        const updateGlyphPosition = () => {
+          if (!glyphImg) return;
+          const wPx = Math.max(1, (Number(variation.largura) || 1) * scale);
+          const hPx = Math.max(1, (Number(variation.altura) || 1) * scale);
+          const bo = Number(variation.baseline_offset) || 0;
+          const topPx = refY - bo * scale;
+          glyphImg.style.width = `${wPx.toFixed(2)}px`;
+          glyphImg.style.height = `${hPx.toFixed(2)}px`;
+          glyphImg.style.top = `${topPx.toFixed(2)}px`;
+          glyphImg.style.left = wPx > STAGE_WIDTH_PX - 24 ? "50%" : "58%";
+        };
 
         if (variation.preview_data_url) {
-          const img = document.createElement("img");
-          img.src = variation.preview_data_url;
-          img.alt = glyph.label || glyph.char;
-          imgWrap.appendChild(img);
+          glyphImg = document.createElement("img");
+          glyphImg.className = "glyph-stage-img";
+          glyphImg.src = variation.preview_data_url;
+          glyphImg.alt = glyph.label || glyph.char;
+          updateGlyphPosition();
+          stage.appendChild(glyphImg);
         }
-
-        const baseline = document.createElement("div");
-        baseline.className = "baseline-line";
-        baseline.style.top = `${calcBaselinePercent(variation)}%`;
-        imgWrap.appendChild(baseline);
-        stage.appendChild(imgWrap);
 
         const meta = document.createElement("div");
         meta.className = "variation-meta";
@@ -276,12 +445,18 @@ export function createInspector({
         btnMinus.type = "button";
         btnMinus.className = "btn btn-sm";
         btnMinus.textContent = "-1 px";
+        btnMinus.title = isCenter
+          ? "Descer 1 px em relação à linha central"
+          : "Descer 1 px em relação à linha de base";
         btnMinus.disabled = readonly;
 
         const btnPlus = document.createElement("button");
         btnPlus.type = "button";
         btnPlus.className = "btn btn-sm";
         btnPlus.textContent = "+1 px";
+        btnPlus.title = isCenter
+          ? "Subir 1 px em relação à linha central"
+          : "Subir 1 px em relação à linha de base";
         btnPlus.disabled = readonly;
 
         const btnDelete = document.createElement("button");
@@ -293,11 +468,11 @@ export function createInspector({
         const rowButtons = [btnMinus, btnPlus, btnDelete];
 
         btnMinus.addEventListener("click", async () => {
-          await adjustOffset(glyph.char, variation, -1, offsetLabel, baseline, rowButtons);
+          await adjustOffset(glyph.char, variation, -1, offsetLabel, updateGlyphPosition, rowButtons);
         });
 
         btnPlus.addEventListener("click", async () => {
-          await adjustOffset(glyph.char, variation, +1, offsetLabel, baseline, rowButtons);
+          await adjustOffset(glyph.char, variation, +1, offsetLabel, updateGlyphPosition, rowButtons);
         });
 
         btnDelete.addEventListener("click", async () => {
@@ -333,7 +508,7 @@ export function createInspector({
     }
   }
 
-  async function adjustOffset(char, variation, deltaPx, offsetLabel, baselineEl, rowButtons = []) {
+  async function adjustOffset(char, variation, deltaPx, offsetLabel, updateGlyphPosition, rowButtons = []) {
     setRowDisabled(rowButtons, true);
     try {
       const res = await api().update_glyph_offset(
@@ -350,7 +525,7 @@ export function createInspector({
       offsetLabel.textContent = t("profiles.baseline", {
         val: variation.baseline_offset,
       });
-      baselineEl.style.top = `${calcBaselinePercent(variation)}%`;
+      updateGlyphPosition?.();
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
     } finally {

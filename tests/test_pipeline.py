@@ -1845,3 +1845,154 @@ def test_lote3_latex_edge_cases_vec_left_right_e_arg_vazio() -> None:
         txt_v = "".join(t.char for t in toks_v if isinstance(t, RenderToken))
         assert "{" not in txt_v and "}" not in txt_v
         assert txt_v == "a  b"
+
+
+def test_guias_secundarias_folha_guia_removidas_no_extractor(tmp_path: Path) -> None:
+    import pypdfium2
+
+    from handwrite.extractor import (
+        INNER_MARGIN_RATIO,
+        detectar_fiduciais,
+        normalizar_iluminacao,
+        retificar_pagina,
+    )
+
+    pdf_path = tmp_path / "saida" / "folha_guias.pdf"
+    layout_path = tmp_path / "saida" / "layout_guias.json"
+    layout = gerar_folha(
+        pdf_path=pdf_path,
+        layout_path=layout_path,
+        variacoes=2,
+        caracteres="Ab∫∑",
+        tipo="texto",
+    )
+
+    doc = pypdfium2.PdfDocument(str(pdf_path))
+    try:
+        page = doc[0]
+        try:
+            bitmap = page.render(scale=300 / 72.0, rev_byteorder=True)
+            try:
+                pil_img = bitmap.to_pil()
+                try:
+                    rgb = np.asarray(pil_img.convert("RGB"), dtype=np.uint8)
+                finally:
+                    pil_img.close()
+            finally:
+                bitmap.close()
+        finally:
+            page.close()
+    finally:
+        doc.close()
+
+    img_bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    fid_src = detectar_fiduciais(img_bgr)
+    warped = retificar_pagina(img_bgr, fid_src, layout)
+    norm_warped = normalizar_iluminacao(warped)
+
+    can_w, can_h = [int(v) for v in layout["canonical_size_px"]]
+    page_w_mm, page_h_mm = layout["page_size_mm"]
+    sx = can_w / float(page_w_mm)
+    sy = can_h / float(page_h_mm)
+    fid = layout["fiducials_mm"]
+    tl_px_x = fid["top_left"][0] * sx
+    tl_px_y = fid["top_left"][1] * sy
+    span_x = (fid["top_right"][0] - fid["top_left"][0]) * sx
+    span_y = (fid["bottom_left"][1] - fid["top_left"][1]) * sy
+
+    def _cell_rect(cell: dict) -> tuple[float, float, float, float]:
+        x0 = tl_px_x + float(cell["x"]) * span_x
+        y0 = tl_px_y + float(cell["y"]) * span_y
+        cw = float(cell["w"]) * span_x
+        ch = float(cell["h"]) * span_y
+        return x0, y0, cw, ch
+
+    # Confirma presenca das guias ciano palido nas celulas vazias rasterizadas do PDF
+    for empty_char, expected_ratios in (
+        ("b", (0.24, 0.42, 0.72, 0.92)),
+        ("∑", (0.12, 0.50, 0.88)),
+    ):
+        empty_cells = [c for c in layout["cells"] if c["char"] == empty_char]
+        assert len(empty_cells) == 2
+        for cell in empty_cells:
+            x0, y0, cw, ch = _cell_rect(cell)
+            margin_x = max(4, int(round(cw * INNER_MARGIN_RATIO)))
+            margin_y = max(4, int(round(ch * INNER_MARGIN_RATIO)))
+            ix0 = max(0, int(round(x0)) + margin_x)
+            iy0 = max(0, int(round(y0)) + margin_y)
+            ix1 = min(can_w, int(round(x0 + cw)) - margin_x)
+            iy1 = min(can_h, int(round(y0 + ch)) - margin_y)
+
+            roi_raw = warped[iy0:iy1, ix0:ix1]
+            b_ch = roi_raw[:, :, 0].astype(np.float32)
+            r_ch = roi_raw[:, :, 2].astype(np.float32)
+            for ratio in expected_ratios:
+                y_line = int(round(y0 + ratio * ch)) - iy0
+                band = slice(max(0, y_line - 2), min(roi_raw.shape[0], y_line + 3))
+                # Deve haver pixels ciano (B > R) ao longo da linha guia rasterizada
+                assert int(np.count_nonzero((b_ch[band, :] - r_ch[band, :]) > 12.0)) > 10
+
+            roi_norm = norm_warped[iy0:iy1, ix0:ix1]
+            y_base_roi = y0 + float(cell["baseline_rel"]) * ch - iy0
+            assert _extrair_tinta_celula(roi_norm, y_base_roi) is None
+
+    # Simula tracos escuros cruzando todas as guias em 'A' (base) e '∫' (centro)
+    drawn = warped.copy()
+    expected_strokes: dict[tuple[str, int], tuple[int, int, float, float]] = {}
+    for cell in layout["cells"]:
+        ch_char = cell["char"]
+        if ch_char not in ("A", "∫"):
+            continue
+        x0, y0, cw, ch = _cell_rect(cell)
+        cx = int(round(x0 + cw * 0.50))
+        if ch_char == "A":
+            y_top = int(round(y0 + 0.20 * ch))
+            y_bot = int(round(y0 + 0.94 * ch))
+        else:
+            y_top = int(round(y0 + 0.10 * ch))
+            y_bot = int(round(y0 + 0.90 * ch))
+        cv2.line(drawn, (cx, y_top), (cx, y_bot), (22, 22, 28), thickness=5)
+        y_base = y0 + float(cell["baseline_rel"]) * ch
+        expected_strokes[(ch_char, int(cell["variation"]))] = (
+            y_top,
+            y_bot,
+            y_base,
+            cw,
+        )
+
+    foto_path = tmp_path / "folha_guias_preenchida.png"
+    ok, buf = cv2.imencode(".png", drawn)
+    assert ok
+    buf.tofile(str(foto_path))
+
+    glifos_dir = tmp_path / "glifos_guias"
+    meta = extrair_glifos(
+        imagens=[foto_path],
+        layout_path=layout_path,
+        saida_dir=glifos_dir,
+    )
+
+    # Guias secundarias e principais nao geram ruido/fantasmas em celulas vazias
+    assert "b" not in meta["glifos"]
+    assert "∑" not in meta["glifos"]
+
+    for ch_char, expected_align in (("A", "base"), ("∫", "centro")):
+        assert ch_char in meta["glifos"]
+        variacoes = meta["glifos"][ch_char]
+        assert len(variacoes) == 2
+        for item in variacoes:
+            assert item["alinhamento"] == expected_align
+            y_top, y_bot, y_base, cw = expected_strokes[(ch_char, int(item["variacao"]))]
+            expected_bo = (y_base - (y_top - 4))
+            assert abs(float(item["baseline_offset"]) - expected_bo) <= 8.0
+            assert float(item["largura"]) < cw * 0.65
+
+            png_file = glifos_dir / item["arquivo"]
+            with Image.open(png_file) as im:
+                alpha = np.asarray(im.getchannel("A"))
+            # Traco vertical continuo sem lacunas horizontais onde cruzou as guias
+            row_max = alpha.max(axis=1)
+            ys_ink = np.nonzero(row_max > 0)[0]
+            assert ys_ink.size > (y_bot - y_top - 10)
+            y_start, y_end = int(ys_ink.min()), int(ys_ink.max())
+            assert int(row_max[y_start : y_end + 1].min()) > 120

@@ -1091,7 +1091,7 @@ input[type="range"].range {
 
 .glyph-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));
   gap: 12px;
 }
 
@@ -1152,41 +1152,74 @@ input[type="range"].range {
 
 .glyph-stage {
   position: relative;
-  width: 68px;
-  height: 68px;
+  width: 108px;
+  height: 92px;
   flex-shrink: 0;
   border-radius: var(--radius-sm);
   background: var(--glyph-stage-bg);
   border: 1px solid var(--border);
-  display: flex;
-  align-items: center;
-  justify-content: center;
   overflow: hidden;
 }
 
-.glyph-img-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  max-width: 56px;
-  max-height: 56px;
-}
-
-.glyph-img-wrap img {
-  display: block;
-  max-width: 56px;
-  max-height: 56px;
-  object-fit: contain;
-}
-
-.baseline-line {
+.glyph-guides {
   position: absolute;
-  left: -8px;
-  right: -8px;
-  height: 0;
-  border-top: 1.5px dashed var(--baseline-guide);
+  inset: 0;
   pointer-events: none;
+  z-index: 1;
+}
+
+.glyph-guide {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  border-top: 1px dashed rgba(100, 116, 139, 0.36);
+  pointer-events: none;
+}
+
+.glyph-guide--x {
+  border-top-color: rgba(100, 116, 139, 0.46);
+}
+
+.glyph-guide--base,
+.glyph-guide--center {
+  border-top: 1.5px solid var(--baseline-guide);
+  opacity: 0.92;
+}
+
+.glyph-guide-label {
+  position: absolute;
+  left: 3px;
+  bottom: 1px;
+  max-width: 48px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 7.5px;
+  line-height: 1;
+  font-weight: 500;
+  color: var(--text-muted);
+  opacity: 0.85;
+  pointer-events: none;
+  user-select: none;
+}
+
+.glyph-guide--base .glyph-guide-label,
+.glyph-guide--center .glyph-guide-label {
+  color: var(--baseline-guide);
+  font-weight: 600;
+  opacity: 0.98;
+}
+
+.glyph-stage-img {
+  position: absolute;
+  left: 58%;
+  transform: translateX(-50%);
+  display: block;
+  max-width: none;
+  max-height: none;
+  pointer-events: none;
+  z-index: 2;
 }
 
 .variation-meta {

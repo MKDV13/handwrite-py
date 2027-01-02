@@ -274,6 +274,9 @@ CELL_H_MM = 16.5
 GAP_Y_MM = 1.1
 BASELINE_RATIO = 0.72
 BASELINE_RATIO_CENTRO = 0.50
+GUIDE_COLOR_RGB = (0.776, 0.910, 0.969)
+SECONDARY_GUIDES_BASE = (0.24, 0.42, 0.92)
+SECONDARY_GUIDES_CENTRO = (0.12, 0.88)
 
 ROWS_MATEMATICA = 12
 GRID_TOP_MATEMATICA_MM = 23.0
@@ -469,6 +472,14 @@ def _desenhar_cabecalho(
     pdf.drawCentredString((PAGE_W_MM / 2.0) * mm, _y_mm_to_pt(19.2), texto)
 
 
+def _desenhar_rodape(pdf: Canvas) -> None:
+    """Desenha legenda discreta das guias no rodape, fora da grade e dos fiduciais."""
+    pdf.setFont("Helvetica", 7.5)
+    pdf.setFillColorRGB(0.45, 0.45, 0.45)
+    texto = "Guias: linha continua = base/centro  |  tracejadas = topo, altura-x e descendente"
+    pdf.drawCentredString((PAGE_W_MM / 2.0) * mm, _y_mm_to_pt(283.5), texto)
+
+
 def _desenhar_celula(
     pdf: Canvas,
     char: str,
@@ -535,9 +546,31 @@ def _desenhar_celula(
         fill=0,
     )
 
+    # Guias secundarias tracejadas (ciano palido) espelhando o Pad Digital
+    if math.isclose(baseline_ratio, BASELINE_RATIO_CENTRO, abs_tol=1e-6):
+        secondary_ratios: tuple[float, ...] = SECONDARY_GUIDES_CENTRO
+    elif math.isclose(baseline_ratio, BASELINE_RATIO, abs_tol=1e-6):
+        secondary_ratios = SECONDARY_GUIDES_BASE
+    else:
+        secondary_ratios = ()
+
+    if secondary_ratios:
+        pdf.setStrokeColorRGB(*GUIDE_COLOR_RGB)
+        pdf.setLineWidth(0.35)
+        pdf.setDash(1.5, 1.5)
+        for ratio in secondary_ratios:
+            guide_y_mm = cell_y_mm + ratio * cell_h_mm
+            pdf.line(
+                cell_x_mm * mm,
+                _y_mm_to_pt(guide_y_mm),
+                (cell_x_mm + CELL_W_MM) * mm,
+                _y_mm_to_pt(guide_y_mm),
+            )
+        pdf.setDash()
+
     # Linha guia horizontal bem clara (ciano palido)
     baseline_y_mm = cell_y_mm + baseline_ratio * cell_h_mm
-    pdf.setStrokeColorRGB(0.776, 0.910, 0.969)
+    pdf.setStrokeColorRGB(*GUIDE_COLOR_RGB)
     pdf.setLineWidth(0.6)
     pdf.line(
         cell_x_mm * mm,
@@ -800,6 +833,7 @@ def gerar_folha(
         if emitir_omr:
             _desenhar_marcador_omr(pdf, tipo_norm, page_idx + 1)
         _desenhar_cabecalho(pdf, page_idx, num_pages, tipo=tipo_norm)
+        _desenhar_rodape(pdf)
 
         start = page_idx * cells_per_page
         end = min(len(slots), start + cells_per_page)

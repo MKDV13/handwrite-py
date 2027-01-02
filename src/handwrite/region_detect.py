@@ -244,15 +244,32 @@ def _extrair_mascaras_grade(
     )
     bin_ink = cv2.bitwise_or(inv_adapt, (gray < 180).astype(np.uint8) * 255)
 
+    # Black-hat direcional recupera tracos finos/cinza-claros com anti-aliasing a 150 DPI
+    # sem sofrer queda do limiar adaptativo 2D perto de bordas verticais ou cabecalhos escuros.
+    bh_len = max(7, int(round(dpi * 0.06)) | 1)
+    bh_thr = 8
+    bh_h = cv2.morphologyEx(
+        gray,
+        cv2.MORPH_BLACKHAT,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (1, bh_len)),
+    )
+    bh_v = cv2.morphologyEx(
+        gray,
+        cv2.MORPH_BLACKHAT,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (bh_len, 1)),
+    )
+    h_source = cv2.bitwise_or(bin_ink, (bh_h >= bh_thr).astype(np.uint8) * 255)
+    v_source = cv2.bitwise_or(bin_ink, (bh_v >= bh_thr).astype(np.uint8) * 255)
+
     h_len = max(20, int(round(dpi * 0.26)))
     v_len = max(18, int(round(dpi * 0.18)))
     horiz_mask = cv2.morphologyEx(
-        bin_ink,
+        h_source,
         cv2.MORPH_OPEN,
         cv2.getStructuringElement(cv2.MORPH_RECT, (h_len, 1)),
     )
     vert_mask = cv2.morphologyEx(
-        bin_ink,
+        v_source,
         cv2.MORPH_OPEN,
         cv2.getStructuringElement(cv2.MORPH_RECT, (1, v_len)),
     )
@@ -283,8 +300,17 @@ def _extrair_mascaras_grade(
     return horiz_mask, vert_mask, grid_mask, table_exclusion_mask
 
 
-def _celula_possui_texto(gray: np.ndarray, x: int, y: int, w: int, h: int) -> bool:
-    """Verifica se uma celula de tabela contem texto/rotulo impresso na margem interna."""
+def _celula_possui_texto(
+    gray: np.ndarray,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    *,
+    arr_rgb: np.ndarray | None = None,
+    page_white: float = 255.0,
+) -> bool:
+    """Verifica se uma celula contem texto, fundo nao-branco ou preenchimento grafico."""
     mx = max(4, int(round(w * 0.12)))
     my = max(4, int(round(h * 0.12)))
     if w - 2 * mx <= 2:
@@ -303,8 +329,26 @@ def _celula_possui_texto(gray: np.ndarray, x: int, y: int, w: int, h: int) -> bo
     if inner.size == 0:
         return True
 
-    bg_val = float(np.percentile(inner, 85))
-    dark_mask = ((bg_val - inner.astype(np.float32)) >= 35.0) | (inner < 140)
+    white_thr = min(232.0, float(page_white) - 18.0)
+    bg_p85 = float(np.percentile(inner, 85))
+    bg_p50 = float(np.percentile(inner, 50))
+    bg_p20 = float(np.percentile(inner, 20))
+    if bg_p50 < white_thr or bg_p85 < min(238.0, float(page_white) - 12.0):
+        return True
+    if (bg_p85 - bg_p20) >= 20.0:
+        return True
+
+    non_white = inner < white_thr
+    if arr_rgb is not None:
+        inner_rgb = arr_rgb[iy0:iy1, ix0:ix1]
+        chroma = inner_rgb.max(axis=2).astype(np.int16) - inner_rgb.min(axis=2).astype(
+            np.int16
+        )
+        non_white = non_white | ((chroma >= 20) & (inner <= 245))
+    if (float(np.count_nonzero(non_white)) / float(inner.size)) >= 0.06:
+        return True
+
+    dark_mask = ((bg_p85 - inner.astype(np.float32)) >= 35.0) | (inner < 140)
     dark_count = int(np.count_nonzero(dark_mask))
     dark_density = dark_count / float(inner.size)
     if dark_density >= 0.005:
@@ -366,6 +410,322 @@ def _bordas_celula_presentes(
     )
 
 
+def _estimar_altura_base_linhas(heights: list[int], px_per_mm: float) -> float:
+    """Estima a altura tipica de uma linha simples mesmo com linhas fundidas (2x)."""
+    med_h = float(np.median(heights))
+    q25_h = float(np.percentile(heights, 25))
+    if q25_h >= 4.5 * px_per_mm and med_h > q25_h * 1.25:
+        lower = [h for h in heights if float(h) <= q25_h * 1.25]
+        return float(np.median(lower)) if lower else q25_h
+    return med_h
+
+
+def _agrupar_coordenadas_1d(values: list[int], tol: float) -> list[int]:
+    """Agrupa coordenadas 1D proximas e retorna a mediana arredondada de cada cluster."""
+    if not values:
+        return []
+    ordered = sorted(values)
+    clusters: list[list[int]] = [[ordered[0]]]
+    for val in ordered[1:]:
+        if float(val - clusters[-1][-1]) <= tol:
+            clusters[-1].append(val)
+        else:
+            clusters.append([val])
+    return [int(round(float(np.median(cluster)))) for cluster in clusters]
+
+
+def _refinar_divisorias_horizontais_componente(
+    gray: np.ndarray,
+    comp_cells: list[tuple[int, int, int, int]],
+    px_per_mm: float,
+    dpi: int,
+) -> list[tuple[int, int, int, int]]:
+    """Divide celulas fundidas verticalmente quando ha divisoria horizontal de baixo contraste."""
+    if len(comp_cells) < 2:
+        return list(comp_cells)
+
+    base_h = _estimar_altura_base_linhas([c[3] for c in comp_cells], px_per_mm)
+    min_sub_h = max(int(round(4.5 * px_per_mm)), int(round(0.60 * base_h)))
+    edge_tol = max(3.0, 0.12 * base_h)
+    all_y_edges: list[int] = []
+    for _, cy, _, ch in comp_cells:
+        all_y_edges.append(cy)
+        all_y_edges.append(cy + ch)
+    known_y_edges = _agrupar_coordenadas_1d(all_y_edges, edge_tol)
+
+    bh_len = max(7, int(round(dpi * 0.06)) | 1)
+    bh_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, bh_len))
+    max_line_thick = max(5, int(round(px_per_mm * 1.5)))
+
+    refined: list[tuple[int, int, int, int]] = []
+    for x, y, w, h in comp_cells:
+        anomalous_h = float(h) >= 1.65 * base_h
+        has_aligned_div = any(
+            (y + min_sub_h) <= y_div <= (y + h - min_sub_h) for y_div in known_y_edges
+        )
+        if not anomalous_h and not has_aligned_div:
+            refined.append((x, y, w, h))
+            continue
+
+        pad_x = max(3, min(10, w // 10))
+        rx0 = x + pad_x
+        rx1 = x + w - pad_x
+        if rx1 <= rx0 + 4 or (y + h) <= y + 2 * min_sub_h:
+            refined.append((x, y, w, h))
+            continue
+
+        roi = gray[y : y + h, rx0:rx1]
+        bh_roi = cv2.morphologyEx(roi, cv2.MORPH_BLACKHAT, bh_kernel)
+
+        qualifying: list[tuple[int, float, int]] = []
+        for r in range(min_sub_h, h - min_sub_h + 1):
+            vals = bh_roi[r, :]
+            row_med = float(np.median(vals))
+            row_p25 = float(np.percentile(vals, 25))
+            row_cov = float(np.mean(vals >= 3.0))
+            abs_y = y + r
+            is_aligned = any(abs(abs_y - y_div) <= 4 for y_div in known_y_edges)
+            if is_aligned:
+                if row_med >= 3.0 and row_p25 >= 2.0 and row_cov >= 0.70:
+                    qualifying.append((r, row_med, 1))
+            elif anomalous_h and row_med >= 4.0 and row_p25 >= 3.0 and row_cov >= 0.78:
+                qualifying.append((r, row_med, 0))
+
+        if not qualifying:
+            refined.append((x, y, w, h))
+            continue
+
+        runs: list[list[tuple[int, float, int]]] = [[qualifying[0]]]
+        for item in qualifying[1:]:
+            if item[0] == runs[-1][-1][0] + 1:
+                runs[-1].append(item)
+            else:
+                runs.append([item])
+
+        peaks: list[tuple[float, int]] = []
+        for run in runs:
+            if len(run) > max_line_thick:
+                continue
+            center_r = (run[0][0] + run[-1][0]) / 2.0
+            best_r, best_med, best_aligned = max(
+                run,
+                key=lambda entry, base_y=y, mid_r=center_r: (
+                    entry[1],
+                    -float(min(abs((base_y + entry[0]) - yd) for yd in known_y_edges))
+                    if entry[2] and known_y_edges
+                    else -abs(float(entry[0]) - mid_r),
+                ),
+            )
+            score = best_med + (2.0 if best_aligned else 0.0)
+            peaks.append((score, y + best_r))
+
+        if not peaks:
+            refined.append((x, y, w, h))
+            continue
+
+        peaks.sort(key=lambda p: p[0], reverse=True)
+        selected: list[int] = []
+        for _, split_y in peaks:
+            if (split_y - y) < min_sub_h or ((y + h) - split_y) < min_sub_h:
+                continue
+            if all(abs(split_y - prev_y) >= min_sub_h for prev_y in selected):
+                selected.append(split_y)
+
+        if not selected:
+            refined.append((x, y, w, h))
+            continue
+
+        selected.sort()
+        sub_cells: list[tuple[int, int, int, int]] = []
+        cur_y = y
+        for split_y in selected:
+            sub_h = split_y - cur_y
+            if (float(sub_h) / px_per_mm) >= 4.5:
+                sub_cells.append((x, cur_y, w, sub_h))
+            cur_y = split_y + 1
+        tail_h = (y + h) - cur_y
+        if (float(tail_h) / px_per_mm) >= 4.5:
+            sub_cells.append((x, cur_y, w, tail_h))
+
+        if sub_cells:
+            refined.extend(sub_cells)
+        else:
+            refined.append((x, y, w, h))
+
+    return refined
+
+
+def _celula_tem_preenchimento_grafico(
+    gray: np.ndarray,
+    arr_rgb: np.ndarray | None,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    dpi: int,
+    page_white: float,
+) -> bool:
+    """Identifica preenchimento grafico continuo (continente/ilustracao) vs texto fino."""
+    mx = max(3, int(round(w * 0.10)))
+    my = max(3, int(round(h * 0.10)))
+    if w - 2 * mx < 4:
+        mx = max(0, (w - 4) // 2)
+    if h - 2 * my < 4:
+        my = max(0, (h - 4) // 2)
+
+    ix0 = x + mx
+    iy0 = y + my
+    ix1 = x + w - mx
+    iy1 = y + h - my
+    if (ix1 - ix0) < 4 or (iy1 - iy0) < 4:
+        return False
+
+    inner_gray = gray[iy0:iy1, ix0:ix1]
+    if inner_gray.size == 0:
+        return False
+
+    white_thr = min(230.0, float(page_white) - 18.0)
+    k_mid = max(5, int(round(dpi * 0.033)) | 1)
+    k_solid = max(7, int(round(dpi * 0.046)) | 1)
+    min_blob_px = max(25, int(round((dpi / 25.4) ** 2 * 1.0)))
+
+    chroma_mask: np.ndarray | None = None
+    if arr_rgb is not None:
+        inner_rgb = arr_rgb[iy0:iy1, ix0:ix1]
+        chroma = inner_rgb.max(axis=2).astype(np.int16) - inner_rgb.min(axis=2).astype(
+            np.int16
+        )
+        chroma_mask = (chroma >= 20) & (inner_gray <= 245)
+
+    mid_mask = (inner_gray >= 70) & (inner_gray <= white_thr)
+    if chroma_mask is not None:
+        mid_mask = mid_mask | chroma_mask
+
+    mid_open = cv2.morphologyEx(
+        mid_mask.astype(np.uint8) * 255,
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (k_mid, k_mid)),
+    )
+    mid_frac = float(np.count_nonzero(mid_open)) / float(inner_gray.size)
+    if mid_frac >= 0.08:
+        n_cc, _, stats, _ = cv2.connectedComponentsWithStats(mid_open, connectivity=8)
+        if n_cc > 1:
+            max_area = int(stats[1:, cv2.CC_STAT_AREA].max())
+            if max_area >= min(min_blob_px, max(20, int(inner_gray.size * 0.05))):
+                return True
+
+    non_white = inner_gray < white_thr
+    if chroma_mask is not None:
+        non_white = non_white | chroma_mask
+    solid_open = cv2.morphologyEx(
+        non_white.astype(np.uint8) * 255,
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (k_solid, k_solid)),
+    )
+    solid_frac = float(np.count_nonzero(solid_open)) / float(inner_gray.size)
+    if solid_frac >= 0.12:
+        n_cc, _, stats, _ = cv2.connectedComponentsWithStats(solid_open, connectivity=8)
+        if n_cc > 1:
+            max_area = int(stats[1:, cv2.CC_STAT_AREA].max())
+            if max_area >= min(min_blob_px, max(25, int(inner_gray.size * 0.08))):
+                return True
+
+    return False
+
+
+def _subdividir_intervalos_grade(
+    edges: list[int],
+    cell_spans: list[tuple[int, int]],
+    base_step: float,
+    tol: float,
+) -> list[tuple[int, int]]:
+    """Converte bordas em intervalos e subdivide lacunas nao cobertas por celulas."""
+    min_iv = max(6, int(round(0.35 * base_step)))
+    intervals: list[tuple[int, int]] = []
+    for i in range(len(edges) - 1):
+        a = edges[i]
+        b = edges[i + 1]
+        span = b - a
+        if span < min_iv:
+            continue
+        covered_by_cell = any(
+            abs(cs - a) <= tol and abs(ce - b) <= tol for cs, ce in cell_spans
+        )
+        split_thr = 2.2 * base_step if i == 0 else 1.85 * base_step
+        if not covered_by_cell and float(span) >= split_thr and base_step > 1.0:
+            n_parts = max(2, int(round(float(span) / base_step)))
+            step = float(span) / float(n_parts)
+            for p_idx in range(n_parts):
+                pa = int(round(float(a) + p_idx * step))
+                pb = int(round(float(a) + (p_idx + 1) * step))
+                if pb - pa >= min_iv:
+                    intervals.append((pa, pb))
+        else:
+            intervals.append((a, b))
+    return intervals
+
+
+def _grade_eh_mapa_ou_ilustracao(
+    gray: np.ndarray,
+    arr_rgb: np.ndarray | None,
+    comp_bbox: tuple[int, int, int, int],
+    comp_cells: list[tuple[int, int, int, int]],
+    dpi: int,
+    page_white: float,
+) -> bool:
+    """Rejeita grades inteiras cujo corpo contenha preenchimento grafico distribuido."""
+    if len(comp_cells) < 4:
+        return False
+
+    gx, gy, gw, gh = comp_bbox
+    base_w = float(np.median([c[2] for c in comp_cells]))
+    base_h = float(np.median([c[3] for c in comp_cells]))
+    tol_x = max(5.0, min(14.0, 0.25 * base_w))
+    tol_y = max(5.0, min(14.0, 0.25 * base_h))
+
+    raw_x = [gx, gx + gw]
+    raw_y = [gy, gy + gh]
+    x_spans: list[tuple[int, int]] = []
+    y_spans: list[tuple[int, int]] = []
+    for cx, cy, cw, ch in comp_cells:
+        raw_x.extend((cx, cx + cw))
+        raw_y.extend((cy, cy + ch))
+        x_spans.append((cx, cx + cw))
+        y_spans.append((cy, cy + ch))
+
+    col_edges = _agrupar_coordenadas_1d(raw_x, tol_x)
+    row_edges = _agrupar_coordenadas_1d(raw_y, tol_y)
+    cols = _subdividir_intervalos_grade(col_edges, x_spans, base_w, tol_x)
+    rows = _subdividir_intervalos_grade(row_edges, y_spans, base_h, tol_y)
+
+    body_rows = rows[1:]
+    body_cols = cols[1:]
+    if not body_rows or not body_cols:
+        return False
+
+    graphic_count = 0
+    graphic_rows: set[int] = set()
+    graphic_cols: set[int] = set()
+    for r_idx, (ry0, ry1) in enumerate(body_rows):
+        for c_idx, (cx0, cx1) in enumerate(body_cols):
+            if _celula_tem_preenchimento_grafico(
+                gray, arr_rgb, cx0, ry0, cx1 - cx0, ry1 - ry0, dpi, page_white
+            ):
+                graphic_count += 1
+                graphic_rows.add(r_idx)
+                graphic_cols.add(c_idx)
+
+    total_body = float(len(body_rows) * len(body_cols))
+    min_rows = 2 if len(body_rows) >= 2 else 1
+    min_cols = 2 if len(body_cols) >= 2 else 1
+    return (
+        graphic_count >= 3
+        and (graphic_count / total_body) >= 0.18
+        and len(graphic_rows) >= min_rows
+        and len(graphic_cols) >= min_cols
+    )
+
+
 def _detectar_celulas_tabela_pagina(
     gray: np.ndarray,
     horiz_mask: np.ndarray,
@@ -373,6 +733,10 @@ def _detectar_celulas_tabela_pagina(
     grid_mask: np.ndarray,
     page_index: int,
     page_height_mm: float,
+    *,
+    arr_rgb: np.ndarray | None = None,
+    dpi: int = 150,
+    rejected_bboxes_out: list[tuple[int, int, int, int]] | None = None,
 ) -> list[dict[str, Any]]:
     """Encontra celulas fechadas e vazias de tabelas a partir das mascaras morfologicas."""
     img_h, img_w = gray.shape[:2]
@@ -384,11 +748,13 @@ def _detectar_celulas_tabela_pagina(
     if hierarchy is None or len(contours) == 0:
         return []
 
-    candidates: list[dict[str, Any]] = []
     hier = hierarchy[0]
+    cells_by_parent: dict[int, list[tuple[int, int, int, int]]] = {}
+    parent_bboxes: dict[int, tuple[int, int, int, int]] = {}
     for idx, cnt in enumerate(contours):
         # Apenas furos internos da grade (contornos filhos).
-        if int(hier[idx][3]) == -1:
+        parent_id = int(hier[idx][3])
+        if parent_id == -1:
             continue
         x, y, w, h = cv2.boundingRect(cnt)
         if w <= 4 or h <= 4:
@@ -408,32 +774,54 @@ def _detectar_celulas_tabela_pagina(
 
         if not _bordas_celula_presentes(horiz_mask, vert_mask, x, y, w, h):
             continue
-        if _celula_possui_texto(gray, x, y, w, h):
-            continue
 
-        inset_x = max(2.0, min(float(w) * 0.04, px_per_mm * 1.0))
-        inset_y = max(2.0, min(float(h) * 0.06, px_per_mm * 0.8))
-        ix = float(x) + inset_x
-        iy = float(y) + inset_y
-        iw = float(w) - 2.0 * inset_x
-        ih = float(h) - 2.0 * inset_y
-        if iw <= 2.0 or ih <= 2.0:
-            continue
+        cells_by_parent.setdefault(parent_id, []).append((x, y, w, h))
+        if parent_id not in parent_bboxes:
+            parent_bboxes[parent_id] = cv2.boundingRect(contours[parent_id])
 
-        candidates.append(
-            {
-                "page": page_index,
-                "x": max(0.0, min(1.0, ix / float(img_w))),
-                "y": max(0.0, min(1.0, iy / float(img_h))),
-                "w": max(0.0, min(1.0, iw / float(img_w))),
-                "h": max(0.0, min(1.0, ih / float(img_h))),
-                "align": "center",
-                "valign": "middle",
-                "bg_fill": "transparent",
-                "espacamento_linha_mm": None,
-                "kind": "table_cell",
-            }
+    page_white = max(220.0, float(np.percentile(gray, 90)))
+    candidates: list[dict[str, Any]] = []
+    for parent_id, comp_cells in cells_by_parent.items():
+        refined_cells = _refinar_divisorias_horizontais_componente(
+            gray, comp_cells, px_per_mm, dpi
         )
+        parent_bbox = parent_bboxes[parent_id]
+        if _grade_eh_mapa_ou_ilustracao(
+            gray, arr_rgb, parent_bbox, refined_cells, dpi, page_white
+        ):
+            if rejected_bboxes_out is not None:
+                rejected_bboxes_out.append(parent_bbox)
+            continue
+
+        for x, y, w, h in refined_cells:
+            if _celula_possui_texto(
+                gray, x, y, w, h, arr_rgb=arr_rgb, page_white=page_white
+            ):
+                continue
+
+            inset_x = max(2.0, min(float(w) * 0.04, px_per_mm * 1.0))
+            inset_y = max(2.0, min(float(h) * 0.06, px_per_mm * 0.8))
+            ix = float(x) + inset_x
+            iy = float(y) + inset_y
+            iw = float(w) - 2.0 * inset_x
+            ih = float(h) - 2.0 * inset_y
+            if iw <= 2.0 or ih <= 2.0:
+                continue
+
+            candidates.append(
+                {
+                    "page": page_index,
+                    "x": max(0.0, min(1.0, ix / float(img_w))),
+                    "y": max(0.0, min(1.0, iy / float(img_h))),
+                    "w": max(0.0, min(1.0, iw / float(img_w))),
+                    "h": max(0.0, min(1.0, ih / float(img_h))),
+                    "align": "center",
+                    "valign": "middle",
+                    "bg_fill": "transparent",
+                    "espacamento_linha_mm": None,
+                    "kind": "table_cell",
+                }
+            )
     return candidates
 
 
@@ -778,16 +1166,36 @@ def detect_pdf_regions(
                 horiz_mask, vert_mask, grid_mask, table_excl = _extrair_mascaras_grade(
                     gray, dpi_eff
                 )
+                rejected_grid_bboxes: list[tuple[int, int, int, int]] = []
                 if include_tables:
                     raw_candidates.extend(
                         _detectar_celulas_tabela_pagina(
-                            gray, horiz_mask, vert_mask, grid_mask, p_idx, h_mm
+                            gray,
+                            horiz_mask,
+                            vert_mask,
+                            grid_mask,
+                            p_idx,
+                            h_mm,
+                            arr_rgb=arr_rgb,
+                            dpi=dpi_eff,
+                            rejected_bboxes_out=rejected_grid_bboxes,
                         )
                     )
                 if include_lines:
+                    lines_excl = table_excl
+                    if rejected_grid_bboxes:
+                        lines_excl = table_excl.copy()
+                        pad = max(4, int(round(dpi_eff * 0.04)))
+                        img_h, img_w = lines_excl.shape[:2]
+                        for gx, gy, gw, gh in rejected_grid_bboxes:
+                            ex0 = max(0, gx - pad)
+                            ey0 = max(0, gy - pad)
+                            ex1 = min(img_w, gx + gw + pad)
+                            ey1 = min(img_h, gy + gh + pad)
+                            lines_excl[ey0:ey1, ex0:ex1] = 255
                     raw_candidates.extend(
                         _detectar_blocos_linhas_pagina(
-                            gray, vert_mask, table_excl, p_idx, h_mm, dpi_eff
+                            gray, vert_mask, lines_excl, p_idx, h_mm, dpi_eff
                         )
                     )
 

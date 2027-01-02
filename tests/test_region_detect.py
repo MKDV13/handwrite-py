@@ -431,3 +431,255 @@ def test_e2e_detect_annotate_apply_and_cli(
 
     out_text = capsys.readouterr().out
     assert "overflow_ids" in out_text
+
+
+def _desenhar_tabela_bordas_finas(
+    c: canvas.Canvas,
+    *,
+    y_top_mm: float = 35.0,
+    row_h_mm: float = 12.0,
+) -> tuple[float, float, float, float]:
+    """Desenha tabela com cabecalho azul-marinho, rotulos A-F e divisorias C/D e E/F finas."""
+    x0 = mm_to_pt(20.0)
+    col_widths = [mm_to_pt(25.0), mm_to_pt(70.0), mm_to_pt(70.0)]
+    total_w = sum(col_widths)
+    row_h = mm_to_pt(row_h_mm)
+    num_rows = 7  # 1 cabecalho + 6 linhas (A..F)
+    y_top = PAGE_H_PT - mm_to_pt(y_top_mm)
+    y_bot = y_top - num_rows * row_h
+
+    # Cabecalho escuro (azul-marinho)
+    c.setFillColorRGB(0.10, 0.22, 0.42)
+    c.rect(x0, y_top - row_h, total_w, row_h, fill=1, stroke=0)
+
+    # Linhas horizontais: divisorias C/D (r=4) e E/F (r=6) bem finas e cinza-claro
+    for r in range(num_rows + 1):
+        yr = y_top - r * row_h
+        if r == 4:
+            c.setStrokeColorRGB(0.86, 0.86, 0.86)
+            c.setLineWidth(0.30)
+        elif r == 6:
+            c.setStrokeColorRGB(0.92, 0.92, 0.92)
+            c.setLineWidth(0.25)
+        else:
+            c.setStrokeColorRGB(0.15, 0.15, 0.15)
+            c.setLineWidth(0.90)
+        c.line(x0, yr, x0 + total_w, yr)
+
+    # Linhas verticais
+    c.setStrokeColorRGB(0.15, 0.15, 0.15)
+    c.setLineWidth(0.90)
+    cx = x0
+    for cw in col_widths:
+        c.line(cx, y_top, cx, y_bot)
+        cx += cw
+    c.line(cx, y_top, cx, y_bot)
+
+    # Texto branco no cabecalho
+    c.setFillColorRGB(1.0, 1.0, 1.0)
+    c.setFont("Helvetica-Bold", 11)
+    headers = ["Item", "Resposta 1", "Resposta 2"]
+    cx = x0
+    for text, cw in zip(headers, col_widths, strict=True):
+        c.drawCentredString(cx + cw / 2.0, y_top - row_h * 0.65, text)
+        cx += cw
+
+    # Coluna lateral A-F
+    c.setFillColorRGB(0.0, 0.0, 0.0)
+    c.setFont("Helvetica-Bold", 11)
+    for r_idx, lbl in enumerate(("A", "B", "C", "D", "E", "F"), start=1):
+        yr = y_top - r_idx * row_h
+        c.drawCentredString(x0 + col_widths[0] / 2.0, yr - row_h * 0.65, lbl)
+
+    return (
+        20.0,
+        y_top_mm,
+        20.0 + 165.0,
+        y_top_mm + num_rows * row_h_mm,
+    )
+
+
+def _desenhar_mapa_grade_sintetico(
+    c: canvas.Canvas,
+    *,
+    x0_mm: float = 20.0,
+    y_top_mm: float = 25.0,
+    cols: int = 10,
+    rows: int = 8,
+    cell_w_mm: float = 17.0,
+    cell_h_mm: float = 12.0,
+    continent_rgb: tuple[float, float, float] = (0.68, 0.68, 0.68),
+    continent2_rgb: tuple[float, float, float] = (0.58, 0.60, 0.58),
+) -> tuple[float, float, float, float]:
+    """Desenha grade ortogonal 10x8 sobre continentes cinza-medio deixando celulas de oceano."""
+    x0 = mm_to_pt(x0_mm)
+    y_top = PAGE_H_PT - mm_to_pt(y_top_mm)
+    cw = mm_to_pt(cell_w_mm)
+    ch = mm_to_pt(cell_h_mm)
+    total_w = cols * cw
+    total_h = rows * ch
+    y_bot = y_top - total_h
+
+    def _pt(col_f: float, row_f: float) -> tuple[float, float]:
+        return (x0 + col_f * cw, y_top - row_f * ch)
+
+    # Poligono continente 1 (tipo Americas)
+    poly1 = c.beginPath()
+    p_start = _pt(1.2, 1.1)
+    poly1.moveTo(*p_start)
+    for cf, rf in (
+        (3.4, 1.3),
+        (3.6, 2.7),
+        (2.8, 3.6),
+        (3.5, 4.9),
+        (3.1, 6.7),
+        (2.2, 6.9),
+        (1.6, 5.1),
+        (1.8, 3.5),
+        (1.0, 2.3),
+    ):
+        poly1.lineTo(*_pt(cf, rf))
+    poly1.close()
+    c.setFillColorRGB(*continent_rgb)
+    c.drawPath(poly1, stroke=0, fill=1)
+
+    # Poligono continente 2 (tipo Eurasia/Africa)
+    poly2 = c.beginPath()
+    poly2.moveTo(*_pt(5.2, 1.2))
+    for cf, rf in (
+        (8.8, 1.4),
+        (9.1, 3.2),
+        (7.7, 3.9),
+        (7.3, 6.2),
+        (5.9, 6.1),
+        (5.3, 4.2),
+        (4.8, 2.4),
+    ):
+        poly2.lineTo(*_pt(cf, rf))
+    poly2.close()
+    c.setFillColorRGB(*continent2_rgb)
+    c.drawPath(poly2, stroke=0, fill=1)
+
+    # Grade ortogonal de latitude/longitude sobre o mapa
+    c.setStrokeColorRGB(0.20, 0.20, 0.20)
+    c.setLineWidth(0.75)
+    for r in range(rows + 1):
+        yr = y_top - r * ch
+        c.line(x0, yr, x0 + total_w, yr)
+    for col in range(cols + 1):
+        xc = x0 + col * cw
+        c.line(xc, y_top, xc, y_bot)
+
+    # Texto / escala em algumas celulas
+    c.setFillColorRGB(0.0, 0.0, 0.0)
+    c.setFont("Helvetica", 7)
+    c.drawCentredString(*_pt(0.5, 4.6), "0°")
+    c.drawCentredString(*_pt(9.3, 7.6), "1:50M")
+
+    return (
+        x0_mm,
+        y_top_mm,
+        x0_mm + cols * cell_w_mm,
+        y_top_mm + rows * cell_h_mm,
+    )
+
+
+def test_detect_table_thin_antialiased_horizontal_dividers(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "tabela_bordas_finas.pdf"
+    c = canvas.Canvas(str(pdf_path), pagesize=(PAGE_W_PT, PAGE_H_PT), pageCompression=1)
+    _desenhar_tabela_bordas_finas(c, y_top_mm=35.0, row_h_mm=12.0)
+    c.showPage()
+    c.save()
+
+    result = detect_pdf_regions(
+        pdf_path,
+        dpi=150,
+        include_acroform=False,
+        include_tables=True,
+        include_lines=False,
+    )
+    regions = result["regions"]
+    meta = result["regions_meta"]
+
+    assert len(regions) == 12
+    assert [r["id"] for r in regions] == [f"Q{i}" for i in range(1, 13)]
+
+    heights_mm = [r["h"] * 297.0 for r in regions]
+    assert max(heights_mm) / min(heights_mm) < 1.35
+    for reg, h_mm in zip(regions, heights_mm, strict=True):
+        assert meta[reg["id"]]["kind"] == "table_cell"
+        assert abs(h_mm - 12.0) <= 2.5
+        # Ignora cabecalho (y < 47 mm) e coluna de rotulos (x < 45 mm)
+        assert reg["y"] * 297.0 >= 45.0
+        assert reg["x"] * 210.0 >= 43.0
+
+    # Ordem de leitura: 6 linhas x 2 colunas
+    for row in range(6):
+        left = regions[row * 2]
+        right = regions[row * 2 + 1]
+        assert abs(left["y"] - right["y"]) < 0.01
+        assert left["x"] < right["x"]
+        if row > 0:
+            prev_left = regions[(row - 1) * 2]
+            assert left["y"] > prev_left["y"]
+
+
+@pytest.mark.parametrize(
+    ("name", "c1", "c2"),
+    [
+        ("light_gray", (0.68, 0.68, 0.68), (0.58, 0.60, 0.58)),
+        ("darker_gray", (0.52, 0.52, 0.52), (0.48, 0.48, 0.48)),
+    ],
+)
+def test_reject_grid_over_map_or_illustration(
+    tmp_path: Path,
+    name: str,
+    c1: tuple[float, float, float],
+    c2: tuple[float, float, float],
+) -> None:
+    pdf_path = tmp_path / f"mapa_{name}.pdf"
+    c = canvas.Canvas(str(pdf_path), pagesize=(PAGE_W_PT, PAGE_H_PT), pageCompression=1)
+    _desenhar_mapa_grade_sintetico(c, continent_rgb=c1, continent2_rgb=c2)
+    c.showPage()
+    c.save()
+
+    result = detect_pdf_regions(
+        pdf_path,
+        dpi=150,
+        include_acroform=False,
+        include_tables=True,
+        include_lines=True,
+    )
+    assert result["regions"] == []
+
+
+def test_coexistence_map_rejected_and_dark_header_table_detected(
+    tmp_path: Path,
+) -> None:
+    pdf_path = tmp_path / "mapa_e_tabela.pdf"
+    c = canvas.Canvas(str(pdf_path), pagesize=(PAGE_W_PT, PAGE_H_PT), pageCompression=1)
+    _, _, _, map_y_bot_mm = _desenhar_mapa_grade_sintetico(c, y_top_mm=20.0)
+    _desenhar_tabela_bordas_finas(c, y_top_mm=150.0, row_h_mm=12.0)
+    c.showPage()
+    c.save()
+
+    result = detect_pdf_regions(
+        pdf_path,
+        dpi=150,
+        include_acroform=False,
+        include_tables=True,
+        include_lines=True,
+    )
+    regions = result["regions"]
+    meta = result["regions_meta"]
+
+    assert len(regions) == 12
+    heights_mm = [r["h"] * 297.0 for r in regions]
+    assert max(heights_mm) / min(heights_mm) < 1.35
+    for reg in regions:
+        assert meta[reg["id"]]["kind"] == "table_cell"
+        # Nenhuma regiao na area do mapa
+        assert reg["y"] * 297.0 > map_y_bot_mm + 5.0
+        # Todas no corpo da tabela (ignora cabecalho y < 162 mm e rotulos x < 45 mm)
+        assert reg["y"] * 297.0 >= 160.0
+        assert reg["x"] * 210.0 >= 43.0

@@ -12,17 +12,28 @@ import math
 import random
 import statistics
 import warnings
-from collections.abc import Callable
+import zlib
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import cv2  # noqa: F401
 import numpy as np
-from pypdf import PdfReader, PdfWriter
+import reportlab.rl_config as _rl_config
+from pypdf import PdfReader, PdfWriter  # noqa: F401
+from pypdf.generic import (
+    DecodedStreamObject,
+    DictionaryObject,
+    NameObject,
+    NumberObject,
+    StreamObject,
+)
 from PIL import Image, ImageOps
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.utils import ImageReader  # noqa: F401
 from reportlab.pdfgen.canvas import Canvas  # noqa: F401
+
+_rl_config.useA85 = 0
 
 from handwrite.latex import (
     AlignedToken,  # noqa: F401
@@ -105,7 +116,14 @@ from handwrite.renderer_items import (
     RenderItemContext,
     _preparar_item,
 )
-from handwrite.renderer_compose import RenderPageContext, compose_render_lines
+from handwrite.renderer_compose import (
+    RenderPageContext,
+    _compor_bloco_imagem,
+    _compor_bloco_latex_nivel3,
+    _compor_linha_normal,
+    _nova_pagina,
+    compose_render_lines,  # noqa: F401
+)
 
 logger = logging.getLogger(__name__)
 
@@ -507,6 +525,196 @@ def _resolver_caminhos_saida(
     return pdf_path, pngs
 
 
+def _preparar_caminhos_saida_streaming(
+    saida: str | Path,
+) -> tuple[Path, Callable[[int], Path], Path | None]:
+    """Resolve caminhos de saida de forma incremental para streaming pagina a pagina."""
+    raw_str = str(saida)
+    destino = Path(saida)
+    if raw_str.endswith(("/", "\\")) or destino.is_dir():
+        destino.mkdir(parents=True, exist_ok=True)
+        pdf_path = destino / "documento.pdf"
+        return pdf_path, lambda i: destino / f"pagina_{i + 1:03d}.png", None
+
+    sufixo = destino.suffix.lower()
+
+    if sufixo == ".pdf":
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        return (
+            destino,
+            lambda i: destino.parent / f"{destino.stem}_pagina_{i + 1:03d}.png",
+            None,
+        )
+
+    if sufixo == ".png":
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        pdf_path = destino.with_suffix(".pdf")
+        return (
+            pdf_path,
+            lambda i: destino.parent / f"{destino.stem}_pagina_{i + 1:03d}.png",
+            destino,
+        )
+
+    if sufixo != "":
+        pdf_path = destino.with_name(f"{destino.name}.pdf")
+        pdf_path.parent.mkdir(parents=True, exist_ok=True)
+        return (
+            pdf_path,
+            lambda i: pdf_path.parent / f"{pdf_path.stem}_pagina_{i + 1:03d}.png",
+            None,
+        )
+
+    destino.mkdir(parents=True, exist_ok=True)
+    pdf_path = destino / "documento.pdf"
+    return pdf_path, lambda i: destino / f"pagina_{i + 1:03d}.png", None
+
+
+def _selecionar_codificacao_pdf_continuo(
+    quality_eff: str,
+    modo_escaneado: bool,
+) -> tuple[str, int, bool]:
+    """Retorna (encoding, jpeg_quality, downscale_web) para PDF binario sem ASCII85."""
+    if quality_eff == "web":
+        return "dct", 88, True
+    if modo_escaneado or quality_eff == "standard_300":
+        return "dct", 92, False
+    return "flate", 0, False
+
+
+def _criar_xobject_imagem_binaria(
+    writer: PdfWriter,
+    image: Image.Image,
+    *,
+    encoding: str = "flate",
+    jpeg_quality: int = 92,
+) -> Any:
+    """Cria XObject de imagem PDF com stream binario (/DCTDecode ou /FlateDecode)."""
+    w, h = image.size
+    if encoding == "dct":
+        rgb = image if image.mode == "RGB" else image.convert("RGB")
+        owns_rgb = rgb is not image
+        buf = io.BytesIO()
+        try:
+            rgb.save(
+                buf,
+                format="JPEG",
+                quality=int(jpeg_quality),
+                optimize=True,
+                subsampling=0,
+            )
+            raw_bytes = buf.getvalue()
+        finally:
+            buf.close()
+            if owns_rgb:
+                rgb.close()
+        img_obj = StreamObject()
+        img_obj._data = raw_bytes
+        img_obj.update(
+            {
+                NameObject("/Type"): NameObject("/XObject"),
+                NameObject("/Subtype"): NameObject("/Image"),
+                NameObject("/Width"): NumberObject(w),
+                NameObject("/Height"): NumberObject(h),
+                NameObject("/ColorSpace"): NameObject("/DeviceRGB"),
+                NameObject("/BitsPerComponent"): NumberObject(8),
+                NameObject("/Filter"): NameObject("/DCTDecode"),
+                NameObject("/Length"): NumberObject(len(raw_bytes)),
+            }
+        )
+        return writer._add_object(img_obj)
+
+    if encoding == "flate":
+        smask_ref: Any | None = None
+        if image.mode in ("RGBA", "LA"):
+            rgba = image if image.mode == "RGBA" else image.convert("RGBA")
+            owns_rgba = rgba is not image
+            rgb_conv: Image.Image | None = None
+            alpha_ch: Image.Image | None = None
+            try:
+                rgb_conv = rgba.convert("RGB")
+                alpha_ch = rgba.getchannel("A")
+                rgb_compressed = zlib.compress(rgb_conv.tobytes(), level=6)
+                alpha_compressed = zlib.compress(alpha_ch.tobytes(), level=6)
+            finally:
+                if alpha_ch is not None:
+                    alpha_ch.close()
+                if rgb_conv is not None:
+                    rgb_conv.close()
+                if owns_rgba:
+                    rgba.close()
+            smask_obj = StreamObject()
+            smask_obj._data = alpha_compressed
+            smask_obj.update(
+                {
+                    NameObject("/Type"): NameObject("/XObject"),
+                    NameObject("/Subtype"): NameObject("/Image"),
+                    NameObject("/Width"): NumberObject(w),
+                    NameObject("/Height"): NumberObject(h),
+                    NameObject("/ColorSpace"): NameObject("/DeviceGray"),
+                    NameObject("/BitsPerComponent"): NumberObject(8),
+                    NameObject("/Filter"): NameObject("/FlateDecode"),
+                    NameObject("/Length"): NumberObject(len(alpha_compressed)),
+                }
+            )
+            smask_ref = writer._add_object(smask_obj)
+            raw_bytes = rgb_compressed
+        else:
+            rgb = image if image.mode == "RGB" else image.convert("RGB")
+            owns_rgb = rgb is not image
+            try:
+                raw_bytes = zlib.compress(rgb.tobytes(), level=6)
+            finally:
+                if owns_rgb:
+                    rgb.close()
+
+        img_obj = StreamObject()
+        img_obj._data = raw_bytes
+        props: dict[NameObject, Any] = {
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Image"),
+            NameObject("/Width"): NumberObject(w),
+            NameObject("/Height"): NumberObject(h),
+            NameObject("/ColorSpace"): NameObject("/DeviceRGB"),
+            NameObject("/BitsPerComponent"): NumberObject(8),
+            NameObject("/Filter"): NameObject("/FlateDecode"),
+            NameObject("/Length"): NumberObject(len(raw_bytes)),
+        }
+        if smask_ref is not None:
+            props[NameObject("/SMask")] = smask_ref
+        img_obj.update(props)
+        return writer._add_object(img_obj)
+
+    raise ValueError(f"Codificacao PDF de imagem desconhecida: {encoding!r}")
+
+
+def _adicionar_pagina_imagem_pdf(
+    writer: PdfWriter,
+    image: Image.Image,
+    pg_w_pt: float,
+    pg_h_pt: float,
+    *,
+    encoding: str = "flate",
+    jpeg_quality: int = 92,
+) -> Any:
+    """Adiciona pagina PDF contendo um XObject binario de pagina inteira."""
+    page = writer.add_blank_page(width=pg_w_pt, height=pg_h_pt)
+    img_ref = _criar_xobject_imagem_binaria(
+        writer,
+        image,
+        encoding=encoding,
+        jpeg_quality=jpeg_quality,
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/XObject"): DictionaryObject({NameObject("/Im0"): img_ref})}
+    )
+    content = DecodedStreamObject()
+    content.set_data(
+        f"q {pg_w_pt:.6f} 0 0 {pg_h_pt:.6f} 0 0 cm /Im0 Do Q".encode("ascii")
+    )
+    page[NameObject("/Contents")] = writer._add_object(content)
+    return page
+
+
 def _salvar_pdf_pypdf_atomico(writer: PdfWriter, destino_pdf: Path) -> Path:
     destino_pdf.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = destino_pdf.with_suffix(f"{destino_pdf.suffix}.tmp")
@@ -519,6 +727,101 @@ def _salvar_pdf_pypdf_atomico(writer: PdfWriter, destino_pdf: Path) -> Path:
             tmp_path.unlink()
         raise
     return destino_pdf
+
+
+def _validar_params_render(
+    *,
+    cor: str,
+    escala: float,
+    espacamento: float,
+    pauta_mm: float | None,
+    seed: int | None,
+    max_paginas: int | None,
+    micro_variacao: float,
+) -> tuple[float, float, float | None, int | None, int | None, float, tuple[int, int, int]]:
+    """Valida parametros escalares de renderizacao de forma imediata."""
+    escala_v = _validate_finite_float(escala, "escala", positive=True)
+    espacamento_v = _validate_finite_float(espacamento, "espacamento", positive=True)
+    pauta_mm_v = (
+        _validate_finite_float(pauta_mm, "pauta_mm", positive=True)
+        if pauta_mm is not None
+        else None
+    )
+    seed_v = _validate_strict_int(seed, "seed") if seed is not None else None
+    max_pag_v: int | None = None
+    if max_paginas is not None:
+        max_pag_v = _validate_strict_int(max_paginas, "max_paginas")
+        if max_pag_v <= 0 or max_pag_v > MAX_RENDER_PAGES:
+            raise ValueError(f"max_paginas deve estar entre 1 e {MAX_RENDER_PAGES}.")
+    micro_norm = _normalizar_micro_variacao(micro_variacao)
+    default_rgb = parse_hex_color(cor)
+    return escala_v, espacamento_v, pauta_mm_v, seed_v, max_pag_v, micro_norm, default_rgb
+
+
+def iter_renderizar_paginas(
+    texto: str | list[tuple[str, str]] = "",
+    glifos_dir: str | Path = "glifos",
+    pauta: bool = False,
+    cor: str = "#1A1A1A",
+    escala: float = 0.5,
+    espacamento: float = 1.0,
+    seed: int | None = None,
+    max_paginas: int | None = None,
+    segmentos: list[tuple[str, str]] | None = None,
+    latex: bool = True,
+    ritmo_humano: bool = True,
+    modo_escaneado: bool = False,
+    centralizar_equacoes: bool = True,
+    pauta_mm: float | None = None,
+    fundo_personalizado: str | Path | None = None,
+    pular_primeira_linha: bool = False,
+    info_out: dict[str, Any] | None = None,
+    micro_variacao: float = MICRO_VARIACAO_DEFAULT,
+    figuras: dict[str, Any] | list[dict[str, Any]] | None = None,
+    pasta_imagens: str | Path | None = None,
+    page_size_preset: str | None = None,
+    page_width_mm: float | None = None,
+    page_height_mm: float | None = None,
+    page_orientation: str = "portrait",
+    page_fit_mode: str = "contain",
+) -> Iterator[Image.Image]:
+    """Gera uma pagina PIL por vez em streaming (RAM constante no modo continuo)."""
+    _validar_params_render(
+        cor=cor,
+        escala=escala,
+        espacamento=espacamento,
+        pauta_mm=pauta_mm,
+        seed=seed,
+        max_paginas=max_paginas,
+        micro_variacao=micro_variacao,
+    )
+    return _iter_renderizar_paginas_core(
+        texto=texto,
+        glifos_dir=glifos_dir,
+        pauta=pauta,
+        cor=cor,
+        escala=escala,
+        espacamento=espacamento,
+        seed=seed,
+        max_paginas=max_paginas,
+        segmentos=segmentos,
+        latex=latex,
+        ritmo_humano=ritmo_humano,
+        modo_escaneado=modo_escaneado,
+        centralizar_equacoes=centralizar_equacoes,
+        pauta_mm=pauta_mm,
+        fundo_personalizado=fundo_personalizado,
+        pular_primeira_linha=pular_primeira_linha,
+        info_out=info_out,
+        micro_variacao=micro_variacao,
+        figuras=figuras,
+        pasta_imagens=pasta_imagens,
+        page_size_preset=page_size_preset,
+        page_width_mm=page_width_mm,
+        page_height_mm=page_height_mm,
+        page_orientation=page_orientation,
+        page_fit_mode=page_fit_mode,
+    )
 
 
 def renderizar_paginas(
@@ -588,6 +891,121 @@ def _fechar_cache_glifos(
                 alpha_img.close()
 
 
+def _iter_renderizar_paginas_core(
+    texto: str | list[tuple[str, str]] = "",
+    glifos_dir: str | Path = "glifos",
+    pauta: bool = False,
+    cor: str = "#1A1A1A",
+    escala: float = 0.5,
+    espacamento: float = 1.0,
+    seed: int | None = None,
+    max_paginas: int | None = None,
+    segmentos: list[tuple[str, str]] | None = None,
+    latex: bool = True,
+    ritmo_humano: bool = True,
+    modo_escaneado: bool = False,
+    centralizar_equacoes: bool = True,
+    pauta_mm: float | None = None,
+    fundo_personalizado: str | Path | None = None,
+    pular_primeira_linha: bool = False,
+    info_out: dict[str, Any] | None = None,
+    micro_variacao: float = MICRO_VARIACAO_DEFAULT,
+    figuras: dict[str, Any] | list[dict[str, Any]] | None = None,
+    pasta_imagens: str | Path | None = None,
+    page_size_preset: str | None = None,
+    page_width_mm: float | None = None,
+    page_height_mm: float | None = None,
+    page_orientation: str = "portrait",
+    page_fit_mode: str = "contain",
+    *,
+    _box_size: tuple[int, int] | None = None,
+    _box_baselines: list[float] | None = None,
+    _box_align: str = "left",
+    _box_shape: str = "rect",
+    _box_padding_pct: float = 0.0,
+    _box_extra_pad_px: int = 0,
+    _preloaded_glyphs: tuple[
+        dict[str, Any], dict[str, list[tuple[dict[str, Any], Image.Image]]]
+    ]
+    | None = None,
+    _transparent_canvas: bool = False,
+    _box_meta_out: dict[str, Any] | None = None,
+    _ausentes_out: list[str] | None = None,
+) -> Iterator[Image.Image]:
+    """Nucleo em streaming compartilhado entre modo continuo e caixas de regiao."""
+    escala, espacamento, pauta_mm, seed, max_paginas, micro_variacao_norm, default_rgb = (
+        _validar_params_render(
+            cor=cor,
+            escala=escala,
+            espacamento=espacamento,
+            pauta_mm=pauta_mm,
+            seed=seed,
+            max_paginas=max_paginas,
+            micro_variacao=micro_variacao,
+        )
+    )
+    micro_eff = micro_variacao_norm if ritmo_humano else 0.0
+
+    owns_cache = _preloaded_glyphs is None
+    if _preloaded_glyphs is not None:
+        meta, cache = _preloaded_glyphs
+    else:
+        meta, cache = _carregar_glifos(Path(glifos_dir))
+
+    recursos: dict[str, Any] = {"paginas": [], "fundo": None}
+    try:
+        yield from _iter_renderizar_paginas_core_impl(
+            texto=texto,
+            pauta=pauta,
+            cor=cor,
+            escala=escala,
+            espacamento=espacamento,
+            seed=seed,
+            max_paginas=max_paginas,
+            segmentos=segmentos,
+            latex=latex,
+            ritmo_humano=ritmo_humano,
+            modo_escaneado=modo_escaneado,
+            centralizar_equacoes=centralizar_equacoes,
+            pauta_mm=pauta_mm,
+            fundo_personalizado=fundo_personalizado,
+            pular_primeira_linha=pular_primeira_linha,
+            info_out=info_out,
+            micro_eff=micro_eff,
+            default_rgb=default_rgb,
+            meta=meta,
+            cache=cache,
+            figuras=figuras,
+            pasta_imagens=pasta_imagens,
+            page_size_preset=page_size_preset,
+            page_width_mm=page_width_mm,
+            page_height_mm=page_height_mm,
+            page_orientation=page_orientation,
+            page_fit_mode=page_fit_mode,
+            _box_size=_box_size,
+            _box_baselines=_box_baselines,
+            _box_align=_box_align,
+            _box_shape=_box_shape,
+            _box_padding_pct=_box_padding_pct,
+            _box_extra_pad_px=_box_extra_pad_px,
+            _transparent_canvas=_transparent_canvas,
+            _box_meta_out=_box_meta_out,
+            _ausentes_out=_ausentes_out,
+            _recursos=recursos,
+        )
+    finally:
+        for pg in recursos["paginas"]:
+            with contextlib.suppress(Exception):
+                pg.close()
+        recursos["paginas"].clear()
+        fundo_res = recursos.get("fundo")
+        if fundo_res is not None:
+            with contextlib.suppress(Exception):
+                fundo_res.close()
+        if owns_cache:
+            _fechar_cache_glifos(cache)
+
+
 def _renderizar_paginas_core(
     texto: str | list[tuple[str, str]] = "",
     glifos_dir: str | Path = "glifos",
@@ -629,82 +1047,59 @@ def _renderizar_paginas_core(
     _box_meta_out: dict[str, Any] | None = None,
 ) -> tuple[list[Image.Image], list[str]]:
     """Nucleo de renderizacao compartilhado entre modo continuo e caixas de regiao."""
-    escala = _validate_finite_float(escala, "escala", positive=True)
-    espacamento = _validate_finite_float(espacamento, "espacamento", positive=True)
-    if pauta_mm is not None:
-        pauta_mm = _validate_finite_float(pauta_mm, "pauta_mm", positive=True)
-    if seed is not None:
-        seed = _validate_strict_int(seed, "seed")
-    if max_paginas is not None:
-        max_paginas = _validate_strict_int(max_paginas, "max_paginas")
-        if max_paginas <= 0 or max_paginas > MAX_RENDER_PAGES:
-            raise ValueError(f"max_paginas deve estar entre 1 e {MAX_RENDER_PAGES}.")
-
-    micro_variacao_norm = _normalizar_micro_variacao(micro_variacao)
-    micro_eff = micro_variacao_norm if ritmo_humano else 0.0
-
-    default_rgb = parse_hex_color(cor)
-    owns_cache = _preloaded_glyphs is None
-    if _preloaded_glyphs is not None:
-        meta, cache = _preloaded_glyphs
-    else:
-        meta, cache = _carregar_glifos(Path(glifos_dir))
-
-    recursos: dict[str, Any] = {"paginas": [], "fundo": None}
+    ausentes_out: list[str] = []
+    paginas: list[Image.Image] = []
+    page_iter = _iter_renderizar_paginas_core(
+        texto=texto,
+        glifos_dir=glifos_dir,
+        pauta=pauta,
+        cor=cor,
+        escala=escala,
+        espacamento=espacamento,
+        seed=seed,
+        max_paginas=max_paginas,
+        segmentos=segmentos,
+        latex=latex,
+        ritmo_humano=ritmo_humano,
+        modo_escaneado=modo_escaneado,
+        centralizar_equacoes=centralizar_equacoes,
+        pauta_mm=pauta_mm,
+        fundo_personalizado=fundo_personalizado,
+        pular_primeira_linha=pular_primeira_linha,
+        info_out=info_out,
+        micro_variacao=micro_variacao,
+        figuras=figuras,
+        pasta_imagens=pasta_imagens,
+        page_size_preset=page_size_preset,
+        page_width_mm=page_width_mm,
+        page_height_mm=page_height_mm,
+        page_orientation=page_orientation,
+        page_fit_mode=page_fit_mode,
+        _box_size=_box_size,
+        _box_baselines=_box_baselines,
+        _box_align=_box_align,
+        _box_shape=_box_shape,
+        _box_padding_pct=_box_padding_pct,
+        _box_extra_pad_px=_box_extra_pad_px,
+        _preloaded_glyphs=_preloaded_glyphs,
+        _transparent_canvas=_transparent_canvas,
+        _box_meta_out=_box_meta_out,
+        _ausentes_out=ausentes_out,
+    )
     try:
-        return _renderizar_paginas_core_impl(
-            texto=texto,
-            pauta=pauta,
-            cor=cor,
-            escala=escala,
-            espacamento=espacamento,
-            seed=seed,
-            max_paginas=max_paginas,
-            segmentos=segmentos,
-            latex=latex,
-            ritmo_humano=ritmo_humano,
-            modo_escaneado=modo_escaneado,
-            centralizar_equacoes=centralizar_equacoes,
-            pauta_mm=pauta_mm,
-            fundo_personalizado=fundo_personalizado,
-            pular_primeira_linha=pular_primeira_linha,
-            info_out=info_out,
-            micro_eff=micro_eff,
-            default_rgb=default_rgb,
-            meta=meta,
-            cache=cache,
-            figuras=figuras,
-            pasta_imagens=pasta_imagens,
-            page_size_preset=page_size_preset,
-            page_width_mm=page_width_mm,
-            page_height_mm=page_height_mm,
-            page_orientation=page_orientation,
-            page_fit_mode=page_fit_mode,
-            _box_size=_box_size,
-            _box_baselines=_box_baselines,
-            _box_align=_box_align,
-            _box_shape=_box_shape,
-            _box_padding_pct=_box_padding_pct,
-            _box_extra_pad_px=_box_extra_pad_px,
-            _transparent_canvas=_transparent_canvas,
-            _box_meta_out=_box_meta_out,
-            _recursos=recursos,
-        )
+        for pg in page_iter:
+            paginas.append(pg)
     except Exception:
-        for pg in recursos["paginas"]:
+        for pg in paginas:
             with contextlib.suppress(Exception):
                 pg.close()
         raise
     finally:
-        fundo_res = recursos.get("fundo")
-        if fundo_res is not None:
-            with contextlib.suppress(Exception):
-                fundo_res.close()
-        if owns_cache:
-            _fechar_cache_glifos(cache)
+        page_iter.close()
+    return paginas, ausentes_out
 
 
-def _renderizar_paginas_core_impl(
+def _iter_renderizar_paginas_core_impl(
     *,
     texto: str | list[tuple[str, str]],
     pauta: bool,
@@ -741,8 +1136,9 @@ def _renderizar_paginas_core_impl(
     _box_extra_pad_px: int,
     _transparent_canvas: bool,
     _box_meta_out: dict[str, Any] | None,
+    _ausentes_out: list[str] | None,
     _recursos: dict[str, Any],
-) -> tuple[list[Image.Image], list[str]]:
+) -> Iterator[Image.Image]:
 
     box_mode = _box_size is not None
     blend_transparent = bool(modo_escaneado or _transparent_canvas)
@@ -1127,46 +1523,84 @@ def _renderizar_paginas_core_impl(
         text_align=_box_align if box_mode else "left",
         custom_page_margins=custom_page_margins,
     )
-    compose_render_lines(compose_ctx, linhas_render)
-    paginas = compose_ctx.paginas
-    box_overflow = compose_ctx.box_overflow
-    box_max_y_ink = compose_ctx.box_max_y_ink
-    box_max_x_ink = compose_ctx.box_max_x_ink
+    def _finalizar_para_emissao(raw_page: Image.Image, page_idx: int) -> Image.Image:
+        if not (modo_escaneado and not box_mode):
+            return raw_page
+        scan_rng = (
+            random.Random(_derivar_subseed(seed, "scan_page", page_idx))
+            if seed is not None
+            else rng
+        )
+        try:
+            return _finalizar_pagina_escaneada(
+                raw_page,
+                pauta,
+                first_baseline_y,
+                line_height_px,
+                can_w,
+                can_h,
+                scan_rng,
+                fundo_base=fundo_base_img,
+                dpi=DOCUMENT_EXPORT_DPI,
+                margin_left_px=margin_left_x if custom_page_margins else None,
+                margin_bottom_px=margin_bottom_px if custom_page_margins else None,
+            )
+        finally:
+            raw_page.close()
 
     if info_out is not None and page_size_pt is not None:
         info_out["page_size_pt"] = page_size_pt
 
-    if _box_meta_out is not None:
-        _box_meta_out["overflow"] = bool(box_overflow)
-        _box_meta_out["max_y_px"] = float(box_max_y_ink)
-        _box_meta_out["max_x_px"] = float(box_max_x_ink)
+    compose_ctx.paginas = [_nova_pagina(compose_ctx)]
+    compose_ctx.recursos["paginas"] = compose_ctx.paginas
+    compose_ctx.margem_drift = (
+        rng.uniform(-3.0, 3.0) * dpi_scale if ritmo_humano else 0.0
+    )
+    emitted_count = 0
 
-    if modo_escaneado and not box_mode:
-        for i in range(len(paginas)):
-            camada_tinta = paginas[i]
-            scan_rng = (
-                random.Random(_derivar_subseed(seed, "scan_page", i))
-                if seed is not None
-                else rng
+    for tipo_linha, conteudo_linha in linhas_render:
+        if max_paginas is not None:
+            compose_ctx.max_paginas = max(0, max_paginas - emitted_count)
+        if tipo_linha == "image":
+            ok = _compor_bloco_imagem(compose_ctx, conteudo_linha)
+        elif not _contem_latex_nivel3(conteudo_linha):
+            ok = _compor_linha_normal(
+                compose_ctx, conteudo_linha, tipo_linha == "equation"
             )
-            try:
-                paginas[i] = _finalizar_pagina_escaneada(
-                    camada_tinta,
-                    pauta,
-                    first_baseline_y,
-                    line_height_px,
-                    can_w,
-                    can_h,
-                    scan_rng,
-                    fundo_base=fundo_base_img,
-                    dpi=DOCUMENT_EXPORT_DPI,
-                    margin_left_px=margin_left_x if custom_page_margins else None,
-                    margin_bottom_px=margin_bottom_px if custom_page_margins else None,
-                )
-            finally:
-                camada_tinta.close()
+        else:
+            ok = _compor_bloco_latex_nivel3(
+                compose_ctx, conteudo_linha, tipo_linha == "equation"
+            )
 
-    return paginas, sorted(ausentes)
+        while len(compose_ctx.paginas) > 1:
+            finished_raw = compose_ctx.paginas.pop(0)
+            final_page = _finalizar_para_emissao(finished_raw, emitted_count)
+            emitted_count += 1
+            if info_out is not None:
+                info_out["num_paginas"] = emitted_count
+            yield final_page
+
+        if not ok:
+            break
+
+    ausentes_sorted = sorted(ausentes)
+    if _ausentes_out is not None:
+        _ausentes_out.extend(ausentes_sorted)
+    if info_out is not None:
+        info_out.setdefault("truncated", False)
+        info_out["caracteres_ausentes"] = ausentes_sorted
+    if _box_meta_out is not None:
+        _box_meta_out["overflow"] = bool(compose_ctx.box_overflow)
+        _box_meta_out["max_y_px"] = float(compose_ctx.box_max_y_ink)
+        _box_meta_out["max_x_px"] = float(compose_ctx.box_max_x_ink)
+
+    while compose_ctx.paginas:
+        finished_raw = compose_ctx.paginas.pop(0)
+        final_page = _finalizar_para_emissao(finished_raw, emitted_count)
+        emitted_count += 1
+        if info_out is not None:
+            info_out["num_paginas"] = emitted_count
+        yield final_page
 
 
 def renderizar_texto(
@@ -1195,161 +1629,127 @@ def renderizar_texto(
     page_orientation: str = "portrait",
     page_fit_mode: str = "contain",
     export_quality: str = "lossless",
+    salvar_pngs: bool = True,
 ) -> dict[str, Any]:
-    """Renderiza arquivo .txt UTF-8 (ou segmentos coloridos) para PNGs e PDF."""
+    """Renderiza arquivo .txt UTF-8 (ou segmentos coloridos) em streaming para PDF e PNGs opcionais."""
     quality_cfg = normalizar_qualidade_exportacao(export_quality=export_quality)
     quality_eff = quality_cfg["export_quality"]
-    render_info: dict[str, Any] = {}
     if segmentos is not None:
-        paginas, ausentes = renderizar_paginas(
-            texto="",
-            glifos_dir=glifos_dir,
-            pauta=pauta,
-            cor=cor,
-            escala=escala,
-            espacamento=espacamento,
-            seed=seed,
-            segmentos=segmentos,
-            latex=latex,
-            ritmo_humano=ritmo_humano,
-            modo_escaneado=modo_escaneado,
-            centralizar_equacoes=centralizar_equacoes,
-            pauta_mm=pauta_mm,
-            fundo_personalizado=fundo_personalizado,
-            pular_primeira_linha=pular_primeira_linha,
-            info_out=render_info,
-            micro_variacao=micro_variacao,
-            figuras=figuras,
-            pasta_imagens=pasta_imagens,
-            page_size_preset=page_size_preset,
-            page_width_mm=page_width_mm,
-            page_height_mm=page_height_mm,
-            page_orientation=page_orientation,
-            page_fit_mode=page_fit_mode,
-        )
+        texto_arg = ""
     else:
         if texto_path is None:
             raise ValueError("Informe texto_path ou segmentos.")
-        texto = Path(texto_path).read_text(encoding="utf-8")
-        paginas, ausentes = renderizar_paginas(
-            texto=texto,
-            glifos_dir=glifos_dir,
-            pauta=pauta,
-            cor=cor,
-            escala=escala,
-            espacamento=espacamento,
-            seed=seed,
-            latex=latex,
-            ritmo_humano=ritmo_humano,
-            modo_escaneado=modo_escaneado,
-            centralizar_equacoes=centralizar_equacoes,
-            pauta_mm=pauta_mm,
-            fundo_personalizado=fundo_personalizado,
-            pular_primeira_linha=pular_primeira_linha,
-            info_out=render_info,
-            micro_variacao=micro_variacao,
-            figuras=figuras,
-            pasta_imagens=pasta_imagens,
-            page_size_preset=page_size_preset,
-            page_width_mm=page_width_mm,
-            page_height_mm=page_height_mm,
-            page_orientation=page_orientation,
-            page_fit_mode=page_fit_mode,
-        )
+        texto_arg = Path(texto_path).read_text(encoding="utf-8")
 
-    explicit_page_pt = render_info.get("page_size_pt")
-    pdf_out, png_outs = _resolver_caminhos_saida(saida_path, len(paginas))
-    page_sizes_pt: list[tuple[float, float]] = []
-    try:
-        for pagina_img, png_path in zip(paginas, png_outs, strict=False):
-            pw, ph = pagina_img.size
-            if explicit_page_pt is not None:
-                page_sizes_pt.append(
-                    (float(explicit_page_pt[0]), float(explicit_page_pt[1]))
-                )
-            elif (pw, ph) == (PAGE_W_PX, PAGE_H_PX):
-                page_sizes_pt.append(A4)
-            else:
-                page_sizes_pt.append((pw * 72.0 / 300.0, ph * 72.0 / 300.0))
-            rgb_img = pagina_img.convert("RGB")
-            try:
-                rgb_img.save(png_path, format="PNG", dpi=(300, 300))
-            finally:
-                rgb_img.close()
-    finally:
-        for pagina_img in paginas:
-            with contextlib.suppress(Exception):
-                pagina_img.close()
-
-    report_pdf = io.BytesIO()
-    report_canvas: Canvas | None = None
+    pdf_out, png_for_idx, single_png_direct = _preparar_caminhos_saida_streaming(
+        saida_path
+    )
+    encoding, jpeg_quality, downscale_web = _selecionar_codificacao_pdf_continuo(
+        quality_eff, modo_escaneado
+    )
+    render_info: dict[str, Any] = {}
     out_pdf_writer = PdfWriter()
     out_pdf_writer.add_metadata({"/Title": "handwrite-py - Texto renderizado"})
+    png_outs: list[Path] = []
+    num_pages = 0
+
+    page_iter = iter_renderizar_paginas(
+        texto=texto_arg,
+        glifos_dir=glifos_dir,
+        pauta=pauta,
+        cor=cor,
+        escala=escala,
+        espacamento=espacamento,
+        seed=seed,
+        segmentos=segmentos,
+        latex=latex,
+        ritmo_humano=ritmo_humano,
+        modo_escaneado=modo_escaneado,
+        centralizar_equacoes=centralizar_equacoes,
+        pauta_mm=pauta_mm,
+        fundo_personalizado=fundo_personalizado,
+        pular_primeira_linha=pular_primeira_linha,
+        info_out=render_info,
+        micro_variacao=micro_variacao,
+        figuras=figuras,
+        pasta_imagens=pasta_imagens,
+        page_size_preset=page_size_preset,
+        page_width_mm=page_width_mm,
+        page_height_mm=page_height_mm,
+        page_orientation=page_orientation,
+        page_fit_mode=page_fit_mode,
+    )
     try:
-        if page_sizes_pt:
-            report_canvas = Canvas(report_pdf, pagesize=page_sizes_pt[0])
-        for png_path, (pg_w_pt, pg_h_pt) in zip(
-            png_outs, page_sizes_pt, strict=False
-        ):
-            assert report_canvas is not None
-            report_canvas.setPageSize((pg_w_pt, pg_h_pt))
-            if quality_eff == "web":
-                with Image.open(png_path) as src_im:
-                    rgb_web = src_im.convert("RGB")
-                    try:
-                        scale_web = 200.0 / float(DOCUMENT_EXPORT_DPI)
-                        tw_web = max(1, int(round(rgb_web.width * scale_web)))
-                        th_web = max(1, int(round(rgb_web.height * scale_web)))
-                        resized_web = rgb_web.resize(
-                            (tw_web, th_web), resample=Image.Resampling.LANCZOS
-                        )
-                        buf_web = io.BytesIO()
-                        try:
-                            resized_web.save(
-                                buf_web,
-                                format="JPEG",
-                                quality=88,
-                                optimize=True,
-                                subsampling=0,
-                            )
-                            buf_web.seek(0)
-                            report_canvas.drawImage(
-                                ImageReader(buf_web),
-                                0,
-                                0,
-                                width=pg_w_pt,
-                                height=pg_h_pt,
-                                preserveAspectRatio=False,
-                            )
-                        finally:
-                            buf_web.close()
-                            resized_web.close()
-                    finally:
-                        rgb_web.close()
-            else:
-                report_canvas.drawImage(
-                    str(png_path),
-                    0,
-                    0,
-                    width=pg_w_pt,
-                    height=pg_h_pt,
-                    preserveAspectRatio=False,
+        for page_idx, pagina_img in enumerate(page_iter):
+            rgb_img: Image.Image | None = None
+            pdf_img: Image.Image | None = None
+            try:
+                explicit_page_pt = render_info.get("page_size_pt")
+                pw, ph = pagina_img.size
+                if explicit_page_pt is not None:
+                    pg_w_pt = float(explicit_page_pt[0])
+                    pg_h_pt = float(explicit_page_pt[1])
+                elif (pw, ph) == (PAGE_W_PX, PAGE_H_PX):
+                    pg_w_pt, pg_h_pt = float(A4[0]), float(A4[1])
+                else:
+                    pg_w_pt = pw * 72.0 / 300.0
+                    pg_h_pt = ph * 72.0 / 300.0
+
+                rgb_img = (
+                    pagina_img if pagina_img.mode == "RGB" else pagina_img.convert("RGB")
                 )
-            report_canvas.showPage()
-        if report_canvas is not None:
-            report_canvas.save()
-            report_pdf.seek(0)
-            report_reader = PdfReader(report_pdf)
-            out_pdf_writer.append_pages_from_reader(report_reader)
-            _salvar_pdf_pypdf_atomico(out_pdf_writer, pdf_out)
+                if salvar_pngs:
+                    if single_png_direct is not None and page_idx == 0:
+                        png_path = single_png_direct
+                    else:
+                        if single_png_direct is not None and page_idx == 1 and png_outs:
+                            indexed_first = png_for_idx(0)
+                            png_outs[0].replace(indexed_first)
+                            png_outs[0] = indexed_first
+                        png_path = png_for_idx(page_idx)
+                    rgb_img.save(png_path, format="PNG", dpi=(300, 300))
+                    png_outs.append(png_path)
+
+                if downscale_web:
+                    scale_web = 200.0 / float(DOCUMENT_EXPORT_DPI)
+                    tw_web = max(1, int(round(rgb_img.width * scale_web)))
+                    th_web = max(1, int(round(rgb_img.height * scale_web)))
+                    pdf_img = rgb_img.resize(
+                        (tw_web, th_web), resample=Image.Resampling.LANCZOS
+                    )
+                    target_img = pdf_img
+                else:
+                    target_img = rgb_img
+
+                _adicionar_pagina_imagem_pdf(
+                    out_pdf_writer,
+                    target_img,
+                    pg_w_pt,
+                    pg_h_pt,
+                    encoding=encoding,
+                    jpeg_quality=jpeg_quality,
+                )
+                num_pages += 1
+            finally:
+                if pdf_img is not None:
+                    with contextlib.suppress(Exception):
+                        pdf_img.close()
+                if rgb_img is not None and rgb_img is not pagina_img:
+                    with contextlib.suppress(Exception):
+                        rgb_img.close()
+                with contextlib.suppress(Exception):
+                    pagina_img.close()
     finally:
-        report_pdf.close()
+        page_iter.close()
+
+    if num_pages > 0:
+        _salvar_pdf_pypdf_atomico(out_pdf_writer, pdf_out)
 
     return {
         "pdf": str(pdf_out),
         "pngs": [str(p) for p in png_outs],
-        "num_paginas": len(png_outs),
-        "caracteres_ausentes": ausentes,
+        "num_paginas": num_pages,
+        "caracteres_ausentes": list(render_info.get("caracteres_ausentes", [])),
     }
 
 

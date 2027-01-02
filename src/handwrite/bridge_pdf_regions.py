@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 from handwrite.bridge import (
     Any,
     Image,
@@ -1374,6 +1376,7 @@ class BridgePdfRegionsMixin:
                             texto_path=None,
                             saida_path=tmp_pdf,
                             segmentos=segmentos_arg,
+                            salvar_pngs=False,
                             **params,
                         )
                         booklet_meta = _bridge.impor_pdf_livreto(
@@ -1390,6 +1393,7 @@ class BridgePdfRegionsMixin:
                         texto_path=None,
                         saida_path=destino_path,
                         segmentos=segmentos_arg,
+                        salvar_pngs=False,
                         **params,
                     )
             with self._state_lock:
@@ -1397,7 +1401,7 @@ class BridgePdfRegionsMixin:
 
             out_payload: dict[str, Any] = {
                 "pdf": str(res["pdf"]),
-                "pngs": [] if booklet_meta is not None else list(res["pngs"]),
+                "pngs": [],
                 "num_pages": int(res["num_paginas"]),
                 "ausentes": list(res["caracteres_ausentes"]),
                 "booklet": bool(booklet_meta is not None),
@@ -1569,6 +1573,8 @@ class BridgePdfRegionsMixin:
     ) -> dict[str, Any]:
         """Exporta todas as paginas como sequencia numerada de PNGs em uma pasta."""
         paginas: list[Any] = []
+        created_tmps: list[Path] = []
+        staged_pairs: list[tuple[Path, Path]] = []
         try:
             destino_str = output_dir or (
                 payload.get("output_dir") if isinstance(payload, dict) else None
@@ -1597,9 +1603,66 @@ class BridgePdfRegionsMixin:
                     raise ValueError("Informe output_dir para exportar PNGs.")
 
             dest_dir = Path(reject_unc_path(destino_str, "Pasta de exportacao PNG"))
-            rendered = self._renderizar_paginas_para_exportacao_imagem(payload)
-            paginas = rendered["pages"]
-            files = _bridge.exportar_paginas_png(paginas, dest_dir, prefixo="pagina")
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            is_regions = isinstance(payload, dict) and payload.get("mode") == "pdf_regions"
+            overflow_ids: list[str] = []
+            ausentes: list[str] = []
+
+            if is_regions:
+                rendered = self._renderizar_paginas_para_exportacao_imagem(payload)
+                paginas = rendered["pages"]
+                overflow_ids = list(rendered["overflow_ids"])
+                ausentes = list(rendered["ausentes"])
+                for idx, pg in enumerate(paginas, start=1):
+                    final_file = dest_dir / f"pagina_{idx:03d}.png"
+                    tmp_file = dest_dir / f"pagina_{idx:03d}.png.tmp"
+                    created_tmps.append(tmp_file)
+                    rgb = pg if pg.mode == "RGB" else pg.convert("RGB")
+                    owns_rgb = rgb is not pg
+                    try:
+                        rgb.save(str(tmp_file), format="PNG")
+                    finally:
+                        if owns_rgb:
+                            rgb.close()
+                    staged_pairs.append((tmp_file, final_file))
+            else:
+                params = self._parse_render_payload(payload)
+                params.pop("export_quality", None)
+                params.pop("max_paginas", None)
+                info_out: dict[str, Any] = {}
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    page_iter = _bridge.iter_renderizar_paginas(
+                        **params, info_out=info_out
+                    )
+                    try:
+                        for idx, pg in enumerate(page_iter, start=1):
+                            final_file = dest_dir / f"pagina_{idx:03d}.png"
+                            tmp_file = dest_dir / f"pagina_{idx:03d}.png.tmp"
+                            created_tmps.append(tmp_file)
+                            rgb: Any | None = None
+                            try:
+                                rgb = pg if pg.mode == "RGB" else pg.convert("RGB")
+                                rgb.save(str(tmp_file), format="PNG")
+                            finally:
+                                if rgb is not None and rgb is not pg:
+                                    with contextlib.suppress(Exception):
+                                        rgb.close()
+                                with contextlib.suppress(Exception):
+                                    pg.close()
+                            staged_pairs.append((tmp_file, final_file))
+                    finally:
+                        page_iter.close()
+                ausentes = sorted(set(info_out.get("caracteres_ausentes", [])))
+
+            if not staged_pairs:
+                raise ValueError("Nenhuma pagina disponivel para exportacao.")
+
+            files: list[str] = []
+            for tmp_file, final_file in staged_pairs:
+                os.replace(tmp_file, final_file)
+                files.append(str(final_file))
+
             with self._state_lock:
                 self._session_output_dirs.add(dest_dir.resolve())
             return _ok(
@@ -1607,11 +1670,14 @@ class BridgePdfRegionsMixin:
                     "dir": str(dest_dir),
                     "files": files,
                     "num_pages": len(files),
-                    "overflow_ids": rendered["overflow_ids"],
-                    "ausentes": rendered["ausentes"],
+                    "overflow_ids": overflow_ids,
+                    "ausentes": ausentes,
                 }
             )
         except Exception as exc:
+            for tmp_file in created_tmps:
+                with contextlib.suppress(OSError):
+                    tmp_file.unlink()
             return _err(
                 exc,
                 {

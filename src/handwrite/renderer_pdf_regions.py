@@ -10,10 +10,13 @@ import random
 from pathlib import Path
 from typing import Any
 
+import reportlab.rl_config as _rl_config
 from pypdf import PdfReader, PdfWriter, Transformation
 from pypdf.generic import RectangleObject
 from PIL import Image
 from reportlab.lib.utils import ImageReader
+
+_rl_config.useA85 = 0
 
 from handwrite.artbook import (
     ajuste_ativo,
@@ -160,20 +163,23 @@ def _draw_pil_image(
     rect: tuple[float, float, float, float],
     buffers: list[io.BytesIO],
 ) -> None:
+    _rl_config.useA85 = 0
     x, y, width, height = rect
-    image_buffer = io.BytesIO()
-    image.save(image_buffer, format="PNG")
-    image_buffer.seek(0)
-    canvas.drawImage(
-        ImageReader(image_buffer),
-        x,
-        y,
-        width=width,
-        height=height,
-        preserveAspectRatio=False,
-        mask="auto",
-    )
-    buffers.append(image_buffer)
+    safe_img = image if image.mode in ("RGB", "RGBA") else image.convert("RGBA")
+    owns_safe = safe_img is not image
+    try:
+        canvas.drawImage(
+            ImageReader(safe_img),
+            x,
+            y,
+            width=width,
+            height=height,
+            preserveAspectRatio=False,
+            mask="auto",
+        )
+    finally:
+        if owns_safe:
+            safe_img.close()
 
 
 def _merge_reportlab_layer(
@@ -495,9 +501,7 @@ def _renderizar_regiao_lossless_em_pagina(
             empty_bg = desenhar_fundo_balao_rgba(box_w_300, box_h_300, reg_bg_shape)
             rot_bg = rotacionar_regiao_rgba(empty_bg, reg_rotation_deg)
             empty_bg.close()
-            buf = io.BytesIO()
             try:
-                rot_bg.save(buf, format="PNG")
                 rx, ry, rw, rh = reg_rect_pt
                 rotated_w_pt = float(rot_bg.width) * rw / float(max(1, box_w_300))
                 rotated_h_pt = float(rot_bg.height) * rh / float(max(1, box_h_300))
@@ -509,14 +513,7 @@ def _renderizar_regiao_lossless_em_pagina(
                     rotated_w_pt,
                     rotated_h_pt,
                 )
-                buf.seek(0)
-                out_page.drawImage(
-                    ImageReader(buf),
-                    *rot_rect_pt,
-                    preserveAspectRatio=False,
-                    mask="auto",
-                )
-                image_buffers.append(buf)
+                _draw_pil_image(out_page, rot_bg, rot_rect_pt, image_buffers)
             finally:
                 rot_bg.close()
         return (
@@ -779,6 +776,20 @@ def renderizar_lista_pdf_regioes(
                     else Path(documento).open("rb")
                 )
                 source_reader = PdfReader(source_stream, strict=False)
+                if source_reader.is_encrypted:
+                    try:
+                        decrypted = source_reader.decrypt("")
+                    except Exception:
+                        decrypted = 0
+                    if not decrypted:
+                        safe_name = (
+                            str(filename or "documento.pdf")
+                            if isinstance(documento, bytes)
+                            else Path(documento).name
+                        )
+                        raise ValueError(
+                            f"O arquivo PDF '{safe_name}' esta protegido por senha e nao pode ser aberto."
+                        )
                 source_pdf_writer = PdfWriter(clone_from=source_reader)
             page_count = int(handle.info["page_count"])
             pages_info = handle.info["pages"]
@@ -1312,40 +1323,22 @@ def renderizar_lista_pdf_regioes(
                         page_sizes_pt.append(pg_size)
 
                     if out_pdf_writer is not None and not use_lossless_pdf:
-                        out_page = out_pdf_writer.add_blank_page(
-                            width=pg_size[0], height=pg_size[1]
+                        if quality_eff == "web":
+                            encoding, jpeg_quality = "dct", 88
+                        elif quality_eff == "standard_300" or (
+                            modo_escaneado and scan_scope_eff == "full_page"
+                        ):
+                            encoding, jpeg_quality = "dct", 92
+                        else:
+                            encoding, jpeg_quality = "flate", 0
+                        _adicionar_pagina_imagem_pdf(
+                            out_pdf_writer,
+                            final_page_img,
+                            pg_size[0],
+                            pg_size[1],
+                            encoding=encoding,
+                            jpeg_quality=jpeg_quality,
                         )
-                        page_buffer = io.BytesIO()
-                        image_buffer = io.BytesIO()
-                        page_canvas = Canvas(
-                            page_buffer, pagesize=pg_size, pageCompression=1
-                        )
-                        try:
-                            if quality_eff == "web":
-                                final_page_img.save(
-                                    image_buffer,
-                                    format="JPEG",
-                                    quality=88,
-                                    optimize=True,
-                                    subsampling=0,
-                                )
-                            else:
-                                final_page_img.save(image_buffer, format="PNG")
-                            image_buffer.seek(0)
-                            page_canvas.drawImage(
-                                ImageReader(image_buffer),
-                                0,
-                                0,
-                                width=pg_size[0],
-                                height=pg_size[1],
-                                preserveAspectRatio=False,
-                            )
-                            _merge_reportlab_layer(
-                                out_page, page_canvas, page_buffer
-                            )
-                        finally:
-                            image_buffer.close()
-                            page_buffer.close()
 
                     if keep_pages_in_memory:
                         rendered_pages.append(final_page_img)
@@ -1618,6 +1611,7 @@ from handwrite.renderer import (  # noqa: E402
     Canvas,
     DOCUMENT_EXPORT_DPI,
     PAGE_FIT_MODES,
+    _adicionar_pagina_imagem_pdf,
     _amostrar_cor_borda_papel,
     _carregar_glifos,
     _fechar_cache_glifos,

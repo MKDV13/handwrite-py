@@ -145,6 +145,7 @@ _LAZY_BRIDGE_EXPORTS: dict[str, tuple[str, str]] = {
         name: ("handwrite.renderer", name)
         for name in (
             "MAX_RENDER_PAGES",
+            "iter_renderizar_paginas",
             "renderizar_lista_pdf_regioes",
             "renderizar_paginas",
             "renderizar_texto",
@@ -944,42 +945,73 @@ class HandwriteBridge(
                 raise ValueError("max_paginas deve ser maior que zero.")
 
             info_out: dict[str, Any] = {}
+            pages_urls: list[str] = []
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
-                paginas, ausentes = _resolve_lazy_export("renderizar_paginas")(
-                    **params, info_out=info_out
-                )
-
-            pages_urls: list[str] = []
-            try:
-                for pagina in paginas:
-                    rgb = pagina.convert("RGB")
-                    try:
-                        if rgb.width > PREVIEW_MAX_WIDTH_PX:
-                            ratio = PREVIEW_MAX_WIDTH_PX / float(rgb.width)
-                            new_h = max(1, int(round(rgb.height * ratio)))
-                            resized = rgb.resize(
-                                (PREVIEW_MAX_WIDTH_PX, new_h),
-                                resample=Image.Resampling.LANCZOS,
+                patched_render = globals().get("renderizar_paginas")
+                ausentes_fallback: list[str] | None = None
+                remaining_pages: list[Any] = []
+                if (
+                    patched_render is not None
+                    and patched_render
+                    is not importlib.import_module("handwrite.renderer").renderizar_paginas
+                ):
+                    raw_pages, ausentes_raw = patched_render(
+                        **params, info_out=info_out
+                    )
+                    ausentes_fallback = list(ausentes_raw)
+                    remaining_pages = list(raw_pages)
+                    page_iter: Any = iter(remaining_pages)
+                else:
+                    page_iter = _resolve_lazy_export("iter_renderizar_paginas")(
+                        **params, info_out=info_out
+                    )
+                try:
+                    for pagina in page_iter:
+                        if remaining_pages and remaining_pages[0] is pagina:
+                            remaining_pages.pop(0)
+                        rgb: Image.Image | None = None
+                        buf: io.BytesIO | None = None
+                        try:
+                            rgb = pagina.convert("RGB")
+                            if rgb.width > PREVIEW_MAX_WIDTH_PX:
+                                ratio = PREVIEW_MAX_WIDTH_PX / float(rgb.width)
+                                new_h = max(1, int(round(rgb.height * ratio)))
+                                resized = rgb.resize(
+                                    (PREVIEW_MAX_WIDTH_PX, new_h),
+                                    resample=Image.Resampling.LANCZOS,
+                                )
+                                rgb.close()
+                                rgb = resized
+                            buf = io.BytesIO()
+                            rgb.save(
+                                buf,
+                                format="JPEG",
+                                quality=PREVIEW_JPEG_QUALITY,
+                                optimize=True,
                             )
-                            rgb.close()
-                            rgb = resized
-                        buf = io.BytesIO()
-                        rgb.save(
-                            buf,
-                            format="JPEG",
-                            quality=PREVIEW_JPEG_QUALITY,
-                            optimize=True,
-                        )
-                        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-                        pages_urls.append(f"data:image/jpeg;base64,{b64}")
-                    finally:
+                            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                            pages_urls.append(f"data:image/jpeg;base64,{b64}")
+                        finally:
+                            if buf is not None:
+                                buf.close()
+                            if rgb is not None:
+                                with contextlib.suppress(Exception):
+                                    rgb.close()
+                            with contextlib.suppress(Exception):
+                                pagina.close()
+                finally:
+                    close_iter = getattr(page_iter, "close", None)
+                    if callable(close_iter):
+                        close_iter()
+                    for pg_left in remaining_pages:
                         with contextlib.suppress(Exception):
-                            rgb.close()
-            finally:
-                for pagina in paginas:
-                    with contextlib.suppress(Exception):
-                        pagina.close()
+                            pg_left.close()
+            ausentes = (
+                ausentes_fallback
+                if ausentes_fallback is not None
+                else list(info_out.get("caracteres_ausentes", []))
+            )
 
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             return _ok(

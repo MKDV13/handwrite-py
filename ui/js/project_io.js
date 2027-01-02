@@ -25,7 +25,8 @@ export function createProjectIo(context) {
     if (!state.dirty) return true;
     return confirmAction(
       t("modals.unsavedTitle"),
-      t("modals.unsavedOpenProjectMessage")
+      t("modals.unsavedOpenProjectMessage"),
+      { variant: "danger" }
     );
   }
 

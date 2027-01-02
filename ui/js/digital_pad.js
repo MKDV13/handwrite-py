@@ -1,4 +1,5 @@
 import { formatBackendError, t } from "./i18n.js";
+import { trapModalFocus } from "./modals.js";
 
 const LOGICAL_SIZE = 480;
 const BASELINE_RATIO_BASE = 0.72;
@@ -620,6 +621,7 @@ export function createDigitalCapture({
   let isSavingGuided = false;
   let isSavingModal = false;
   let modalSavedAny = false;
+  let stopModalFocusTrap = null;
 
   let modalState = {
     open: false,
@@ -970,6 +972,11 @@ export function createDigitalCapture({
     };
     modalPad.clear();
     modalEls.backdrop.classList.remove("is-hidden");
+    stopModalFocusTrap = trapModalFocus(modalEls.backdrop, {
+      onEscape: () => {
+        if (!isSavingModal) closeModal();
+      },
+    });
     modalPad.refreshDpr();
     renderModalInfo();
   }
@@ -981,6 +988,8 @@ export function createDigitalCapture({
     modalSavedAny = false;
     modalState.open = false;
     modalEls.backdrop.classList.add("is-hidden");
+    stopModalFocusTrap?.();
+    stopModalFocusTrap = null;
     modalPad.clear();
     if (didSave) {
       onModalClosed?.({ saved: true, profilePath: savedProfile, char: savedChar });
@@ -1124,15 +1133,6 @@ export function createDigitalCapture({
       if (mod && !e.altKey && !e.shiftKey && (e.code === "KeyY" || keyLow === "y")) {
         e.preventDefault();
         modalPad.redo();
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        if (modalPad.hasInk()) {
-          modalPad.clear();
-        } else {
-          closeModal();
-        }
         return;
       }
       if (e.key === "Enter" && !mod && !e.altKey && !isEditableTarget(e.target)) {

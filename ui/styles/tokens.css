@@ -4,28 +4,36 @@
   color-scheme: light;
 
   /* Surfaces */
-  --bg-app: #f7f7f5;
+  --bg-app: #f5f5f7;
   --bg-surface: #ffffff;
-  --bg-subtle: #f1f1ef;
-  --bg-hover: #eaeae7;
+  --bg-subtle: #f2f2f4;
+  --bg-hover: #e9e9ed;
   --bg-elevated: #ffffff;
-  --canvas-bg: #e9e9e6;
-  --glyph-stage-bg: #f9f9f8;
+  --canvas-bg: #e5e5ea;
+  --glyph-stage-bg: #fafafc;
 
   /* Borders */
   --border: #e5e5e3;
   --border-strong: #d4d4d0;
 
   /* Typography */
-  --text-primary: #191918;
-  --text-secondary: #5c5c58;
-  --text-muted: #8c8c86;
+  --text-primary: #1d1d1f;
+  --text-secondary: #52525b;
+  --text-muted: #5c5c63;
 
   /* Accent */
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-soft: rgba(37, 99, 235, 0.1);
+  --accent: #0071e3;
+  --accent-hover: #005bb5;
+  --accent-soft: rgba(0, 113, 227, 0.11);
   --accent-fg: #ffffff;
+  --accent-cta: #0071e3;
+  --accent-cta-hover: #005bb5;
+  --accent-text: #005bb5;
+  --btn-primary-text: #ffffff;
+  --btn-danger-bg: #b42318;
+  --btn-danger-hover-bg: #912018;
+  --btn-danger-text: #ffffff;
+  --focus-outline: #005bb5;
 
   /* Semantic */
   --success: #16a34a;
@@ -34,10 +42,41 @@
   --warning-soft: rgba(217, 119, 6, 0.14);
   --danger: #dc2626;
   --danger-soft: rgba(220, 38, 38, 0.1);
+  --success-text: #166534;
+  --warning-text: #92400e;
+  --danger-text: #b42318;
 
   /* Editor ink & baseline */
   --editor-default-ink: #141414;
   --baseline-guide: #0ea5e9;
+  --editor-ink-blue-display: #1d4ed8;
+  --editor-ink-red-display: #b91c1c;
+
+  /* Application surfaces, overlays, and editor controls */
+  --swatch-outline: rgba(0, 0, 0, 0.22);
+  --highlight-outline: rgba(0, 0, 0, 0.16);
+  --ink-black: #141414;
+  --paper-white: #ffffff;
+  --range-thumb-shadow: rgba(0, 0, 0, 0.2);
+  --glyph-stage-shadow: rgba(15, 23, 42, 0.06);
+  --glyph-guide-line-strong: rgba(71, 85, 105, 0.45);
+  --preview-loading-backdrop: rgba(15, 23, 42, 0.25);
+  --modal-backdrop: rgba(15, 23, 42, 0.45);
+  --drop-overlay-backdrop: rgba(15, 23, 42, 0.28);
+  --overlay-text: #ffffff;
+  --spinner-border: rgba(255, 255, 255, 0.35);
+  --spinner-head: #ffffff;
+  --pad-canvas-bg: #fcfcfd;
+  --region-fill: rgba(0, 113, 227, 0.08);
+  --region-selected-fill: rgba(0, 113, 227, 0.14);
+  --region-overflow-fill: rgba(180, 83, 9, 0.12);
+  --region-draft-fill: rgba(0, 113, 227, 0.12);
+  --region-label-text: #ffffff;
+  --region-handle-shadow: rgba(15, 23, 42, 0.25);
+  --region-rotate-shadow: rgba(15, 23, 42, 0.3);
+  --region-rotate-border: #ffffff;
+  --surface-tint-muted: rgba(128, 128, 128, 0.05);
+  --thumb-badge-warning-bg: #b45309;
 
   /* Fonts */
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -56,25 +95,33 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --bg-app: #141416;
+  --bg-app: #141417;
   --bg-surface: #1b1b1e;
-  --bg-subtle: #232327;
-  --bg-hover: #2c2c31;
+  --bg-subtle: #242429;
+  --bg-hover: #2d2d34;
   --bg-elevated: #222226;
-  --canvas-bg: #101012;
-  --glyph-stage-bg: #26262b;
+  --canvas-bg: #0f0f12;
+  --glyph-stage-bg: #f1f2f6;
 
   --border: #2a2a2f;
   --border-strong: #3b3b42;
 
   --text-primary: #ececef;
   --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
+  --text-muted: #b4b4be;
 
   --accent: #3b82f6;
   --accent-hover: #60a5fa;
   --accent-soft: rgba(59, 130, 246, 0.16);
   --accent-fg: #ffffff;
+  --accent-cta: #2563eb;
+  --accent-cta-hover: #1d4ed8;
+  --accent-text: #8ab4ff;
+  --btn-primary-text: #ffffff;
+  --btn-danger-bg: #c62828;
+  --btn-danger-hover-bg: #a51f1f;
+  --btn-danger-text: #ffffff;
+  --focus-outline: #60a5fa;
 
   --success: #22c55e;
   --success-soft: rgba(34, 197, 94, 0.16);
@@ -82,9 +129,39 @@
   --warning-soft: rgba(245, 158, 11, 0.16);
   --danger: #ef4444;
   --danger-soft: rgba(239, 68, 68, 0.16);
+  --success-text: #86efac;
+  --warning-text: #fcd34d;
+  --danger-text: #fca5a5;
 
   --editor-default-ink: #e4e4e7;
   --baseline-guide: #38bdf8;
+  --editor-ink-blue-display: #8ab4ff;
+  --editor-ink-red-display: #ff8a80;
+
+  --swatch-outline: rgba(255, 255, 255, 0.28);
+  --highlight-outline: rgba(255, 255, 255, 0.24);
+  --ink-black: #141414;
+  --paper-white: #ffffff;
+  --range-thumb-shadow: rgba(0, 0, 0, 0.2);
+  --glyph-stage-shadow: rgba(0, 0, 0, 0.18);
+  --glyph-guide-line-strong: rgba(148, 163, 184, 0.65);
+  --preview-loading-backdrop: rgba(0, 0, 0, 0.35);
+  --modal-backdrop: rgba(0, 0, 0, 0.62);
+  --drop-overlay-backdrop: rgba(0, 0, 0, 0.42);
+  --overlay-text: #ffffff;
+  --spinner-border: rgba(255, 255, 255, 0.35);
+  --spinner-head: #ffffff;
+  --pad-canvas-bg: #fcfcfd;
+  --region-fill: rgba(59, 130, 246, 0.18);
+  --region-selected-fill: rgba(59, 130, 246, 0.24);
+  --region-overflow-fill: rgba(245, 158, 11, 0.2);
+  --region-draft-fill: rgba(59, 130, 246, 0.2);
+  --region-label-text: #ffffff;
+  --region-handle-shadow: rgba(0, 0, 0, 0.4);
+  --region-rotate-shadow: rgba(0, 0, 0, 0.45);
+  --region-rotate-border: #ffffff;
+  --surface-tint-muted: rgba(255, 255, 255, 0.08);
+  --thumb-badge-warning-bg: #92400e;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
   --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.35);
@@ -95,25 +172,33 @@
   :root[data-theme="system"] {
     color-scheme: dark;
 
-    --bg-app: #141416;
+    --bg-app: #141417;
     --bg-surface: #1b1b1e;
-    --bg-subtle: #232327;
-    --bg-hover: #2c2c31;
+    --bg-subtle: #242429;
+    --bg-hover: #2d2d34;
     --bg-elevated: #222226;
-    --canvas-bg: #101012;
-    --glyph-stage-bg: #26262b;
+    --canvas-bg: #0f0f12;
+    --glyph-stage-bg: #f1f2f6;
 
     --border: #2a2a2f;
     --border-strong: #3b3b42;
 
     --text-primary: #ececef;
     --text-secondary: #a1a1aa;
-    --text-muted: #71717a;
+    --text-muted: #b4b4be;
 
     --accent: #3b82f6;
     --accent-hover: #60a5fa;
     --accent-soft: rgba(59, 130, 246, 0.16);
     --accent-fg: #ffffff;
+    --accent-cta: #2563eb;
+    --accent-cta-hover: #1d4ed8;
+    --accent-text: #8ab4ff;
+    --btn-primary-text: #ffffff;
+    --btn-danger-bg: #c62828;
+    --btn-danger-hover-bg: #a51f1f;
+    --btn-danger-text: #ffffff;
+    --focus-outline: #60a5fa;
 
     --success: #22c55e;
     --success-soft: rgba(34, 197, 94, 0.16);
@@ -121,9 +206,39 @@
     --warning-soft: rgba(245, 158, 11, 0.16);
     --danger: #ef4444;
     --danger-soft: rgba(239, 68, 68, 0.16);
+    --success-text: #86efac;
+    --warning-text: #fcd34d;
+    --danger-text: #fca5a5;
 
     --editor-default-ink: #e4e4e7;
     --baseline-guide: #38bdf8;
+    --editor-ink-blue-display: #8ab4ff;
+    --editor-ink-red-display: #ff8a80;
+
+    --swatch-outline: rgba(255, 255, 255, 0.28);
+    --highlight-outline: rgba(255, 255, 255, 0.24);
+    --ink-black: #141414;
+    --paper-white: #ffffff;
+    --range-thumb-shadow: rgba(0, 0, 0, 0.2);
+    --glyph-stage-shadow: rgba(0, 0, 0, 0.18);
+    --glyph-guide-line-strong: rgba(148, 163, 184, 0.65);
+    --preview-loading-backdrop: rgba(0, 0, 0, 0.35);
+    --modal-backdrop: rgba(0, 0, 0, 0.62);
+    --drop-overlay-backdrop: rgba(0, 0, 0, 0.42);
+    --overlay-text: #ffffff;
+    --spinner-border: rgba(255, 255, 255, 0.35);
+    --spinner-head: #ffffff;
+    --pad-canvas-bg: #fcfcfd;
+    --region-fill: rgba(59, 130, 246, 0.18);
+    --region-selected-fill: rgba(59, 130, 246, 0.24);
+    --region-overflow-fill: rgba(245, 158, 11, 0.2);
+    --region-draft-fill: rgba(59, 130, 246, 0.2);
+    --region-label-text: #ffffff;
+    --region-handle-shadow: rgba(0, 0, 0, 0.4);
+    --region-rotate-shadow: rgba(0, 0, 0, 0.45);
+    --region-rotate-border: #ffffff;
+    --surface-tint-muted: rgba(255, 255, 255, 0.08);
+    --thumb-badge-warning-bg: #92400e;
 
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
     --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.35);

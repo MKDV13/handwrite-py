@@ -1,4 +1,5 @@
 import { formatBackendError, t } from "./i18n.js";
+import { trapModalFocus } from "./modals.js";
 
 const SPECIAL_GLYPH_LABELS = {
   "\uE001": "2L (",
@@ -162,6 +163,8 @@ export function createInspector({
   let searchQuery = "";
   let glyphsRequestId = 0;
   let onNewProfileCreatedCallback = null;
+  let stopNewProfileFocusTrap = null;
+  let isCreatingNewProfile = false;
 
   function setLoadingState(loading) {
     const busy = Boolean(loading);
@@ -547,7 +550,8 @@ export function createInspector({
   async function handleDeleteVariation(glyph, index, rowButtons = []) {
     const confirmed = await confirmAction(
       t("profiles.deleteTitle"),
-      t("profiles.deleteConfirm", { label: glyph.label || glyph.char })
+      t("profiles.deleteConfirm", { label: glyph.label || glyph.char }),
+      { variant: "danger" }
     );
     if (!confirmed) return;
 
@@ -593,27 +597,30 @@ export function createInspector({
     }
   }
 
-  function onNewProfileEscape(e) {
-    if (e.key === "Escape") {
-      closeNewProfileModal();
-    }
-  }
-
   function openNewProfileModal(onCreated = null) {
     onNewProfileCreatedCallback = typeof onCreated === "function" ? onCreated : null;
     elements.newProfileNameInput.value = "";
     elements.modalNewProfile.classList.remove("is-hidden");
-    window.addEventListener("keydown", onNewProfileEscape);
+    stopNewProfileFocusTrap = trapModalFocus(elements.modalNewProfile, {
+      onEscape: onNewProfileEscape,
+    });
     elements.newProfileNameInput.focus();
   }
 
+  function onNewProfileEscape() {
+    if (!isCreatingNewProfile) closeNewProfileModal();
+  }
+
   function closeNewProfileModal() {
+    if (isCreatingNewProfile) return;
     onNewProfileCreatedCallback = null;
     elements.modalNewProfile.classList.add("is-hidden");
-    window.removeEventListener("keydown", onNewProfileEscape);
+    stopNewProfileFocusTrap?.();
+    stopNewProfileFocusTrap = null;
   }
 
   async function submitNewProfile() {
+    if (isCreatingNewProfile) return;
     const name = elements.newProfileNameInput.value.trim();
     if (!name) {
       showToast(t("profiles.emptyNameError"), "warning");
@@ -621,13 +628,16 @@ export function createInspector({
     }
     const cloneFrom = elements.cloneSelect.value || null;
     const callback = onNewProfileCreatedCallback;
+    isCreatingNewProfile = true;
     elements.confirmNewProfileBtn.disabled = true;
+    elements.cancelNewProfileBtn.disabled = true;
     try {
       const res = await api().create_profile(name, cloneFrom);
       if (!res?.ok) {
         showToast(formatBackendError(res, "common.error"), "error");
         return;
       }
+      isCreatingNewProfile = false;
       closeNewProfileModal();
       showToast(t("profiles.createdToast", { name: res.profile.nome }), "success");
       await onProfilesChanged?.(res.profile.caminho);
@@ -636,7 +646,9 @@ export function createInspector({
     } catch (err) {
       showToast(err?.message || t("common.error"), "error");
     } finally {
+      isCreatingNewProfile = false;
       elements.confirmNewProfileBtn.disabled = false;
+      elements.cancelNewProfileBtn.disabled = false;
     }
   }
 
@@ -679,7 +691,7 @@ export function createInspector({
       e.preventDefault();
       submitNewProfile();
     } else if (e.key === "Escape") {
-      closeNewProfileModal();
+      onNewProfileEscape();
     }
   });
 

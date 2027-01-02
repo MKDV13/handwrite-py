@@ -2,6 +2,12 @@ import { t } from "./i18n.js";
 
 const DEFAULT_COLOR = "#141414";
 const MAX_HISTORY = 120;
+const DARK_DISPLAY_INKS = new Map([
+  ["#1D4ED8", "blue"],
+  ["#1A3A8A", "blue"],
+  ["#B91C1C", "red"],
+  ["#991B1B", "red"],
+]);
 
 export function normalizeHex(raw) {
   const s = String(raw || "").trim();
@@ -744,6 +750,8 @@ export function createEditor({
       fullText += text;
       const span = document.createElement("span");
       span.dataset.color = color;
+      const displayInk = DARK_DISPLAY_INKS.get(color);
+      if (displayInk) span.dataset.displayInk = displayInk;
       if (color === DEFAULT_COLOR) {
         span.dataset.defaultInk = "true";
       }

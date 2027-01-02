@@ -1,4 +1,5 @@
 import { formatBackendError, t, translateRegionPreset } from "./i18n.js";
+import { trapModalFocus } from "./modals.js";
 
 const MIN_DRAW_W = 0.015;
 const MIN_DRAW_H = 0.015;
@@ -332,6 +333,8 @@ export function createPdfRegionsEditor({
   let renderSeq = 0;
   let lastSelection = { start: 0, end: 0 };
   let isAutofillBusy = false;
+  let stopAutofillFocusTrap = null;
+  let stopReplicateFocusTrap = null;
   let autofillBusyAction = null;
   let isMutatingDoc = false;
   let isDetectingAcroform = false;
@@ -1790,6 +1793,7 @@ export function createPdfRegionsEditor({
         {
           confirmLabel: t("regions.replaceDocBtn"),
           cancelLabel: t("common.cancel"),
+          variant: "danger",
         }
       );
       return ok ? "replace" : "cancel";
@@ -2057,7 +2061,8 @@ export function createPdfRegionsEditor({
     if (pageRegs.length > 0 && typeof confirmAction === "function") {
       const confirmed = await confirmAction(
         t("regions.deletePageConfirmTitle"),
-        t("regions.deletePageConfirm", { page: currentPage + 1 })
+        t("regions.deletePageConfirm", { page: currentPage + 1 }),
+        { variant: "danger" }
       );
       if (!confirmed) return false;
     }
@@ -3192,6 +3197,13 @@ export function createPdfRegionsEditor({
     if (!pid) return;
     const idx = customPresets.findIndex((p) => p.id === pid);
     if (idx < 0) return;
+    const preset = customPresets[idx];
+    const confirmed = await confirmAction(
+      t("comics.deletePresetTitle"),
+      t("comics.deletePresetConfirm", { name: preset.name }),
+      { variant: "danger" }
+    );
+    if (!confirmed) return;
     const [removed] = customPresets.splice(idx, 1);
     const a = api();
     if (a && typeof a.delete_global_preset === "function" && removed?.name) {
@@ -3254,6 +3266,9 @@ export function createPdfRegionsEditor({
     showJsonModalError("");
     if (autofillApplyFitChkEl) autofillApplyFitChkEl.checked = true;
     autofillModalEl.classList.remove("is-hidden");
+    stopAutofillFocusTrap = trapModalFocus(autofillModalEl, {
+      onEscape: () => closeJsonModal(),
+    });
     syncAutofillUi();
     setTimeout(() => autofillJsonTextareaEl?.focus(), 0);
   }
@@ -3262,6 +3277,8 @@ export function createPdfRegionsEditor({
     if (!autofillModalEl) return;
     if (isAutofillBusy && !force) return;
     autofillModalEl.classList.add("is-hidden");
+    stopAutofillFocusTrap?.();
+    stopAutofillFocusTrap = null;
     showJsonModalError("");
   }
 
@@ -3339,7 +3356,11 @@ export function createPdfRegionsEditor({
               page: currentPage + 1,
             })
           : t("autofill.replaceConfirmAll", { count: affectedCount });
-      const confirmed = await confirmAction(t("autofill.replaceConfirmTitle"), msg);
+      const confirmed = await confirmAction(
+        t("autofill.replaceConfirmTitle"),
+        msg,
+        { variant: "danger" }
+      );
       if (!confirmed) return;
     }
 
@@ -3834,11 +3855,16 @@ export function createPdfRegionsEditor({
     showReplicateError("");
     syncReplicateModalControls();
     replicateModalEl.classList.remove("is-hidden");
+    stopReplicateFocusTrap = trapModalFocus(replicateModalEl, {
+      onEscape: () => closeReplicateModal(),
+    });
   }
 
   function closeReplicateModal() {
     if (!replicateModalEl) return;
     replicateModalEl.classList.add("is-hidden");
+    stopReplicateFocusTrap?.();
+    stopReplicateFocusTrap = null;
     showReplicateError("");
   }
 
@@ -3963,20 +3989,6 @@ export function createPdfRegionsEditor({
   });
   replicateModalEl?.addEventListener("click", (e) => {
     if (e.target === replicateModalEl) closeReplicateModal();
-  });
-
-  window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      if (replicateModalEl && !replicateModalEl.classList.contains("is-hidden")) {
-        e.preventDefault();
-        closeReplicateModal();
-        return;
-      }
-      if (autofillModalEl && !autofillModalEl.classList.contains("is-hidden")) {
-        e.preventDefault();
-        closeJsonModal();
-      }
-    }
   });
 
   autoFitBtn?.addEventListener("click", async () => {

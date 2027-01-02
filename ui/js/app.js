@@ -10,7 +10,7 @@ import {
   translatePaperPreset,
 } from "./i18n.js";
 import { createInspector } from "./inspector.js";
-import { createModals } from "./modals.js";
+import { createModals, trapModalFocus } from "./modals.js";
 import { createPdfRegionsEditor } from "./pdf_regions.js";
 import { createPreview } from "./preview.js";
 import { createProjectIo } from "./project_io.js";
@@ -238,6 +238,8 @@ function getApi() {
 
 const modalController = createModals();
 const { showToast, confirmAction, chooseAction, promptInput } = modalController;
+const confirmDangerAction = (title, message, options = null) =>
+  confirmAction(title, message, { ...options, variant: "danger" });
 // The modal module owns activeConfirmResolve and its listener cleanup.
 
 function isShortcutsModalOpen() {
@@ -657,6 +659,7 @@ async function initApp() {
   let progressShowTimer = null;
   let progressPollInFlight = false;
   let progressActiveKind = "";
+  let stopProgressFocusTrap = null;
 
   function getProgressTitleForKind(kind) {
     const key = `progress.title.${kind}`;
@@ -713,12 +716,23 @@ async function initApp() {
     }
     operationProgressModalEl.hidden = false;
     operationProgressModalEl.classList.remove("is-hidden");
+    stopProgressFocusTrap = trapModalFocus(operationProgressModalEl, {
+      onEscape: () => {
+        if (progressActive && !progressCancelling && !btnCancelOperation?.disabled) {
+          btnCancelOperation?.click();
+        } else if (!progressActive) {
+          hideProgressModal();
+        }
+      },
+    });
   }
 
   function hideProgressModal() {
     if (!operationProgressModalEl) return;
     operationProgressModalEl.hidden = true;
     operationProgressModalEl.classList.add("is-hidden");
+    stopProgressFocusTrap?.();
+    stopProgressFocusTrap = null;
     if (btnCancelOperation) {
       btnCancelOperation.disabled = false;
       btnCancelOperation.textContent = t("progress.cancelBtn");
@@ -1328,7 +1342,7 @@ async function initApp() {
     api,
     t,
     showToast,
-    confirmAction,
+    confirmAction: confirmDangerAction,
     onOpenSettings: () => switchView("settings"),
   });
 
@@ -1343,17 +1357,10 @@ async function initApp() {
   let sidebarResizeTimer = null;
   let shortcutsReturnFocusEl = null;
   let templatesReturnFocusEl = null;
+  let stopShortcutsFocusTrap = null;
+  let stopTemplatesFocusTrap = null;
   let templatesRequestId = 0;
   const accordionStates = readAccordionStates();
-
-  function getShortcutsFocusableElements() {
-    if (!shortcutsModalEl) return [];
-    return Array.from(
-      shortcutsModalEl.querySelectorAll(
-        'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
-      )
-    ).filter((el) => !el.hidden && el.offsetParent !== null);
-  }
 
   function openShortcutsModal(triggerEl = null) {
     if (!shortcutsModalEl || isShortcutsModalOpen()) return;
@@ -1372,6 +1379,9 @@ async function initApp() {
       candidate && typeof candidate.focus === "function" ? candidate : null;
     shortcutsModalEl.hidden = false;
     shortcutsModalEl.classList.remove("is-hidden");
+    stopShortcutsFocusTrap = trapModalFocus(shortcutsModalEl, {
+      onEscape: () => closeShortcutsModal({ restoreFocus: true }),
+    });
     btnShortcutsHelp?.setAttribute("aria-expanded", "true");
     btnShortcutsHelp?.classList.add("is-active");
     if (btnCloseShortcutsModal) {
@@ -1383,6 +1393,8 @@ async function initApp() {
     if (!shortcutsModalEl || !isShortcutsModalOpen()) return;
     shortcutsModalEl.hidden = true;
     shortcutsModalEl.classList.add("is-hidden");
+    stopShortcutsFocusTrap?.({ restoreFocus });
+    stopShortcutsFocusTrap = null;
     btnShortcutsHelp?.setAttribute("aria-expanded", "false");
     btnShortcutsHelp?.classList.remove("is-active");
     const target = shortcutsReturnFocusEl || btnShortcutsHelp;
@@ -1390,15 +1402,6 @@ async function initApp() {
     if (restoreFocus && target && typeof target.focus === "function") {
       target.focus();
     }
-  }
-
-  function getTemplatesFocusableElements() {
-    if (!templatesModalEl) return [];
-    return Array.from(
-      templatesModalEl.querySelectorAll(
-        'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
-      )
-    ).filter((el) => !el.hidden && el.offsetParent !== null);
   }
 
   function setTemplatesStatusMessage(message) {
@@ -1516,6 +1519,9 @@ async function initApp() {
       candidate && typeof candidate.focus === "function" ? candidate : null;
     templatesModalEl.hidden = false;
     templatesModalEl.classList.remove("is-hidden");
+    stopTemplatesFocusTrap = trapModalFocus(templatesModalEl, {
+      onEscape: () => closeTemplatesModal({ restoreFocus: true }),
+    });
     btnOpenTemplates?.setAttribute("aria-expanded", "true");
     btnOpenTemplates?.classList.add("is-active");
     if (btnCloseTemplatesModal) {
@@ -1528,6 +1534,8 @@ async function initApp() {
     if (!templatesModalEl || !isTemplatesModalOpen()) return;
     templatesModalEl.hidden = true;
     templatesModalEl.classList.add("is-hidden");
+    stopTemplatesFocusTrap?.({ restoreFocus });
+    stopTemplatesFocusTrap = null;
     btnOpenTemplates?.setAttribute("aria-expanded", "false");
     btnOpenTemplates?.classList.remove("is-active");
     const target = templatesReturnFocusEl || btnOpenTemplates;
@@ -1800,7 +1808,8 @@ async function initApp() {
     preview,
     showToast,
     confirmAction,
-    chooseAction,
+    chooseAction: (title, message, options) =>
+      chooseAction(title, message, { ...options, variant: "danger" }),
     promptInput,
     onChange: () => markDirty(),
     onPageMetrics: (metrics) => {
@@ -2430,6 +2439,7 @@ async function initApp() {
         {
           confirmLabel: t("importDoc.replaceConfirm"),
           cancelLabel: t("common.cancel"),
+          variant: "danger",
         }
       );
       if (!confirmed) {
@@ -3284,7 +3294,8 @@ async function initApp() {
     dndZonePaperTitle,
     dndZonePaperDesc,
     writeEditorPanel,
-    chooseAction,
+    chooseAction: (title, message, options) =>
+      chooseAction(title, message, { ...options, variant: "danger" }),
     DND_MAX_FILES,
     DND_MAX_BATCH_BYTES,
     DND_MAX_FILE_BYTES,
@@ -3380,6 +3391,11 @@ async function initApp() {
 
   btnClearRecentProjects?.addEventListener("click", async () => {
     if (typeof api.clear_recent_projects !== "function") return;
+    const confirmed = await confirmDangerAction(
+      t("recent.clearBtn"),
+      t("recent.clearConfirm")
+    );
+    if (!confirmed) return;
     try {
       const res = await api.clear_recent_projects();
       if (!res?.ok) {
@@ -3461,52 +3477,14 @@ async function initApp() {
     (e) => {
       if (e.isComposing) return;
       if (isTemplatesModalOpen()) {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          closeTemplatesModal({ restoreFocus: true });
-          return;
-        }
-        if (e.key === "Tab") {
-          const focusables = getTemplatesFocusableElements();
-          if (focusables.length === 0) return;
-          const first = focusables[0];
-          const last = focusables[focusables.length - 1];
-          if (e.shiftKey && document.activeElement === first) {
-            e.preventDefault();
-            last.focus();
-          } else if (!e.shiftKey && document.activeElement === last) {
-            e.preventDefault();
-            first.focus();
-          }
-        }
         return;
       }
       if (isShortcutsModalOpen()) {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          closeShortcutsModal({ restoreFocus: true });
-          return;
-        }
         if (isCtrlSlashShortcut(e) || isSecondaryShortcutsKey(e)) {
           e.preventDefault();
           e.stopImmediatePropagation();
           closeShortcutsModal({ restoreFocus: true });
           return;
-        }
-        if (e.key === "Tab") {
-          const focusables = getShortcutsFocusableElements();
-          if (focusables.length === 0) return;
-          const first = focusables[0];
-          const last = focusables[focusables.length - 1];
-          if (e.shiftKey && document.activeElement === first) {
-            e.preventDefault();
-            last.focus();
-          } else if (!e.shiftKey && document.activeElement === last) {
-            e.preventDefault();
-            first.focus();
-          }
         }
         return;
       }
@@ -3831,6 +3809,11 @@ async function initApp() {
   btnDeleteContinuousPreset?.addEventListener("click", async () => {
     const selectedName = selectContinuousPreset?.value;
     if (!selectedName || typeof api.delete_global_preset !== "function") return;
+    const confirmed = await confirmDangerAction(
+      t("presets.deleteTitle"),
+      t("presets.deleteConfirm", { name: selectedName })
+    );
+    if (!confirmed) return;
     try {
       const res = await api.delete_global_preset("continuous", selectedName);
       if (!res?.ok) {

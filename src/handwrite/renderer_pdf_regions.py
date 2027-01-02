@@ -34,10 +34,16 @@ from handwrite.comics import (
     desenhar_fundo_balao_rgba,
     rotacionar_regiao_rgba,
 )
+from handwrite.instruments import (
+    aplicar_instrumento_tinta,
+    normalizar_pen_instrument,
+)
 from handwrite.scanner import (
     OpticaPaginaBase,
     _encontrar_bbox_alfa,
+    _finalizar_pagina_foto_mesa,
     analisar_optica_pagina_base,
+    resolver_finish_mode,
 )
 
 
@@ -700,6 +706,7 @@ def _renderizar_regiao_lossless_em_pagina(
     cell_height_px: float,
     cancel_event: threading.Event | None = None,
     page_optica: OpticaPaginaBase | None = None,
+    pen_instrument: str = "ballpoint",
 ) -> tuple[dict[str, Any], list[str], bool]:
     """Renderiza uma regiao vetorialmente sobre o canvas PDF lossless."""
     reg_rect_pt = (
@@ -870,6 +877,25 @@ def _renderizar_regiao_lossless_em_pagina(
         region_rgba = _aplicar_valign_regiao(
             region_rgba, reg_valign, is_overflow, box_w_300, box_h_300
         )
+        reg_pen_inst = normalizar_pen_instrument(
+            reg.get("pen_instrument") or pen_instrument
+        )
+        if reg_pen_inst != "ballpoint":
+            inst_seed = (
+                _derivar_subseed(
+                    seed, "pen_instrument", reg_pen_inst, p_idx, r_idx, reg["id"]
+                )
+                if seed is not None
+                else None
+            )
+            inst_arr = aplicar_instrumento_tinta(
+                np.asarray(region_rgba, dtype=np.uint8),
+                reg_pen_inst,
+                random.Random(inst_seed),
+                dpi=DOCUMENT_EXPORT_DPI,
+            )
+            region_rgba.close()
+            region_rgba = Image.fromarray(inst_arr, mode="RGBA")
         if modo_escaneado:
             ink_seed = (
                 _derivar_subseed(seed, "scan_ink", p_idx, r_idx, reg["id"])
@@ -1002,6 +1028,8 @@ def renderizar_lista_pdf_regioes(
     scan_effect_scope: str = "ink_only",
     page_adjustments: dict[str, dict[str, Any]] | None = None,
     cancel_event: threading.Event | None = None,
+    pen_instrument: str = "ballpoint",
+    finish_mode: str | None = None,
 ) -> dict[str, Any]:
     """Renderiza regioes manuscritas sobre todas (ou uma) pagina de um PDF ou imagem."""
     escala = _validate_finite_float(escala, "escala", positive=True)
@@ -1010,8 +1038,24 @@ def renderizar_lista_pdf_regioes(
         seed = _validate_strict_int(seed, "seed")
     parse_hex_color(cor_hex)
     micro_norm = _normalizar_micro_variacao(micro_variacao)
+    global_pen_inst = normalizar_pen_instrument(pen_instrument)
+    raw_reg_instruments = [
+        entry.get("pen_instrument") if isinstance(entry, dict) else None
+        for entry in (regioes or [])
+    ]
     regioes_norm = normalizar_regioes(regioes)
+    for idx_r, reg_n in enumerate(regioes_norm):
+        raw_inst = (
+            raw_reg_instruments[idx_r] if idx_r < len(raw_reg_instruments) else None
+        )
+        if raw_inst is not None and str(raw_inst).strip():
+            reg_n["pen_instrument"] = normalizar_pen_instrument(raw_inst)
+        else:
+            reg_n["pen_instrument"] = global_pen_inst
     adj_map = normalizar_mapa_ajustes_paginas(page_adjustments)
+    finish_eff = resolver_finish_mode(finish_mode, modo_escaneado)
+    is_desk_photo = finish_eff == "desk_photo"
+    modo_scan_eff = finish_eff == "flat_scanner"
 
     fit_mode_eff = str(page_fit_mode or "contain").strip().lower()
     if fit_mode_eff not in PAGE_FIT_MODES:
@@ -1054,7 +1098,8 @@ def renderizar_lista_pdf_regioes(
     use_lossless_pdf = (
         saida_pdf is not None
         and quality_eff == "lossless"
-        and not (modo_escaneado and scan_scope_eff == "full_page")
+        and not is_desk_photo
+        and not (modo_scan_eff and scan_scope_eff == "full_page")
     )
 
     if saida_pdf is not None:
@@ -1235,7 +1280,7 @@ def renderizar_lista_pdf_regioes(
                                 ritmo_humano=ritmo_humano,
                                 micro_norm=micro_norm,
                                 usar_latex=usar_latex,
-                                modo_escaneado=modo_escaneado,
+                                modo_escaneado=modo_scan_eff,
                                 centralizar_equacoes=centralizar_equacoes,
                                 seed=seed,
                                 figuras=figuras,
@@ -1244,6 +1289,7 @@ def renderizar_lista_pdf_regioes(
                                 cell_height_px=cell_height_px,
                                 cancel_event=cancel_event,
                                 page_optica=page_optica_a,
+                                pen_instrument=global_pen_inst,
                             )
                             if r_meta.get("cancelled") or (
                                 cancel_event is not None and cancel_event.is_set()
@@ -1295,10 +1341,10 @@ def renderizar_lista_pdf_regioes(
                         reg["text"].strip() for _, reg in page_regions
                     )
                     apply_scan_full = (
-                        modo_escaneado and scan_scope_eff == "full_page"
+                        modo_scan_eff and scan_scope_eff == "full_page"
                     )
                     apply_scan_ink = (
-                        modo_escaneado
+                        modo_scan_eff
                         and scan_scope_eff == "ink_only"
                         and has_active_regions
                     )
@@ -1519,6 +1565,33 @@ def renderizar_lista_pdf_regioes(
                             work_rgba = resized_rgba
                             owns_work = resized_rgba is not region_rgba
                             try:
+                                reg_pen_inst = normalizar_pen_instrument(
+                                    reg.get("pen_instrument") or global_pen_inst
+                                )
+                                if reg_pen_inst != "ballpoint":
+                                    inst_seed = (
+                                        _derivar_subseed(
+                                            seed,
+                                            "pen_instrument",
+                                            reg_pen_inst,
+                                            p_idx,
+                                            r_idx,
+                                            reg["id"],
+                                        )
+                                        if seed is not None
+                                        else None
+                                    )
+                                    inst_arr = aplicar_instrumento_tinta(
+                                        np.asarray(work_rgba, dtype=np.uint8),
+                                        reg_pen_inst,
+                                        random.Random(inst_seed),
+                                        dpi=dpi,
+                                    )
+                                    inst_img = Image.fromarray(inst_arr, mode="RGBA")
+                                    if owns_work:
+                                        work_rgba.close()
+                                    work_rgba = inst_img
+                                    owns_work = True
                                 if _optica_requer_casamento(
                                     page_optica_b
                                 ) and _regiao_elegivel_casamento_optico(reg, cor_hex):
@@ -1720,14 +1793,34 @@ def renderizar_lista_pdf_regioes(
                     else:
                         final_page_img = page_rgb
 
+                    if is_desk_photo:
+                        desk_seed = (
+                            _derivar_subseed(seed, "desk_photo", p_idx)
+                            if seed is not None
+                            else None
+                        )
+                        desk_img = _finalizar_pagina_foto_mesa(
+                            final_page_img,
+                            random.Random(desk_seed),
+                            dpi=dpi,
+                            page_index=p_idx,
+                        )
+                        if final_page_img is not page_rgb:
+                            final_page_img.close()
+                        else:
+                            page_rgb.close()
+                        final_page_img = desk_img
+
                     if collect_meta_now:
                         page_sizes_pt.append(pg_size)
 
                     if out_pdf_writer is not None and not use_lossless_pdf:
                         if quality_eff == "web":
                             encoding, jpeg_quality = "dct", 88
-                        elif quality_eff == "standard_300" or (
-                            modo_escaneado and scan_scope_eff == "full_page"
+                        elif (
+                            quality_eff == "standard_300"
+                            or is_desk_photo
+                            or (modo_scan_eff and scan_scope_eff == "full_page")
                         ):
                             encoding, jpeg_quality = "dct", 92
                         else:

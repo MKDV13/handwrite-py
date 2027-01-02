@@ -112,11 +112,28 @@ from handwrite.profiles import (
     is_unc_path,
 )
 from handwrite.projects import normalizar_regioes  # noqa: F401
+from handwrite.instruments import (
+    VALID_PEN_INSTRUMENTS,  # noqa: F401
+    aplicar_instrumento_tinta,
+    normalizar_pen_instrument,
+)
+from handwrite.paper_styles import (
+    VALID_FOLD_MODES,  # noqa: F401
+    VALID_PAPER_STYLES,  # noqa: F401
+    aplicar_dobras_papel,
+    gerar_papel_procedural,  # noqa: F401
+    normalizar_fold_mode,
+    normalizar_paper_style,
+)
 from handwrite.scanner import (
     OpticaPaginaBase,  # noqa: F401
+    VALID_FINISH_MODES,  # noqa: F401
+    _compor_tinta_rgba_em_papel_rgb,
     _finalizar_pagina_escaneada,
+    _finalizar_pagina_foto_mesa,
     _finalizar_tinta_escaneada,  # noqa: F401
     analisar_optica_pagina_base,  # noqa: F401
+    resolver_finish_mode,
 )
 from handwrite.renderer_items import (
     RenderItemContext,
@@ -141,6 +158,7 @@ from handwrite.renderer_compose import (
     _compor_glifo_em_buffer,
     _compor_linha_normal,
     _compor_multiply_em_buffer,
+    _construir_papel_rgba,
     _nova_pagina,
     compose_render_lines,  # noqa: F401
 )
@@ -1039,6 +1057,10 @@ def iter_renderizar_paginas(
     render_dpi: int = DOCUMENT_EXPORT_DPI,
     target_page_index: int | None = None,
     cancel_event: threading.Event | None = None,
+    pen_instrument: str = "ballpoint",
+    paper_style: str | None = None,
+    fold_mode: str = "none",
+    finish_mode: str | None = None,
 ) -> Iterator[Image.Image]:
     """Gera uma pagina PIL por vez em streaming (RAM constante no modo continuo)."""
     _validar_params_render(
@@ -1081,6 +1103,10 @@ def iter_renderizar_paginas(
         render_dpi=render_dpi,
         target_page_index=target_page_index,
         cancel_event=cancel_event,
+        pen_instrument=pen_instrument,
+        paper_style=paper_style,
+        fold_mode=fold_mode,
+        finish_mode=finish_mode,
     )
 
 
@@ -1114,6 +1140,10 @@ def renderizar_paginas(
     render_dpi: int = DOCUMENT_EXPORT_DPI,
     target_page_index: int | None = None,
     cancel_event: threading.Event | None = None,
+    pen_instrument: str = "ballpoint",
+    paper_style: str | None = None,
+    fold_mode: str = "none",
+    finish_mode: str | None = None,
 ) -> tuple[list[Image.Image], list[str]]:
     """Renderiza texto em memoria para uma lista de paginas PIL RGBA."""
     return _renderizar_paginas_core(
@@ -1145,6 +1175,10 @@ def renderizar_paginas(
         render_dpi=render_dpi,
         target_page_index=target_page_index,
         cancel_event=cancel_event,
+        pen_instrument=pen_instrument,
+        paper_style=paper_style,
+        fold_mode=fold_mode,
+        finish_mode=finish_mode,
     )
 
 
@@ -1201,6 +1235,10 @@ def _iter_renderizar_paginas_core(
     render_dpi: int = DOCUMENT_EXPORT_DPI,
     target_page_index: int | None = None,
     cancel_event: threading.Event | None = None,
+    pen_instrument: str = "ballpoint",
+    paper_style: str | None = None,
+    fold_mode: str = "none",
+    finish_mode: str | None = None,
 ) -> Iterator[Image.Image]:
     """Nucleo em streaming compartilhado entre modo continuo e caixas de regiao."""
     escala, espacamento, pauta_mm, seed, max_paginas, micro_variacao_norm, default_rgb = (
@@ -1231,7 +1269,7 @@ def _iter_renderizar_paginas_core(
         meta, cache = _carregar_glifos(Path(glifos_dir))
         owns_cache = True
 
-    recursos: dict[str, Any] = {"paginas": [], "fundo": None}
+    recursos: dict[str, Any] = {"paginas": [], "underlays": [], "fundo": None}
     try:
         yield from _iter_renderizar_paginas_core_impl(
             texto=texto,
@@ -1274,12 +1312,22 @@ def _iter_renderizar_paginas_core(
             render_dpi=int(render_dpi),
             target_page_index=target_page_index,
             cancel_event=cancel_event,
+            pen_instrument=pen_instrument,
+            paper_style=paper_style,
+            fold_mode=fold_mode,
+            finish_mode=finish_mode,
         )
     finally:
         for pg in recursos["paginas"]:
             with contextlib.suppress(Exception):
                 pg.close()
         recursos["paginas"].clear()
+        for ul in recursos.get("underlays", ()):
+            if ul is not None:
+                with contextlib.suppress(Exception):
+                    ul.close()
+        if "underlays" in recursos:
+            recursos["underlays"].clear()
         fundo_res = recursos.get("fundo")
         if fundo_res is not None:
             with contextlib.suppress(Exception):
@@ -1330,6 +1378,10 @@ def _renderizar_paginas_core(
     render_dpi: int = DOCUMENT_EXPORT_DPI,
     target_page_index: int | None = None,
     cancel_event: threading.Event | None = None,
+    pen_instrument: str = "ballpoint",
+    paper_style: str | None = None,
+    fold_mode: str = "none",
+    finish_mode: str | None = None,
 ) -> tuple[list[Image.Image], list[str]]:
     """Nucleo de renderizacao compartilhado entre modo continuo e caixas de regiao."""
     ausentes_out: list[str] = []
@@ -1374,6 +1426,10 @@ def _renderizar_paginas_core(
         render_dpi=render_dpi,
         target_page_index=target_page_index,
         cancel_event=cancel_event,
+        pen_instrument=pen_instrument,
+        paper_style=paper_style,
+        fold_mode=fold_mode,
+        finish_mode=finish_mode,
     )
     try:
         for pg in page_iter:
@@ -1670,10 +1726,30 @@ def _iter_renderizar_paginas_core_impl(
     render_dpi: int = DOCUMENT_EXPORT_DPI,
     target_page_index: int | None = None,
     cancel_event: threading.Event | None = None,
+    pen_instrument: str = "ballpoint",
+    paper_style: str | None = None,
+    fold_mode: str = "none",
+    finish_mode: str | None = None,
 ) -> Iterator[Image.Image]:
 
     box_mode = _box_size is not None
-    blend_transparent = bool(modo_escaneado or _transparent_canvas)
+    finish_eff = resolver_finish_mode(finish_mode, modo_escaneado)
+    pen_eff = normalizar_pen_instrument(pen_instrument)
+    fold_eff = normalizar_fold_mode(fold_mode)
+    paper_style_eff = (
+        normalizar_paper_style(paper_style, pauta=pauta)
+        if (paper_style is not None and str(paper_style).strip())
+        else None
+    )
+    pauta_eff = (
+        (paper_style_eff == "ruled")
+        if paper_style_eff in ("ruled", "blank")
+        else pauta
+    )
+    separate_ink_layer = (not box_mode) and (pen_eff != "ballpoint")
+    blend_transparent = bool(
+        finish_eff != "clean" or separate_ink_layer or _transparent_canvas
+    )
     effective_dpi = DOCUMENT_EXPORT_DPI if box_mode else int(render_dpi)
     dpi_ratio = (
         1.0
@@ -2064,6 +2140,9 @@ def _iter_renderizar_paginas_core_impl(
             return
         _compor_glifo(pagina, glifo_op, dest_x, dest_y)
 
+    if fundo_base_img is not None:
+        paper_style_eff = None
+
     def _compor_multiply_dispatch(
         pagina: Any,
         patch_rgb_u8: np.ndarray,
@@ -2073,6 +2152,26 @@ def _iter_renderizar_paginas_core_impl(
         *,
         modo_escaneado: bool = False,
     ) -> None:
+        if (
+            separate_ink_layer
+            and underlay_pages is not None
+            and isinstance(pagina, _PageBuffer)
+        ):
+            if not underlay_pages:
+                underlay_pages.append(None)
+            cur_ul = underlay_pages[-1]
+            if cur_ul is None:
+                cur_ul = _PageBuffer(np.zeros((can_h, can_w, 4), dtype=np.uint8))
+                underlay_pages[-1] = cur_ul
+            _compor_multiply_em_buffer(
+                cur_ul,
+                patch_rgb_u8,
+                patch_alpha_u8,
+                dest_x,
+                dest_y,
+                modo_escaneado=True,
+            )
+            return
         if isinstance(pagina, _PageBuffer):
             _compor_multiply_em_buffer(
                 pagina,
@@ -2092,12 +2191,16 @@ def _iter_renderizar_paginas_core_impl(
             modo_escaneado=modo_escaneado,
         )
 
+    underlay_pages: list[Any] | None = [] if separate_ink_layer else None
+    if underlay_pages is not None:
+        _recursos["underlays"] = underlay_pages
+
     compose_ctx = RenderPageContext(
         box_mode=box_mode,
         blend_transparent=blend_transparent,
         can_w=can_w,
         can_h=can_h,
-        pauta=pauta,
+        pauta=pauta_eff,
         fundo_base_img=fundo_base_img,
         first_baseline_y=first_baseline_y,
         start_baseline_y=start_baseline_y,
@@ -2155,36 +2258,193 @@ def _iter_renderizar_paginas_core_impl(
         char_optical_metrics=char_optical_metrics,
         page_index=0,
         base_seed=seed,
+        paper_style=paper_style_eff,
+        effective_dpi=effective_dpi,
+        underlay_pages=underlay_pages,
     )
-    def _finalizar_para_emissao(raw_page: Any, page_idx: int) -> Image.Image:
-        if not (modo_escaneado and not box_mode):
+
+    def _finalizar_para_emissao(
+        raw_page: Any,
+        page_idx: int,
+        underlay_page: Any | None = None,
+    ) -> Image.Image:
+        # Caminho rapido intacto para defaults (clean, ballpoint, none) e box_mode.
+        if box_mode or (
+            finish_eff == "clean" and pen_eff == "ballpoint" and fold_eff == "none"
+        ):
             if isinstance(raw_page, _PageBuffer):
                 img = raw_page.to_pil()
                 raw_page.close()
                 return img
             return raw_page
-        scan_rng = (
-            random.Random(_derivar_subseed(seed, "scan_page", page_idx))
-            if seed is not None
-            else rng
-        )
+
         try:
-            ink_input = raw_page.rgba if isinstance(raw_page, _PageBuffer) else raw_page
-            return _finalizar_pagina_escaneada(
-                ink_input,
-                pauta,
-                first_baseline_y,
-                line_height_px,
-                can_w,
-                can_h,
-                scan_rng,
-                fundo_base=fundo_base_img,
+            ink_input: np.ndarray | None = None
+            if pen_eff != "ballpoint":
+                raw_ink = (
+                    raw_page.rgba
+                    if isinstance(raw_page, _PageBuffer)
+                    else np.asarray(raw_page, dtype=np.uint8)
+                )
+                inst_rng = (
+                    random.Random(
+                        _derivar_subseed(seed, "pen_instrument", pen_eff, page_idx)
+                    )
+                    if seed is not None
+                    else rng
+                )
+                ink_input = aplicar_instrumento_tinta(
+                    raw_ink, pen_eff, inst_rng, dpi=effective_dpi
+                )
+
+            if finish_eff == "clean":
+                if pen_eff == "ballpoint":
+                    # fold_eff != "none": aplica dobras diretamente sobre papel+tinta ja compostos.
+                    arr_page = (
+                        raw_page.rgba
+                        if isinstance(raw_page, _PageBuffer)
+                        else np.array(raw_page, dtype=np.uint8, copy=True)
+                    )
+                    fold_rng = (
+                        random.Random(_derivar_subseed(seed, "fold_page", page_idx))
+                        if seed is not None
+                        else rng
+                    )
+                    folded_arr = aplicar_dobras_papel(
+                        arr_page, fold_eff, fold_rng, dpi=effective_dpi
+                    )
+                    return Image.fromarray(folded_arr, mode="RGBA")
+
+                assert ink_input is not None
+                paper_rgba = _construir_papel_rgba(
+                    compose_ctx, page_idx, apply_normal_optics=True
+                )
+                paper_rgb = np.ascontiguousarray(paper_rgba[:, :, :3])
+                if underlay_page is not None:
+                    ul_arr = (
+                        underlay_page.rgba
+                        if isinstance(underlay_page, _PageBuffer)
+                        else np.asarray(underlay_page, dtype=np.uint8)
+                    )
+                    _compor_tinta_rgba_em_papel_rgb(
+                        paper_rgb, ul_arr, absorb_blur=False, dpi=effective_dpi
+                    )
+                _compor_tinta_rgba_em_papel_rgb(
+                    paper_rgb, ink_input, absorb_blur=False, dpi=effective_dpi
+                )
+                if fold_eff != "none":
+                    fold_rng = (
+                        random.Random(_derivar_subseed(seed, "fold_page", page_idx))
+                        if seed is not None
+                        else rng
+                    )
+                    paper_rgb = aplicar_dobras_papel(
+                        paper_rgb, fold_eff, fold_rng, dpi=effective_dpi
+                    )
+                paper_rgba[:, :, :3] = paper_rgb
+                paper_rgba[:, :, 3] = 255
+                return Image.fromarray(paper_rgba, mode="RGBA")
+
+            if finish_eff == "flat_scanner":
+                scan_rng = (
+                    random.Random(_derivar_subseed(seed, "scan_page", page_idx))
+                    if seed is not None
+                    else rng
+                )
+                if ink_input is None:
+                    ink_input = (
+                        raw_page.rgba
+                        if isinstance(raw_page, _PageBuffer)
+                        else np.asarray(raw_page, dtype=np.uint8)
+                    )
+                scan_fundo_pil: Image.Image | None = None
+                owns_scan_fundo = False
+                try:
+                    if underlay_page is not None:
+                        base_rgba = _construir_papel_rgba(
+                            compose_ctx, page_idx, apply_normal_optics=False
+                        )
+                        base_rgb = np.ascontiguousarray(base_rgba[:, :, :3])
+                        ul_arr = (
+                            underlay_page.rgba
+                            if isinstance(underlay_page, _PageBuffer)
+                            else np.asarray(underlay_page, dtype=np.uint8)
+                        )
+                        _compor_tinta_rgba_em_papel_rgb(
+                            base_rgb, ul_arr, absorb_blur=False, dpi=effective_dpi
+                        )
+                        scan_fundo_pil = Image.fromarray(base_rgb, mode="RGB")
+                        owns_scan_fundo = True
+                    else:
+                        scan_fundo_pil = fundo_base_img
+                    return _finalizar_pagina_escaneada(
+                        ink_input,
+                        pauta_eff,
+                        first_baseline_y,
+                        line_height_px,
+                        can_w,
+                        can_h,
+                        scan_rng,
+                        fundo_base=scan_fundo_pil,
+                        dpi=effective_dpi,
+                        margin_left_px=margin_left_x if custom_page_margins else None,
+                        margin_bottom_px=margin_bottom_px if custom_page_margins else None,
+                        page_index=page_idx,
+                        paper_style=None if owns_scan_fundo else paper_style_eff,
+                        fold_mode=fold_eff,
+                        paper_seed=seed,
+                    )
+                finally:
+                    if owns_scan_fundo and scan_fundo_pil is not None:
+                        scan_fundo_pil.close()
+
+            # finish_eff == "desk_photo"
+            if ink_input is None:
+                ink_input = (
+                    raw_page.rgba
+                    if isinstance(raw_page, _PageBuffer)
+                    else np.asarray(raw_page, dtype=np.uint8)
+                )
+            sheet_rgba = _construir_papel_rgba(
+                compose_ctx, page_idx, apply_normal_optics=False
+            )
+            sheet_rgb = np.ascontiguousarray(sheet_rgba[:, :, :3])
+            if underlay_page is not None:
+                ul_arr = (
+                    underlay_page.rgba
+                    if isinstance(underlay_page, _PageBuffer)
+                    else np.asarray(underlay_page, dtype=np.uint8)
+                )
+                _compor_tinta_rgba_em_papel_rgb(
+                    sheet_rgb, ul_arr, absorb_blur=False, dpi=effective_dpi
+                )
+            _compor_tinta_rgba_em_papel_rgb(
+                sheet_rgb, ink_input, absorb_blur=True, dpi=effective_dpi
+            )
+            if fold_eff != "none":
+                fold_rng = (
+                    random.Random(_derivar_subseed(seed, "fold_page", page_idx))
+                    if seed is not None
+                    else rng
+                )
+                sheet_rgb = aplicar_dobras_papel(
+                    sheet_rgb, fold_eff, fold_rng, dpi=effective_dpi
+                )
+            desk_rng = (
+                random.Random(_derivar_subseed(seed, "desk_photo", page_idx))
+                if seed is not None
+                else rng
+            )
+            return _finalizar_pagina_foto_mesa(
+                sheet_rgb,
+                desk_rng,
                 dpi=effective_dpi,
-                margin_left_px=margin_left_x if custom_page_margins else None,
-                margin_bottom_px=margin_bottom_px if custom_page_margins else None,
                 page_index=page_idx,
             )
         finally:
+            if underlay_page is not None:
+                with contextlib.suppress(Exception):
+                    underlay_page.close()
             raw_page.close()
 
     if info_out is not None and page_size_pt is not None:
@@ -2229,6 +2489,9 @@ def _iter_renderizar_paginas_core_impl(
         compose_ctx.linha_idx = compose_ctx.start_linha_idx
         compose_ctx.paginas = [_nova_pagina(compose_ctx)]
         compose_ctx.recursos["paginas"] = compose_ctx.paginas
+        if underlay_pages is not None:
+            underlay_pages.clear()
+            underlay_pages.append(None)
         compose_ctx.margem_drift = (
             rng.uniform(-8.0, 10.0) * dpi_scale
             if (ritmo_humano and not box_mode)
@@ -2267,7 +2530,14 @@ def _iter_renderizar_paginas_core_impl(
 
         if compose_ctx.paginas:
             finished_raw = compose_ctx.paginas.pop(0)
-            final_page = _finalizar_para_emissao(finished_raw, eff_page_idx)
+            finished_ul = (
+                underlay_pages.pop(0)
+                if (underlay_pages is not None and underlay_pages)
+                else None
+            )
+            final_page = _finalizar_para_emissao(
+                finished_raw, eff_page_idx, finished_ul
+            )
             if _is_cancelled(cancel_event):
                 with contextlib.suppress(Exception):
                     final_page.close()
@@ -2280,6 +2550,9 @@ def _iter_renderizar_paginas_core_impl(
     compose_ctx.page_index = 0
     compose_ctx.paginas = [_nova_pagina(compose_ctx)]
     compose_ctx.recursos["paginas"] = compose_ctx.paginas
+    if underlay_pages is not None:
+        underlay_pages.clear()
+        underlay_pages.append(None)
     compose_ctx.margem_drift = (
         rng.uniform(-8.0, 10.0) * dpi_scale if (ritmo_humano and not box_mode) else 0.0
     )
@@ -2310,7 +2583,14 @@ def _iter_renderizar_paginas_core_impl(
                     info_out["cancelled"] = True
                 return
             finished_raw = compose_ctx.paginas.pop(0)
-            final_page = _finalizar_para_emissao(finished_raw, emitted_count)
+            finished_ul = (
+                underlay_pages.pop(0)
+                if (underlay_pages is not None and underlay_pages)
+                else None
+            )
+            final_page = _finalizar_para_emissao(
+                finished_raw, emitted_count, finished_ul
+            )
             emitted_count += 1
             if info_out is not None:
                 info_out["num_paginas"] = emitted_count
@@ -2341,7 +2621,14 @@ def _iter_renderizar_paginas_core_impl(
                 info_out["cancelled"] = True
             return
         finished_raw = compose_ctx.paginas.pop(0)
-        final_page = _finalizar_para_emissao(finished_raw, emitted_count)
+        finished_ul = (
+            underlay_pages.pop(0)
+            if (underlay_pages is not None and underlay_pages)
+            else None
+        )
+        final_page = _finalizar_para_emissao(
+            finished_raw, emitted_count, finished_ul
+        )
         emitted_count += 1
         if info_out is not None:
             info_out["num_paginas"] = emitted_count
@@ -2377,6 +2664,10 @@ def renderizar_texto(
     salvar_pngs: bool = True,
     *,
     cancel_event: threading.Event | None = None,
+    pen_instrument: str = "ballpoint",
+    paper_style: str | None = None,
+    fold_mode: str = "none",
+    finish_mode: str | None = None,
 ) -> dict[str, Any]:
     """Renderiza arquivo .txt UTF-8 (ou segmentos coloridos) em streaming para PDF e PNGs opcionais."""
     quality_cfg = normalizar_qualidade_exportacao(export_quality=export_quality)
@@ -2391,8 +2682,9 @@ def renderizar_texto(
     pdf_out, png_for_idx, single_png_direct = _preparar_caminhos_saida_streaming(
         saida_path
     )
+    finish_eff = resolver_finish_mode(finish_mode, modo_escaneado)
     encoding, jpeg_quality, downscale_web = _selecionar_codificacao_pdf_continuo(
-        quality_eff, modo_escaneado
+        quality_eff, finish_eff != "clean"
     )
     render_info: dict[str, Any] = {}
     out_pdf_writer = PdfWriter()
@@ -2426,6 +2718,10 @@ def renderizar_texto(
         page_orientation=page_orientation,
         page_fit_mode=page_fit_mode,
         cancel_event=cancel_event,
+        pen_instrument=pen_instrument,
+        paper_style=paper_style,
+        fold_mode=fold_mode,
+        finish_mode=finish_mode,
     )
     cancelled = False
     try:

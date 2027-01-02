@@ -370,6 +370,9 @@ class RenderPageContext:
     char_optical_metrics: Any | None = None
     page_index: int = 0
     base_seed: int | None = None
+    paper_style: str | None = None
+    effective_dpi: int = 300
+    underlay_pages: list[Any] | None = None
 
 
 def _desenhar_ops(
@@ -398,6 +401,106 @@ def _derivar_rng_pagina_normal(ctx: RenderPageContext) -> random.Random:
     return random.Random(ctx.rng.randrange(0, 2**64))
 
 
+def _construir_papel_rgba(
+    ctx: RenderPageContext,
+    page_idx: int,
+    *,
+    apply_normal_optics: bool = False,
+) -> np.ndarray:
+    """Constroi array RGBA uint8 independente do papel para a pagina solicitada."""
+    if ctx.fundo_base_img is not None:
+        if ctx._page_template_rgba is None:
+            rgba_pil = (
+                ctx.fundo_base_img
+                if ctx.fundo_base_img.mode == "RGBA"
+                else ctx.fundo_base_img.convert("RGBA")
+            )
+            owns_pil = rgba_pil is not ctx.fundo_base_img
+            try:
+                ctx._page_template_rgba = np.array(rgba_pil, dtype=np.uint8, copy=True)
+            finally:
+                if owns_pil:
+                    rgba_pil.close()
+        arr = ctx._page_template_rgba.copy()
+    elif ctx.paper_style is not None and ctx.paper_style in (
+        "parchment_aged",
+        "kraft_vintage",
+    ):
+        kwargs_proc: dict[str, Any] = {
+            "paper_style": ctx.paper_style,
+            "dpi": int(ctx.effective_dpi),
+            "seed": ctx.base_seed,
+            "page_index": int(page_idx),
+        }
+        if ctx.custom_page_margins:
+            kwargs_proc["margin_left_px"] = ctx.margin_left_x
+            kwargs_proc["margin_bottom_px"] = ctx.margin_bottom_px
+        base_pil = ctx._criar_pagina_a4(
+            ctx.pauta,
+            ctx.first_baseline_y,
+            ctx.line_height_px,
+            ctx.can_w,
+            ctx.can_h,
+            **kwargs_proc,
+        )
+        try:
+            arr = np.array(base_pil, dtype=np.uint8, copy=True)
+        finally:
+            base_pil.close()
+    else:
+        if ctx._page_template_rgba is None:
+            kwargs_base: dict[str, Any] = {}
+            if ctx.custom_page_margins:
+                kwargs_base["margin_left_px"] = ctx.margin_left_x
+                kwargs_base["margin_bottom_px"] = ctx.margin_bottom_px
+            if ctx.paper_style is not None:
+                kwargs_base["paper_style"] = ctx.paper_style
+                kwargs_base["dpi"] = int(ctx.effective_dpi)
+                kwargs_base["seed"] = ctx.base_seed
+                kwargs_base["page_index"] = int(page_idx)
+            base_pil = ctx._criar_pagina_a4(
+                ctx.pauta,
+                ctx.first_baseline_y,
+                ctx.line_height_px,
+                ctx.can_w,
+                ctx.can_h,
+                **kwargs_base,
+            )
+            try:
+                ctx._page_template_rgba = np.array(base_pil, dtype=np.uint8, copy=True)
+            finally:
+                base_pil.close()
+        arr = ctx._page_template_rgba.copy()
+
+    if apply_normal_optics and int(page_idx) > 0:
+        is_proc_textured = ctx.fundo_base_img is None and ctx.paper_style in (
+            "parchment_aged",
+            "kraft_vintage",
+        )
+        if not is_proc_textured:
+            saved_idx = ctx.page_index
+            ctx.page_index = int(page_idx)
+            try:
+                page_rng = _derivar_rng_pagina_normal(ctx)
+            finally:
+                ctx.page_index = saved_idx
+            aplicar_variacao_optica_pagina_normal(
+                arr,
+                int(page_idx),
+                page_rng,
+                is_custom_bg=(
+                    ctx.fundo_base_img is not None
+                    or (
+                        ctx.paper_style is not None
+                        and ctx.paper_style not in ("ruled", "blank")
+                    )
+                ),
+                pauta=ctx.pauta,
+                dpi_scale=ctx.dpi_scale,
+            )
+    return arr
+
+
 def _nova_pagina(ctx: RenderPageContext) -> Any:
     apply_normal_optics = (
         not ctx.blend_transparent and not ctx.box_mode and int(ctx.page_index) > 0
@@ -405,6 +508,11 @@ def _nova_pagina(ctx: RenderPageContext) -> Any:
     if not ctx.use_numpy_page_buffer:
         if ctx.blend_transparent:
             return Image.new("RGBA", (ctx.can_w, ctx.can_h), (0, 0, 0, 0))
+        if ctx.paper_style is not None:
+            arr_style = _construir_papel_rgba(
+                ctx, ctx.page_index, apply_normal_optics=apply_normal_optics
+            )
+            return Image.fromarray(arr_style, mode="RGBA")
         if ctx.fundo_base_img is not None:
             page_pil = ctx.fundo_base_img.convert("RGBA")
         elif ctx.custom_page_margins:
@@ -441,6 +549,13 @@ def _nova_pagina(ctx: RenderPageContext) -> Any:
 
     if ctx.blend_transparent:
         return _PageBuffer(np.zeros((ctx.can_h, ctx.can_w, 4), dtype=np.uint8))
+
+    if ctx.paper_style is not None:
+        return _PageBuffer(
+            _construir_papel_rgba(
+                ctx, ctx.page_index, apply_normal_optics=apply_normal_optics
+            )
+        )
 
     if ctx._page_template_rgba is None:
         if ctx.fundo_base_img is not None:
@@ -506,6 +621,8 @@ def _iniciar_nova_pagina(ctx: RenderPageContext) -> bool:
         return False
     ctx.page_index = int(ctx.page_index) + 1
     ctx.paginas.append(_nova_pagina(ctx))
+    if ctx.underlay_pages is not None:
+        ctx.underlay_pages.append(None)
     ctx.baseline_y = ctx.start_baseline_y
     ctx.linha_idx = ctx.start_linha_idx
     ctx.margem_drift = (

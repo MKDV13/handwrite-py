@@ -601,8 +601,75 @@ def _criar_pagina_a4(
     *,
     margin_left_px: float | None = None,
     margin_bottom_px: float | None = None,
+    paper_style: str | None = None,
+    dpi: int = DOCUMENT_EXPORT_DPI,
+    seed: int | None = None,
+    page_index: int = 0,
 ) -> Image.Image:
-    """Cria pagina em branco ou com pauta alinhada as linhas de base (com cache LRU)."""
+    """Cria pagina em branco, pautada ou procedural alinhada as linhas de base (com cache LRU)."""
+    if paper_style is not None and str(paper_style).strip():
+        from handwrite.paper_styles import (
+            _TEXTURED_PAPER_STYLES,
+            gerar_papel_procedural,
+            normalizar_paper_style,
+        )
+
+        resolved_style = normalizar_paper_style(paper_style, pauta=pauta)
+        if resolved_style in ("ruled", "blank"):
+            pauta = resolved_style == "ruled"
+        else:
+            is_textured = resolved_style in _TEXTURED_PAPER_STYLES
+            dpi_eff = max(36, int(dpi))
+            cache_key_proc: tuple[Any, ...] = (
+                "proc",
+                resolved_style,
+                round(float(first_baseline_y), 4),
+                round(float(line_height_px), 4),
+                int(page_w),
+                int(page_h),
+                round(float(margin_left_px), 4) if margin_left_px is not None else None,
+                round(float(margin_bottom_px), 4) if margin_bottom_px is not None else None,
+                dpi_eff,
+                (int(seed) if seed is not None else None) if is_textured else None,
+                int(page_index) if is_textured else 0,
+            )
+            cached_proc = _A4_PAGE_CACHE.get(cache_key_proc, lambda im: im.copy())
+            if cached_proc is not None:
+                return cached_proc
+
+            px_to_mm = MM_PER_INCH / float(dpi_eff)
+            m_esq_mm = (
+                float(margin_left_px) * px_to_mm
+                if margin_left_px is not None
+                else 25.0
+            )
+            m_inf_mm = (
+                float(margin_bottom_px) * px_to_mm
+                if margin_bottom_px is not None
+                else 22.0
+            )
+            arr_rgba = gerar_papel_procedural(
+                resolved_style,
+                page_w,
+                page_h,
+                dpi=dpi_eff,
+                seed=seed,
+                page_index=int(page_index),
+                first_baseline_y=float(first_baseline_y),
+                line_height_px=float(line_height_px),
+                margem_esq_mm=m_esq_mm,
+                margem_inf_mm=m_inf_mm,
+                rgba=True,
+            )
+            proc_img = Image.fromarray(arr_rgba, mode="RGBA")
+            _A4_PAGE_CACHE.put(
+                cache_key_proc,
+                proc_img.copy(),
+                _pil_image_bytes(proc_img),
+                _close_image_quietly,
+            )
+            return proc_img
+
     cache_key = (
         bool(pauta),
         round(float(first_baseline_y), 4),
